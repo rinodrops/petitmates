@@ -153,6 +153,8 @@ pub struct Instance {
     #[serde(default)]
     pub min_width_cm: u32,
     #[serde(default)]
+    pub center_fraction: Option<f64>,
+    #[serde(default)]
     pub x: f64,
     #[serde(default)]
     pub y: f64,
@@ -183,6 +185,9 @@ impl Instance {
 pub struct WaterSpec {
     /// Water column height from the inner bottom, in logical px.
     pub depth_px: f64,
+    /// Left and right edges as fractions of the inner width. Omitted in legacy layouts.
+    #[serde(default)]
+    pub span: Option<[f64; 2]>,
     #[serde(default = "default_water_fill")]
     pub fill: String,
     #[serde(default = "default_water_alpha")]
@@ -197,13 +202,91 @@ fn default_water_alpha() -> u8 {
 }
 
 impl WaterSpec {
+    fn bounds(&self, inner: InnerRect) -> std::ops::Range<f64> {
+        let [left, right] = self.span.unwrap_or([0.0, 1.0]);
+        let x = |f: f64| inner.x as f64 + inner.w as f64 * f.clamp(0.0, 1.0);
+        x(left)..x(right)
+    }
+
     fn clamp(&mut self) {
         self.depth_px = self.depth_px.clamp(0.0, 4000.0);
     }
 }
 
+/// A cross-section of the substrate, measured from pool bottom to dry crest.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct BankSpec {
+    start_fraction: f64,
+    crest_fraction: f64,
+    rise_px: u32,
+}
+
+impl BankSpec {
+    fn bake(&self, inner: InnerRect, sand: &Part) -> std::rc::Rc<(Part, Pose)> {
+        let rise = self.rise_px.min(inner.h.saturating_sub(sand.dest_h));
+        let h = sand.dest_h + rise;
+        let w = inner.w;
+        let density = 2;
+        let (iw, ih) = (w * density, h * density);
+        let mut pixels = vec![0; (iw * ih * 4) as usize];
+        let start = self.start_fraction.clamp(0.0, 1.0);
+        let run = (self.crest_fraction.clamp(start, 1.0) - start).max(1.0 / w as f64);
+        for x in 0..iw {
+            let t = (((x as f64 + 0.5) / iw as f64 - start) / run).clamp(0.0, 1.0);
+            let height = rise as f64 * t * t * (3.0 - 2.0 * t);
+            let first = ((rise as f64 - height) * density as f64).round() as u32;
+            for y in first..ih {
+                let depth = y - first;
+                let sy = depth * sand.img_h / (sand.dest_h * density);
+                // Keep the original top edge. Underneath, tile a band of opaque grains
+                // and offset each course so the sand does not stretch into stripes.
+                let band = (sand.img_h / 3).max(1);
+                let (sample_y, shift) = if sy < sand.img_h / 2 {
+                    (sy, 0)
+                } else {
+                    (
+                        sand.img_h / 2 + (sy - sand.img_h / 2) % band,
+                        (sy / band) * 79,
+                    )
+                };
+                let sample_x = (x * sand.img_w / (sand.dest_w * density) + shift) % sand.img_w;
+                let src = ((sample_y * sand.img_w + sample_x) * 4) as usize;
+                let dst = ((y * iw + x) * 4) as usize;
+                pixels[dst..dst + 4].copy_from_slice(&sand.rgba[src..src + 4]);
+                let shade = 1.0 - 0.22 * depth as f64 / ih as f64;
+                for color in &mut pixels[dst..dst + 3] {
+                    *color = (*color as f64 * shade) as u8;
+                }
+            }
+        }
+        let part = Part {
+            id: sand.id.clone(),
+            name: sand.name.clone(),
+            solid: true,
+            allow_back: true,
+            allow_front: false,
+            dest_w: w,
+            dest_h: h,
+            img_w: iw,
+            img_h: ih,
+            rgba: pixels,
+        };
+        let pose = Pose {
+            left: inner.x as f64,
+            top: (inner.y + inner.h) as f64 - h as f64,
+            sw: w as f64,
+            sh: h as f64,
+            scale: 1.0,
+            angle_deg: 0.0,
+        };
+        std::rc::Rc::new((part, pose))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct AssemblyConfig {
+    #[serde(default)]
+    pub bank: Option<BankSpec>,
     #[serde(default)]
     pub substrate: Option<String>,
     #[serde(default)]
@@ -222,8 +305,10 @@ impl Default for AssemblyConfig {
 fn hardcoded_assembly() -> AssemblyConfig {
     AssemblyConfig {
         substrate: None,
+        bank: None,
         basking_offset: None,
         water: WaterSpec {
+            span: None,
             depth_px: 80.0,
             fill: default_water_fill(),
             alpha: 60,
@@ -232,6 +317,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
             Instance {
                 mount: Mount::Floor,
                 min_width_cm: 0,
+                center_fraction: None,
                 part: "soil01".into(),
                 x: 0.0,
                 y: 0.0,
@@ -243,6 +329,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
             Instance {
                 mount: Mount::Floor,
                 min_width_cm: 0,
+                center_fraction: None,
                 part: "wood1".into(),
                 x: 0.0,
                 y: 0.0,
@@ -270,7 +357,10 @@ impl AssemblyConfig {
         let mut left_span = 0.0_f64;
         let mut right_span = 0.0_f64;
         for inst in &self.instances {
-            if inst.mount != Mount::Floor || current_w < super::habitat::logical_width(inst.min_width_cm) {
+            if inst.mount != Mount::Floor
+                || inst.center_fraction.is_some()
+                || current_w < super::habitat::logical_width(inst.min_width_cm)
+            {
                 continue;
             }
             let Some(part) = parts.get(&inst.part) else {
@@ -418,10 +508,13 @@ pub fn instance_pose(inner: InnerRect, inst: &Instance, part: &Part) -> Pose {
         Mount::Floor => bottom - sh,
         Mount::Ceiling | Mount::Wall => inner.y as f64 + inst.y,
     };
-    let left = match inst.h_anchor {
-        HAnchor::Left => inner.x as f64 + inst.x,
-        HAnchor::Right => inner.x as f64 + inner.w as f64 - inst.x - sw,
-        HAnchor::Free => inner.x as f64 + inst.x,
+    let left = if let Some(fraction) = inst.center_fraction {
+        inner.x as f64 + inner.w as f64 * fraction.clamp(0.0, 1.0) - sw * 0.5
+    } else {
+        match inst.h_anchor {
+            HAnchor::Left | HAnchor::Free => inner.x as f64 + inst.x,
+            HAnchor::Right => (inner.x + inner.w) as f64 - inst.x - sw,
+        }
     };
     Pose {
         left,
@@ -499,11 +592,17 @@ impl LayoutLoader {
             self.parts = load_part_catalog();
             self.part_files = stamps;
         }
-        if parts_changed || self.current.instances != config.instances || self.current.substrate != config.substrate {
+        if parts_changed
+            || self.current.bank != config.bank
+            || self.current.instances != config.instances
+            || self.current.substrate != config.substrate
+        {
             self.resolved = None;
         } else if let Some(cage) = &mut self.resolved {
             let cage = std::rc::Rc::make_mut(cage);
             cage.waterline = ((cage.inner.y + cage.inner.h) as f64 - config.water.depth_px).max(cage.inner.y as f64);
+            cage.water_bounds = config.water.bounds(cage.inner);
+            cage.clip_water_to_ground = config.water.span.is_some();
             cage.water_alpha = config.water.alpha;
             cage.water_fill.clone_from(&config.water.fill);
             cage.lamp = light_source(cage.inner, &config, &cage.placed);
@@ -569,7 +668,13 @@ pub fn resolve_layout(
     let inner_bottom = inner.y as f64 + inner.h as f64;
     let waterline = (inner_bottom - assembly.water.depth_px).max(inner.y as f64);
     let mut placed = Vec::new();
-    if let Some(part) = assembly.substrate.as_ref().and_then(|id| parts.get(id)) {
+    let substrate = assembly.substrate.as_ref().and_then(|id| parts.get(id));
+    let bank = assembly
+        .bank
+        .as_ref()
+        .zip(substrate)
+        .map(|(profile, sand)| profile.bake(inner, sand));
+    if let Some(part) = substrate.filter(|_| bank.is_none()) {
         let tile_w = part.dest_w.max(1);
         for offset in (0..inner.w).step_by(tile_w as usize) {
             // Overlap the final tile so neither glass side is painted over.
@@ -612,7 +717,7 @@ pub fn resolve_layout(
             pose,
         });
     }
-    let occ = occupancy::build_occupancy(inner, &placed, parts);
+    let occ = occupancy::build_occupancy(inner, &placed, parts, bank.as_deref());
     let mut floors = occupancy::floors_from_occupancy(&occ);
     if floors.is_empty() {
         let y = inner_bottom;
@@ -631,6 +736,9 @@ pub fn resolve_layout(
     }
     super::CageLayout {
         floors,
+        bank,
+        water_bounds: assembly.water.bounds(inner),
+        clip_water_to_ground: assembly.water.span.is_some(),
         waterline,
         water_fill: assembly.water.fill.clone(),
         water_alpha: assembly.water.alpha,
@@ -716,7 +824,7 @@ mod tests {
         let mut loader = LayoutLoader::load(Habitat::Pond);
         let inner = inner_rect(960, 640);
         let original = loader.cage(inner);
-        let at = inner.x as f64 + inner.w as f64 - 90.0;
+        let at = inner.x as f64 + inner.w as f64 * 0.68;
         let elevated = original.occupancy.skyline_y(at).unwrap();
         let original_address = Rc::as_ptr(&original);
         drop(original);
@@ -736,7 +844,7 @@ mod tests {
         reload(&mut loader, source.split("[[instances]]").next().unwrap());
         let sand = loader.cage(inner);
         assert!(!Rc::ptr_eq(&sand, &revised_water));
-        assert!(sand.occupancy.skyline_y(at).unwrap() > elevated + 90.0);
+        assert!(sand.occupancy.skyline_y(at).unwrap() > elevated + 3.0);
         std::fs::remove_file(path).unwrap();
     }
 

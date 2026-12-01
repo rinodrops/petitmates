@@ -251,6 +251,9 @@ impl Floor {
 pub struct CageLayout {
     pub floors: Vec<Floor>,
     pub lamp: Option<(f64, f64)>,
+    pub bank: Option<std::rc::Rc<(layout::Part, Pose)>>,
+    pub water_bounds: std::ops::Range<f64>,
+    pub clip_water_to_ground: bool,
     pub waterline: f64,
     pub water_fill: String,
     pub water_alpha: u8,
@@ -261,6 +264,14 @@ pub struct CageLayout {
 }
 
 impl CageLayout {
+    pub fn depth_at(&self, x: f64, y: f64) -> f64 {
+        if self.water_bounds.contains(&x) {
+            (y - self.waterline).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
     pub fn water_surface(&self, x: f64, time: f64) -> f64 {
         self.waterline + 1.6 * (x * 0.045 + time * 1.7).sin()
     }

@@ -1,22 +1,42 @@
 substrate = "level_sand"
 
+[bank]
+start_fraction = 0.38
+crest_fraction = 0.56
+rise_px = 92
+
 [water]
+span = [0.0, 0.56]
 depth_px = 98
-alpha = 52
+alpha = 60
 
 [[instances]]
-part = "shore_ramp"
-scale = 0.82
-x = 1
-y = 21
+part = "basking_slate"
+center_fraction = 0.68
+min_width_cm = 75
+y = 89
+
+[[instances]]
+part = "stone_hide_interior"
+min_width_cm = 100
+scale = 0.86
+x = 5
+y = 112
 h_anchor = "right"
+
+[[instances]]
+part = "stone_hide"
+min_width_cm = 100
+scale = 0.86
+x = 5
+y = 112
+h_anchor = "right"
+layer = "front"
 
 [[instances]]
 part = "basking_lamp"
 mount = "ceiling"
-h_anchor = "right"
-x = 36
-y = 0
+center_fraction = 0.70
 
 [[instances]]
 part = "uvb_tube"

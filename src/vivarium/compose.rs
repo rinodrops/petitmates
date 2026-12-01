@@ -111,6 +111,9 @@ pub fn bake_prop_layers(
             }
         }
     }
+    if let Some((part, pose)) = cage.bank.as_deref() {
+        blit_placed_prop(&mut back, part, *pose, sx, sy);
+    }
     for inst in &cage.placed {
         let Some(part) = parts.get(&inst.part_id) else {
             continue;
@@ -266,18 +269,27 @@ fn draw_water(
     }
     let (r, g, b, _) = parse_hex(&cage.water_fill).unwrap_or((90, 160, 170, 255));
     let a = cage.water_alpha;
-    let x0 = (inner.x as f64 * sx).floor().max(0.0) as u32;
-    let x1 = ((inner.x + inner.w) as f64 * sx).ceil().min(fb.w as f64) as u32;
-    let y_bot = ((inner.y + inner.h) as f64 * sy).ceil().min(fb.h as f64) as u32;
+    let x0 = (cage.water_bounds.start * sx).floor().max(0.0) as u32;
+    let x1 = (cage.water_bounds.end * sx).ceil().min(fb.w as f64) as u32;
+    let bottom = (inner.y + inner.h) as f64;
     let line_a = a.saturating_add(50).min(120);
     for x in x0..x1 {
         let xl = (x as f64 + 0.5) / sx;
+        if !cage.water_bounds.contains(&xl) {
+            continue;
+        }
+        let floor = if cage.clip_water_to_ground {
+            cage.occupancy.skyline_y(xl).unwrap_or(bottom)
+        } else {
+            bottom
+        };
+        let y_bot = (floor * sy).ceil().min(fb.h as f64) as u32;
         let surface = cage.water_surface(xl, t_sec);
         let y0 = (surface * sy).floor().max(0.0) as u32;
         for y in y0..y_bot {
             over(fb, x, y, r, g, b, a);
         }
-        if y0 < fb.h {
+        if y0 < y_bot {
             over(fb, x, y0, r.saturating_add(30), g.saturating_add(20), b.saturating_add(20), line_a);
         }
     }
@@ -724,6 +736,28 @@ mod tests {
         assert_eq!(fb.rgba.len(), (fb.w * fb.h * 4) as usize);
         let opaque = fb.rgba.chunks(4).filter(|p| p[3] > 0).count();
         assert!(opaque > 100);
+    }
+
+    #[test]
+    fn pond_water_stops_at_the_bank_and_leaves_the_sand_cross_section_dry() {
+        let cfg = VivariumConfig::default();
+        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+        let mut loader =
+            crate::vivarium::LayoutLoader::load(crate::vivarium::habitat::Habitat::Pond);
+        let cage = loader.cage(inner);
+        let mut fb = Framebuffer {
+            w: cfg.logical_w,
+            h: cfg.logical_h,
+            rgba: vec![0; (cfg.logical_w * cfg.logical_h * 4) as usize],
+        };
+        draw_water(&mut fb, &cfg, &cage, 0.0, 1.0, 1.0);
+        let pool = inner.x + inner.w / 4;
+        let land = inner.x + inner.w * 3 / 4;
+        let below_surface = cage.waterline as u32 + 10;
+        assert!(alpha_at(&fb, pool, below_surface) > 0);
+        assert_eq!(alpha_at(&fb, land, below_surface), 0);
+        let below_sand = cage.occupancy.skyline_y(pool as f64).unwrap().ceil() as u32 + 1;
+        assert_eq!(alpha_at(&fb, pool, below_sand), 0);
     }
 
     #[test]

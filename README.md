@@ -142,7 +142,7 @@ Move your cursor over a character and it fades to 25% opacity, letting you inter
 
 ### Vivarium preview on macOS
 
-Open **Habitat and width** in the menu bar. **Sand and driftwood** brings the existing bearded dragons and leopard geckos into the dry cage. **Pond and basking bank** brings the pond turtles into shallow water. Add a pet from the menu if the selected species is absent. Use **Put in Vivarium** to bring all current pets inside, or **Let out to Desktop** to return them to the desktop.
+Open **Habitat and width** in the menu bar. **Sand and driftwood** brings the existing bearded dragons and leopard geckos into the dry cage. **Pond and basking bank** places pond turtles in the pool on the left and bearded dragons on the dry bank on the right. In the 120 cm enclosure, turtles climb to the flat stone and return to the pool. Dragons walk from the lamp to the shaded hide along the bank. Add a pet from the menu if the selected species is absent. Use **Put in Vivarium** to bring all current pets inside, or **Let out to Desktop** to return them to the desktop.
 
 The width presets are 45, 60, 90, and 120 cm. Changing the cage width lays more or less sand across the bottom while props and animals keep their scale. Drag with Command to move the cage, or drag an edge with Option and Command to resize it. Settings → Vivarium adjusts the display zoom.
 

@@ -106,10 +106,14 @@ pub fn build_occupancy(
     inner: InnerRect,
     placed: &[PlacedInstance],
     parts: &PartCatalog,
+    bank: Option<&(Part, Pose)>,
 ) -> Occupancy {
     let w = inner.w.max(1);
     let h = inner.h.max(1);
     let mut raw = vec![0u8; (w * h) as usize];
+    if let Some((sand, pose)) = bank {
+        blit_part(&mut raw, w, h, inner, pose, sand);
+    }
     for inst in placed {
         let Some(part) = parts.get(&inst.part_id) else {
             continue;
@@ -490,7 +494,7 @@ mod tests {
             angle_deg: 0.0,
             scale: 1.0,
         };
-        let occ = build_occupancy(inner, &[placed("ring", pose)], &parts);
+        let occ = build_occupancy(inner, &[placed("ring", pose)], &parts, None);
         assert!(
             occ.filled_at(10.0, 10.0),
             "hole fill should occupy the donut interior"
@@ -527,7 +531,7 @@ mod tests {
             angle_deg: 0.0,
             scale: 1.0,
         };
-        let occ = build_occupancy(inner, &[placed("a", a), placed("b", b)], &parts);
+        let occ = build_occupancy(inner, &[placed("a", a), placed("b", b)], &parts, None);
         assert!(occ.filled_at(6.0, 8.0));
         assert!(occ.filled_at(28.0, 8.0));
         assert!(!occ.filled_at(16.0, 8.0), "gap between blobs stays open");
@@ -567,7 +571,7 @@ mod tests {
             angle_deg: 0.0,
             scale: 1.0,
         };
-        let occ = build_occupancy(inner, &[placed("a", a), placed("b", b)], &parts);
+        let occ = build_occupancy(inner, &[placed("a", a), placed("b", b)], &parts, None);
         assert!(occ.filled_at(12.0, 8.0));
         let floors = floors_from_occupancy(&occ);
         let ids: Vec<_> = floors
@@ -587,8 +591,10 @@ mod tests {
         parts.insert("b".into(), part("b", 40, 20, solid(40, 20)));
         let assembly = AssemblyConfig {
             substrate: None,
+            bank: None,
             basking_offset: None,
             water: WaterSpec {
+                span: None,
                 depth_px: 0.0,
                 fill: "#000000".into(),
                 alpha: 0,
@@ -597,6 +603,7 @@ mod tests {
                 Instance {
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,
+                    center_fraction: None,
                     part: "a".into(),
                     x: 0.0,
                     y: 0.0,
@@ -608,6 +615,7 @@ mod tests {
                 Instance {
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,
+                    center_fraction: None,
                     part: "b".into(),
                     x: 20.0,
                     y: 0.0,
@@ -647,7 +655,7 @@ mod tests {
             angle_deg: 0.0,
             scale: 1.0,
         };
-        let occ = build_occupancy(inner, &[placed("hi", pose)], &parts);
+        let occ = build_occupancy(inner, &[placed("hi", pose)], &parts, None);
         assert!(occ.filled_at(8.0, 10.0), "dest box should be occupied");
         assert!(
             !occ.filled_at(20.0, 10.0),

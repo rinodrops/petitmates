@@ -418,6 +418,8 @@ fn clamp_all_vivi_mates(app: &mut AppState) {
         if ch.affiliation == Affiliation::Vivarium {
             if let Some((x, y)) = habitat::foothold(&cage, ch.species, ch.vivi_x) {
                 (ch.vivi_x, ch.vivi_y) = (x, y);
+            } else {
+                return_to_desktop(ch);
             }
             ch.resident = Resident::default();
         }
@@ -987,12 +989,27 @@ fn put_in_cage(app: &mut AppState, matching_only: bool) {
     let cage = app.vivi_layout.cage(inner);
     for ch in &mut app.chars {
         let aquatic = ch.species == "pond_turtle";
-        if matching_only && aquatic != (habitat == Habitat::Pond) { continue; }
-        let x = inner.x as f64 + inner.w as f64 * if aquatic { 0.35 } else { 0.55 };
-        let wa = ch.assets.surfaces.water_affinity;
-        let (_, fallback_x, fallback_y) = vivarium::spawn_on_floor(&cage.floors, wa, cage.waterline, 1.0, 0.5);
-        (ch.vivi_x, ch.vivi_y) =
-            habitat::foothold(&cage, ch.species, x).unwrap_or((fallback_x, fallback_y));
+        let shared_bank = habitat == Habitat::Pond && cage.bank.is_some();
+        let matches = if habitat == Habitat::Pond {
+            aquatic || (shared_bank && ch.species == "bearded_dragon")
+        } else {
+            !aquatic
+        };
+        if matching_only && !matches {
+            continue;
+        }
+        let fraction = if aquatic {
+            0.30
+        } else if shared_bank {
+            0.82
+        } else {
+            0.55
+        };
+        let preferred = inner.x as f64 + inner.w as f64 * fraction;
+        let Some((x, y)) = habitat::foothold(&cage, ch.species, preferred) else {
+            continue;
+        };
+        (ch.vivi_x, ch.vivi_y) = (x, y);
         ch.resident = Resident::default();
         ch.affiliation = Affiliation::Vivarium;
         ch.aquatic = None;
@@ -1005,22 +1022,30 @@ fn put_in_cage(app: &mut AppState, matching_only: bool) {
     if let Some(v) = app.vivarium.as_mut() { v.dirty = true; }
 }
 
+fn return_to_desktop(ch: &mut CharState) {
+    ch.affiliation = Affiliation::Desktop;
+    ch.aquatic = None;
+    ch.surface = Surface::Airborne;
+    ch.anim_state = State::Falling {
+        vx: 0.0,
+        vy: 0.0,
+        shocked: 0.0,
+    };
+    unsafe { ch.panel.orderFront(None) };
+}
+
 fn let_all_out(app: &mut AppState, si: &ScreenInfo) {
     let drop = app.vivarium.as_ref().map(|v| unsafe { v.panel.frame() });
     for ch in &mut app.chars {
         if ch.affiliation != Affiliation::Vivarium {
             continue;
         }
-        ch.affiliation = Affiliation::Desktop;
-        ch.aquatic = None;
-        ch.surface = Surface::Airborne;
-        ch.anim_state = State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 };
         if let Some(frame) = drop {
             let cx = frame.origin.x + frame.size.width * 0.5 - 40.0;
             let cy = si.height - (frame.origin.y + frame.size.height);
             ch.char_pos = (cx, cy);
         }
-        unsafe { ch.panel.orderFront(None) };
+        return_to_desktop(ch);
     }
     if let Some(v) = app.vivarium.as_mut() {
         v.dirty = true;
