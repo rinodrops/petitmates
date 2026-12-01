@@ -142,6 +142,20 @@ pub fn bake_prop_layers(
     (back, front)
 }
 
+pub(crate) fn mirror_rgba(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let w = w as usize;
+    let h = h as usize;
+    let mut out = vec![0u8; rgba.len()];
+    for row in 0..h {
+        for col in 0..w {
+            let src = (row * w + col) * 4;
+            let dst = (row * w + (w - 1 - col)) * 4;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    out
+}
+
 fn blit_placed_prop(
     fb: &mut Framebuffer,
     part: &super::layout::Part,
@@ -152,6 +166,11 @@ fn blit_placed_prop(
     let dw = (pose.sw * sx).round().max(1.0) as u32;
     let dh = (pose.sh * sy).round().max(1.0) as u32;
     let scaled = scale_rgba_triangle(&part.rgba, part.img_w, part.img_h, dw, dh);
+    let scaled = if pose.flip_x {
+        mirror_rgba(&scaled, dw, dh)
+    } else {
+        scaled
+    };
     let ang = pose.angle_deg.to_radians();
     let (rw, rh, rgba, fx, fy) = rotate_rgba_about_foot(&scaled, dw, dh, ang);
     let px = (pose.left * sx + pose.sw * sx * 0.5 - fx).round() as i32;
@@ -736,6 +755,29 @@ mod tests {
         assert_eq!(fb.rgba.len(), (fb.w * fb.h * 4) as usize);
         let opaque = fb.rgba.chunks(4).filter(|p| p[3] > 0).count();
         assert!(opaque > 100);
+    }
+
+    #[test]
+    fn mirrored_landing_paints_the_same_left_rising_slope_the_turtle_walks() {
+        use crate::vivarium::{LayoutLoader, habitat::{Habitat, logical_width}};
+        let inner = inner_rect(logical_width(120), 464);
+        let mut loader = LayoutLoader::load(Habitat::Pond);
+        let cage = loader.cage(inner);
+        let ramp = cage.placed.iter().find(|p| p.part_id == "shore_ramp").unwrap();
+        let part = &loader.parts["shore_ramp"];
+        let mut fb = Framebuffer {
+            w: logical_width(120), h: 464,
+            rgba: vec![0; (logical_width(120) * 464 * 4) as usize],
+        };
+        blit_placed_prop(&mut fb, part, ramp.pose, 1.0, 1.0);
+        let painted_top = |fraction: f64| {
+            let x = (ramp.pose.left + ramp.pose.sw * fraction) as u32;
+            let top = (0..fb.h).find(|&y| alpha_at(&fb, x, y) > 32).unwrap();
+            let ground = cage.occupancy.skyline_y(x as f64).unwrap();
+            assert!((ground - top as f64).abs() <= 2.0);
+            top
+        };
+        assert!(painted_top(0.15) + 40 < painted_top(0.85));
     }
 
     #[test]

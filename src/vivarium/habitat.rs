@@ -2,7 +2,7 @@
 
 use super::CageLayout;
 use crate::behavior::Dir;
-use rand::Rng;
+use rand::{Rng, seq::IndexedRandom};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,6 +96,7 @@ pub struct Resident {
     remaining: f64,
     elapsed: f64,
     breaths: u8,
+    last_landing: Option<f64>,
     walking: bool,
     warming: f64,
 }
@@ -188,7 +189,16 @@ impl Resident {
                 (_, Activity::Bask) => Activity::Cool,
                 _ => Activity::Bask,
             };
-            let mut goal = self.destination(species, cage, *x);
+            let landing = if species == "pond_turtle" && self.activity == Activity::Bask {
+                let chosen = self.choose_landing(cage, *x, rng);
+                if chosen.is_none() && !cage.turtle_landings.is_empty() {
+                    self.activity = Activity::Rest;
+                }
+                chosen
+            } else {
+                None
+            };
+            let mut goal = landing.unwrap_or_else(|| self.destination(species, cage, *x, None));
             if self.activity == Activity::Breathe {
                 let depth = cage
                     .occupancy
@@ -198,7 +208,7 @@ impl Resident {
                 if (depth - BREATH_DEPTH).abs() > 7.0 || !nose_fits_in_pool(cage, goal) {
                     self.activity = Activity::Rest;
                     self.breaths = 2;
-                    goal = self.destination(species, cage, *x);
+                    goal = self.destination(species, cage, *x, None);
                 }
             }
             self.target = Some(goal);
@@ -244,7 +254,34 @@ impl Resident {
         }
     }
 
-    fn destination(&self, species: &str, cage: &CageLayout, x: f64) -> f64 {
+    fn choose_landing(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
+        // Score each authored spot using the same connected walk as normal travel.
+        let mut reachable = Vec::new();
+        for &spot in &cage.turtle_landings {
+            let foot = self.destination("pond_turtle", cage, x, Some(spot));
+            if (spot - foot).abs() <= 1.0
+                && cage
+                    .occupancy
+                    .skyline_y(foot)
+                    .is_some_and(|y| cage.depth_at(foot, y) == 0.0)
+            {
+                reachable.push((spot, foot));
+            }
+        }
+        let &(spot, foot) = reachable
+            .choose_weighted(rng, |&(spot, _)| {
+                if self.last_landing == Some(spot) {
+                    1
+                } else {
+                    4
+                }
+            })
+            .ok()?;
+        self.last_landing = Some(spot);
+        Some(foot)
+    }
+
+    fn destination(&self, species: &str, cage: &CageLayout, x: f64, landing: Option<f64>) -> f64 {
         let heat = cage.lamp.map_or(cage.inner.x as f64, |(x, _)| x);
         let hide = cage
             .placed
@@ -267,7 +304,7 @@ impl Resident {
         let score = |at: f64, floor: f64| {
             let depth = cage.depth_at(at, floor);
             match self.activity {
-                Activity::Bask => (at - bask).abs() + depth * 6.0,
+                Activity::Bask => (at - landing.unwrap_or(bask)).abs() + depth * 6.0,
                 Activity::Cool => {
                     cool.map_or_else(|| -(at - heat).abs(), |shade| (at - shade).abs())
                 }
@@ -279,7 +316,11 @@ impl Resident {
                     (depth - BREATH_DEPTH).abs() * 8.0 + (at - x).abs() * 0.05
                 }
                 Activity::Rest if species == "pond_turtle" && cage.bank.is_some() => {
-                    -depth + (at - pool_center).abs() * 0.08
+                    if let Some(center) = cage.pool_rest_x {
+                        (at - center).abs() + (BREATH_DEPTH - depth).max(0.0)
+                    } else {
+                        -depth + (at - pool_center).abs() * 0.08
+                    }
                 }
                 Activity::Rest => -(floor - cage.waterline) + (at - x).abs() * 0.012,
             }
@@ -410,8 +451,10 @@ mod tests {
             let (mut df, mut tf) = (Dir::Left, Dir::Left);
             let mut rng = rand::rngs::SmallRng::seed_from_u64(101);
             let (mut warmed, mut cooled, mut hauled, mut returned) = (false, false, false, false);
-            let shelf = cage.placed.iter().find(|p| p.part_id == "basking_slate");
-            for _ in 0..5000 {
+            let platform = cage.placed.iter().find(|p| p.part_id == "shore_ramp");
+            assert_eq!(platform.is_some(), cm == 120);
+            let mut visited = vec![false; cage.turtle_landings.len()];
+            for _ in 0..16000 {
                 dragon.tick(
                     "bearded_dragon",
                     &cage,
@@ -443,8 +486,13 @@ mod tests {
                     && dx > heat + dry_trip;
                 if !turtle.walking && turtle.activity == Activity::Bask {
                     assert_eq!(cage.depth_at(tx, ty), 0.0);
-                    if let Some(shelf) = shelf {
-                        assert!(tx >= shelf.pose.left && tx <= shelf.pose.left + shelf.pose.sw);
+                    if !visited.is_empty() {
+                        let index = cage
+                            .turtle_landings
+                            .iter()
+                            .position(|spot| (spot - tx).abs() <= 1.0)
+                            .expect("turtle must reach an authored dry landing");
+                        visited[index] = true;
                     }
                     hauled = true;
                 }
@@ -452,12 +500,39 @@ mod tests {
                     && !turtle.walking
                     && turtle.activity == Activity::Rest
                     && cage.depth_at(tx, ty) > 60.0;
-                if cooled && returned {
-                    break;
+                if !turtle.walking && turtle.activity == Activity::Rest {
+                    if let Some(platform) = platform {
+                        let half_body = 616.0 * TURTLE_SIZE as f64 / 1024.0;
+                        assert!(tx - half_body > platform.pose.left + platform.pose.sw);
+                        assert!(tx + half_body < cage.inner.x as f64 + 0.38 * cage.inner.w as f64);
+                    }
+                    if cooled && returned && visited.iter().all(|&v| v) {
+                        break;
+                    }
                 }
             }
-            assert!(cooled && returned, "incomplete return trip in {cm} cm");
+            assert!(
+                cooled && returned && visited.iter().all(|&v| v),
+                "incomplete return trip in {cm} cm"
+            );
         }
+    }
+
+    #[test]
+    fn a_submerged_or_unreachable_landing_is_skipped() {
+        let mut loader = LayoutLoader::load(Habitat::Pond);
+        let mut cage = (*loader.cage(inner_rect(logical_width(120), 464))).clone();
+        let left = cage.turtle_landings[0];
+        let bottom = cage.pool_rest_x.unwrap();
+        cage.turtle_landings = vec![bottom, left, -100.0];
+        let mut resident = Resident {
+            activity: Activity::Bask,
+            ..Resident::default()
+        };
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(64);
+        assert!((resident.choose_landing(&cage, bottom, &mut rng).unwrap() - left).abs() <= 1.0);
+        cage.turtle_landings.remove(1);
+        assert!(resident.choose_landing(&cage, bottom, &mut rng).is_none());
     }
 
     fn verify_turtle_cycle(cage: &CageLayout, cm: u32) {
@@ -479,8 +554,10 @@ mod tests {
                 true,
                 &mut rng,
             );
+            let angle = resident.walking_angle(cage, x);
             climbed |= resident.activity == Activity::Bask
-                && resident.walking_angle(cage, x) == super::super::AngleId::Rise20;
+                && ((angle == super::super::AngleId::Rise20 && facing == Dir::Right)
+                    || (angle == super::super::AngleId::Fall20 && facing == Dir::Left));
             if !resident.walking && resident.activity == Activity::Breathe {
                 let direction = if facing == Dir::Right { 1.0 } else { -1.0 };
                 let scale = TURTLE_SIZE as f64 / 512.0;

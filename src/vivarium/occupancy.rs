@@ -492,6 +492,7 @@ mod tests {
             sw: 12.0,
             sh: 12.0,
             angle_deg: 0.0,
+            flip_x: false,
             scale: 1.0,
         };
         let occ = build_occupancy(inner, &[placed("ring", pose)], &parts, None);
@@ -521,6 +522,7 @@ mod tests {
             sw: 8.0,
             sh: 8.0,
             angle_deg: 0.0,
+            flip_x: false,
             scale: 1.0,
         };
         let b = Pose {
@@ -529,6 +531,7 @@ mod tests {
             sw: 8.0,
             sh: 8.0,
             angle_deg: 0.0,
+            flip_x: false,
             scale: 1.0,
         };
         let occ = build_occupancy(inner, &[placed("a", a), placed("b", b)], &parts, None);
@@ -561,6 +564,7 @@ mod tests {
             sw: 10.0,
             sh: 8.0,
             angle_deg: 0.0,
+            flip_x: false,
             scale: 1.0,
         };
         let b = Pose {
@@ -569,6 +573,7 @@ mod tests {
             sw: 10.0,
             sh: 8.0,
             angle_deg: 0.0,
+            flip_x: false,
             scale: 1.0,
         };
         let occ = build_occupancy(inner, &[placed("a", a), placed("b", b)], &parts, None);
@@ -604,10 +609,12 @@ mod tests {
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,
                     center_fraction: None,
+                    turtle_landing: None,
                     part: "a".into(),
                     x: 0.0,
                     y: 0.0,
                     angle_deg: 0.0,
+                    flip_x: false,
                     scale: 1.0,
                     h_anchor: HAnchor::Left,
                     layer: Layer::Back,
@@ -616,10 +623,12 @@ mod tests {
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,
                     center_fraction: None,
+                    turtle_landing: None,
                     part: "b".into(),
                     x: 20.0,
                     y: 0.0,
                     angle_deg: 0.0,
+                    flip_x: false,
                     scale: 1.0,
                     h_anchor: HAnchor::Left,
                     layer: Layer::Back,
@@ -653,6 +662,7 @@ mod tests {
             sw: 8.0,
             sh: 4.0,
             angle_deg: 0.0,
+            flip_x: false,
             scale: 1.0,
         };
         let occ = build_occupancy(inner, &[placed("hi", pose)], &parts, None);

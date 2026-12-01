@@ -11,7 +11,17 @@ depth_px = 98
 alpha = 60
 
 [[instances]]
+part = "shore_ramp"
+min_width_cm = 120
+h_anchor = "left"
+flip_x = true
+scale = 0.65
+y = 21
+turtle_landing = 0.72
+
+[[instances]]
 part = "basking_slate"
+turtle_landing = 0.30
 center_fraction = 0.68
 min_width_cm = 75
 y = 89

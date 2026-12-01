@@ -6,11 +6,12 @@ mod layout;
 mod look;
 mod occupancy;
 
-pub(super) use compose::over_layer;
+pub(super) use compose::{mirror_rgba, over_layer};
 pub use compose::{
     bake_prop_layers, composite_layers, rotate_rgba_about_foot, scale_rgba_triangle,
     static_layers, Framebuffer, MateBlit,
 };
+
 #[cfg(windows)]
 pub use compose::bgra_premul_to_rgba;
 #[allow(unused_imports)]
@@ -254,6 +255,8 @@ pub struct CageLayout {
     pub bank: Option<std::rc::Rc<(layout::Part, Pose)>>,
     pub water_bounds: std::ops::Range<f64>,
     pub clip_water_to_ground: bool,
+    pub turtle_landings: Vec<f64>,
+    pub pool_rest_x: Option<f64>,
     pub waterline: f64,
     pub water_fill: String,
     pub water_alpha: u8,

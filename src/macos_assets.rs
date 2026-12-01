@@ -176,7 +176,7 @@ impl SpriteAssets {
         let (sw, sh, src) = self.native.get(name)?;
         let mut scaled = crate::vivarium::scale_rgba_triangle(src, *sw, *sh, dw, dh);
         if mirror {
-            scaled = mirror_rgba(&scaled, dw, dh);
+            scaled = crate::vivarium::mirror_rgba(&scaled, dw, dh);
         }
         let (w, h, rgba, fx, fy) = crate::vivarium::rotate_rgba_about_foot(&scaled, dw, dh, angle.rad());
         let out = (w, h, Rc::<[u8]>::from(rgba), fx, fy);
@@ -190,20 +190,6 @@ impl SpriteAssets {
             .map(|img| { let s = unsafe { img.size() }; (s.width, s.height) })
             .unwrap_or((150.0, 150.0))
     }
-}
-
-fn mirror_rgba(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let w = w as usize;
-    let h = h as usize;
-    let mut out = vec![0u8; rgba.len()];
-    for row in 0..h {
-        for col in 0..w {
-            let src = (row * w + col) * 4;
-            let dst = (row * w + (w - 1 - col)) * 4;
-            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
-        }
-    }
-    out
 }
 
 // ---- Image helpers ----

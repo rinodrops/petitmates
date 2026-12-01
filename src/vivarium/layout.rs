@@ -155,6 +155,11 @@ pub struct Instance {
     #[serde(default)]
     pub center_fraction: Option<f64>,
     #[serde(default)]
+    pub flip_x: bool,
+    /// Landing center in the original artwork, from the left edge (0..1).
+    #[serde(default)]
+    pub turtle_landing: Option<f64>,
+    #[serde(default)]
     pub x: f64,
     #[serde(default)]
     pub y: f64,
@@ -278,6 +283,7 @@ impl BankSpec {
             sh: h as f64,
             scale: 1.0,
             angle_deg: 0.0,
+            flip_x: false,
         };
         std::rc::Rc::new((part, pose))
     }
@@ -318,10 +324,12 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 mount: Mount::Floor,
                 min_width_cm: 0,
                 center_fraction: None,
+                turtle_landing: None,
                 part: "soil01".into(),
                 x: 0.0,
                 y: 0.0,
                 angle_deg: 0.0,
+                flip_x: false,
                 scale: 1.0,
                 h_anchor: HAnchor::Left,
                 layer: Layer::Back,
@@ -330,10 +338,12 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 mount: Mount::Floor,
                 min_width_cm: 0,
                 center_fraction: None,
+                turtle_landing: None,
                 part: "wood1".into(),
                 x: 0.0,
                 y: 0.0,
                 angle_deg: 0.0,
+                flip_x: false,
                 scale: 1.0,
                 h_anchor: HAnchor::Right,
                 layer: Layer::Back,
@@ -455,6 +465,7 @@ pub fn load_part_catalog() -> PartCatalog {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Pose {
+    pub flip_x: bool,
     pub left: f64,
     pub top: f64,
     pub sw: f64,
@@ -466,6 +477,7 @@ pub struct Pose {
 impl Pose {
     pub fn part_to_cage(self, px: f64, py: f64) -> (f64, f64) {
         let sx = px * self.scale;
+        let sx = if self.flip_x { self.sw - sx } else { sx };
         let sy = py * self.scale;
         let ang = self.angle_deg.to_radians();
         let (c, s) = (ang.cos(), ang.sin());
@@ -484,6 +496,7 @@ impl Pose {
         let dx = rx * c + ry * s;
         let dy = -rx * s + ry * c;
         let sx = dx + self.sw / 2.0;
+        let sx = if self.flip_x { self.sw - sx } else { sx };
         let sy = dy + self.sh;
         let scale = self.scale.max(1e-6);
         (sx / scale, sy / scale)
@@ -522,6 +535,7 @@ pub fn instance_pose(inner: InnerRect, inst: &Instance, part: &Part) -> Pose {
         sw,
         sh,
         angle_deg: inst.angle_deg,
+        flip_x: inst.flip_x,
         scale: inst.scale,
     }
 }
@@ -668,6 +682,7 @@ pub fn resolve_layout(
     let inner_bottom = inner.y as f64 + inner.h as f64;
     let waterline = (inner_bottom - assembly.water.depth_px).max(inner.y as f64);
     let mut placed = Vec::new();
+    let mut turtle_landings = Vec::new();
     let substrate = assembly.substrate.as_ref().and_then(|id| parts.get(id));
     let bank = assembly
         .bank
@@ -690,6 +705,7 @@ pub fn resolve_layout(
                     sw: tile_w as f64,
                     sh: part.dest_h as f64,
                     angle_deg: 0.0,
+                    flip_x: false,
                     scale: 1.0,
                 },
             });
@@ -706,6 +722,10 @@ pub fn resolve_layout(
             continue;
         }
         let pose = instance_pose(inner, inst, part);
+        if let Some(fraction) = inst.turtle_landing {
+            let (x, _) = pose.part_to_cage(part.dest_w as f64 * fraction.clamp(0.0, 1.0), 0.0);
+            turtle_landings.push(x);
+        }
         placed.push(PlacedInstance {
             wall_x: (inst.mount == Mount::Wall).then_some(match inst.h_anchor {
                 HAnchor::Right => (inner.x + inner.w) as f64,
@@ -717,6 +737,14 @@ pub fn resolve_layout(
             pose,
         });
     }
+    let pool_rest_x = assembly.bank.as_ref().and_then(|profile| {
+        let ramp = placed
+            .iter()
+            .find(|p| p.part_id == "shore_ramp" && p.pose.flip_x)?;
+        let toe = ramp.pose.left + ramp.pose.sw;
+        let shore = inner.x as f64 + inner.w as f64 * profile.start_fraction;
+        (toe < shore).then_some((toe + shore) * 0.5)
+    });
     let occ = occupancy::build_occupancy(inner, &placed, parts, bank.as_deref());
     let mut floors = occupancy::floors_from_occupancy(&occ);
     if floors.is_empty() {
@@ -737,6 +765,8 @@ pub fn resolve_layout(
     super::CageLayout {
         floors,
         bank,
+        turtle_landings,
+        pool_rest_x,
         water_bounds: assembly.water.bounds(inner),
         clip_water_to_ground: assembly.water.span.is_some(),
         waterline,
