@@ -153,7 +153,7 @@ Choose **Original** to restore the artwork, or open **Custom…** to edit hue, s
 Open **Settings…** from the menu bar / system tray. The settings window edits `user.toml` in your application data folder:
 
 - macOS: `~/Library/Application Support/PetitMates/user.toml`
-- Windows: `%APPDATA%\PetitMates\user.toml`
+- Windows: `%LOCALAPPDATA%\PetitMates\user.toml`
 
 You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. **Close the settings window to restart Petit Mates** — settings load on the next launch.
 
@@ -164,6 +164,16 @@ If you edit `user.toml` in a text editor (Option/Alt + menu), restart the app yo
 ### Character behavior (`behavior.toml`)
 
 Character behavior is controlled by the `[personality]` section in each character's `behavior.toml` (included in the app bundle). Speed, activity level, curiosity, and sleep patterns are all derived from four values in `[0.0, 1.0]`.
+
+To give bearded dragons a drop reaction on Windows, open or create `%LOCALAPPDATA%\PetitMates\bearded_dragon\behavior.toml` and add the following entry. Create the `bearded_dragon` folder if needed.
+
+```toml
+[[reaction]]
+trigger = "dropped"
+animation = "walk"
+```
+
+Save the file and restart Petit Mates. Hold Ctrl and drag a bearded dragon onto a window edge or the desktop floor. When you release it, the walk animation plays once before the pet resumes its normal behavior.
 
 ### Windows — parameter overrides
 
