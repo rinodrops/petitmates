@@ -97,7 +97,9 @@ pub struct Resident {
 impl Resident {
     pub fn drawing_foot(&self, cage: &CageLayout, x: f64, y: f64, facing: Dir, time: f64) -> f64 {
         if self.walking || self.activity != Activity::Breathe {
-            return y;
+            // The skyline follows the rear silhouette. Set the feet just inside
+            // the painted top face of the sand, branch or bank.
+            return y + 5.0;
         }
         // The nose is 22 px from the left edge of the 550 px breathing sprite.
         let offset = (275.0 - 22.0) * TURTLE_SIZE as f64 / 512.0;
