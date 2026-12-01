@@ -1,0 +1,6 @@
+name = "Basking Lamp"
+dest_w = 104
+dest_h = 82
+allow_front = false
+allow_back = true
+solid = false

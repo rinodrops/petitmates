@@ -1,12 +1,26 @@
 substrate = "level_sand"
-basking_offset = 88
 
 [water]
-depth_px = 128
+depth_px = 98
 alpha = 52
 
 [[instances]]
 part = "shore_ramp"
+scale = 0.82
 x = 1
 y = 21
 h_anchor = "right"
+
+[[instances]]
+part = "basking_lamp"
+mount = "ceiling"
+h_anchor = "right"
+x = 36
+y = 0
+
+[[instances]]
+part = "uvb_tube"
+mount = "wall"
+h_anchor = "left"
+x = 0
+y = 17

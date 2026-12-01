@@ -1,6 +1,6 @@
-name = "Stone hide"
-dest_w = 180
-dest_h = 80
+name = "Stone Hide"
+dest_w = 330
+dest_h = 168
 allow_front = true
 allow_back = false
 solid = false

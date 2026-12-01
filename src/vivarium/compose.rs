@@ -96,11 +96,11 @@ pub fn bake_prop_layers(
         h: ph,
     };
     let mut front = back.clone();
-    if let Some(center) = cage.basking_x {
+    if let Some((center, top)) = cage.lamp {
         // The light stays in the enclosure when the supporting prop moves.
-        let top = cage.inner.y as f64;
-        let height = cage.inner.h.max(1) as f64;
-        for y in (top * sy) as u32..((top + height) * sy) as u32 {
+        let bottom = (cage.inner.y + cage.inner.h) as f64;
+        let height = (bottom - top).max(1.0);
+        for y in (top.max(cage.inner.y as f64) * sy) as u32..(bottom * sy) as u32 {
             let depth = (y as f64 / sy - top) / height;
             let radius = 24.0 + 96.0 * depth;
             let left = ((center - radius).max(cage.inner.x as f64) * sx) as u32;
@@ -119,6 +119,21 @@ pub fn bake_prop_layers(
             Layer::Back => &mut back,
             Layer::Front => &mut front,
         };
+        if let Some(wall) = inst.wall_x {
+            let pose = inst.pose;
+            let clip = if wall <= pose.left { 0.16 } else { 0.84 };
+            let joint = pose.left + pose.sw * clip;
+            let top = (pose.top - 4.0).max(cage.inner.y as f64);
+            let mut metal = |x0: f64, x1: f64, y0: f64, y1: f64| {
+                for y in (y0 * sy) as u32..((y1 * sy).ceil() as u32).min(ph) {
+                    for x in (x0 * sx) as u32..((x1 * sx).ceil() as u32).min(pw) {
+                        over(fb, x, y, 57, 61, 60, 255);
+                    }
+                }
+            };
+            metal(wall.min(joint), wall.max(joint), top, top + 2.0);
+            metal(joint - 1.2, joint + 1.2, top, pose.top + 2.0);
+        }
         blit_placed_prop(fb, part, inst.pose, sx, sy);
     }
     (back, front)
@@ -257,7 +272,7 @@ fn draw_water(
     let line_a = a.saturating_add(50).min(120);
     for x in x0..x1 {
         let xl = (x as f64 + 0.5) / sx;
-        let surface = cage.waterline + 1.6 * (xl * 0.045 + t_sec * 1.7).sin();
+        let surface = cage.water_surface(xl, t_sec);
         let y0 = (surface * sy).floor().max(0.0) as u32;
         for y in y0..y_bot {
             over(fb, x, y, r, g, b, a);

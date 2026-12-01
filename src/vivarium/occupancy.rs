@@ -462,6 +462,7 @@ mod tests {
     fn placed(id: &str, pose: Pose) -> PlacedInstance {
         PlacedInstance {
             index: 0,
+            wall_x: None,
             part_id: id.into(),
             layer: Layer::Back,
             pose,
@@ -594,6 +595,8 @@ mod tests {
             },
             instances: vec![
                 Instance {
+                    mount: super::super::layout::Mount::Floor,
+                    min_width_cm: 0,
                     part: "a".into(),
                     x: 0.0,
                     y: 0.0,
@@ -603,6 +606,8 @@ mod tests {
                     layer: Layer::Back,
                 },
                 Instance {
+                    mount: super::super::layout::Mount::Floor,
+                    min_width_cm: 0,
                     part: "b".into(),
                     x: 20.0,
                     y: 0.0,

@@ -1,6 +1,5 @@
 # 32 logical pixels represent 3 cm. The light is measured from the right wall.
 substrate = "level_sand"
-basking_offset = 125
 
 [water]
 depth_px = 0
@@ -8,15 +7,23 @@ alpha = 0
 
 [[instances]]
 part = "basking_slate"
+min_width_cm = 75
 x = 55
 y = 21
 h_anchor = "right"
 
 [[instances]]
 part = "perch_branch"
+min_width_cm = 75
 x = 2
 y = 21
 h_anchor = "right"
+
+[[instances]]
+part = "stone_hide_interior"
+x = 10
+y = 21
+h_anchor = "left"
 
 [[instances]]
 part = "stone_hide"
@@ -24,3 +31,17 @@ x = 10
 y = 21
 h_anchor = "left"
 layer = "front"
+
+[[instances]]
+part = "basking_lamp"
+mount = "ceiling"
+h_anchor = "right"
+x = 73
+y = 0
+
+[[instances]]
+part = "uvb_tube"
+mount = "wall"
+h_anchor = "left"
+x = 0
+y = 17

@@ -250,7 +250,7 @@ impl Floor {
 #[derive(Clone)]
 pub struct CageLayout {
     pub floors: Vec<Floor>,
-    pub basking_x: Option<f64>,
+    pub lamp: Option<(f64, f64)>,
     pub waterline: f64,
     pub water_fill: String,
     pub water_alpha: u8,
@@ -258,6 +258,12 @@ pub struct CageLayout {
     pub inner: InnerRect,
     pub placed: Vec<layout::PlacedInstance>,
     pub occupancy: occupancy::Occupancy,
+}
+
+impl CageLayout {
+    pub fn water_surface(&self, x: f64, time: f64) -> f64 {
+        self.waterline + 1.6 * (x * 0.045 + time * 1.7).sin()
+    }
 }
 
 /// Allowed x-range on `floor` given `water_affinity`. `None` if the floor is unusable.

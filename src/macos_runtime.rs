@@ -416,9 +416,9 @@ fn clamp_all_vivi_mates(app: &mut AppState) {
     let cage = app.vivi_layout.cage(inner);
     for ch in &mut app.chars {
         if ch.affiliation == Affiliation::Vivarium {
-            let margin = (habitat::body_size(ch.species) as f64 * 0.46).min(inner.w as f64 * 0.45);
-            ch.vivi_x = ch.vivi_x.clamp(inner.x as f64 + margin, (inner.x + inner.w) as f64 - margin);
-            if let Some(y) = cage.occupancy.skyline_y(ch.vivi_x) { ch.vivi_y = y; }
+            if let Some((x, y)) = habitat::foothold(&cage, ch.species, ch.vivi_x) {
+                (ch.vivi_x, ch.vivi_y) = (x, y);
+            }
             ch.resident = Resident::default();
         }
     }
@@ -840,6 +840,10 @@ fn present_vivarium(app: &mut AppState) {
     if let Some(v) = app.vivarium.as_mut() {
         apply_vivarium_backdrop_blur(v, look.blur);
     }
+    let t_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
     let mut blit_key = Vec::new();
     for ch in &app.chars {
         if ch.affiliation != Affiliation::Vivarium {
@@ -858,9 +862,10 @@ fn present_vivarium(app: &mut AppState) {
             cfg.display_scale,
             cfg.backing_scale,
         );
-        let angle = vivarium::AngleId::Flat;
+        let foot_y = ch.resident.drawing_foot(&cage, ch.vivi_x, ch.vivi_y, ch.facing, t_sec);
+        let angle = ch.resident.walking_angle(&cage, ch.vivi_x);
         let px = (ch.vivi_x * sx - dw as f64 / 2.0).round() as i32;
-        let py = (ch.vivi_y * sy - dh as f64).round() as i32;
+        let py = (foot_y * sy - dh as f64).round() as i32;
         blit_key.push((px, py, dw, dh, sr.name.to_string(), sr.mirror, angle.deg()));
     }
     let layers_ok = app.vivarium.as_ref().is_some_and(|v| {
@@ -869,10 +874,6 @@ fn present_vivarium(app: &mut AppState) {
             && v.layers_look.as_ref().is_some_and(|old| old.glass_eq(&look))
             && v.layers_layout.as_ref().is_some_and(|old| old == &layout)
     });
-    let t_sec = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
     let water_frame = if layout.water.alpha > 0 { (t_sec * 8.0) as u64 } else { 0 };
     let skip = app.vivarium.as_ref().is_some_and(|v| v.last_water_frame == water_frame)
         && !app.vivarium.as_ref().map(|v| v.dirty).unwrap_or(true)
@@ -900,14 +901,15 @@ fn present_vivarium(app: &mut AppState) {
             cfg.display_scale,
             cfg.backing_scale,
         );
-        let angle = vivarium::AngleId::Flat;
+        let foot_y = ch.resident.drawing_foot(&cage, ch.vivi_x, ch.vivi_y, ch.facing, t_sec);
+        let angle = ch.resident.walking_angle(&cage, ch.vivi_x);
         let Some((sw, sh, rgba, fx, fy)) =
             ch.assets.cage_rgba(&sr.name, sr.mirror, dw, dh, angle)
         else {
             continue;
         };
         let px = (ch.vivi_x * sx - fx).round() as i32;
-        let py = (ch.vivi_y * sy - fy).round() as i32;
+        let py = (foot_y * sy - fy).round() as i32;
         mate_pix.push((px, py, sw, sh, rgba));
     }
     let mates: Vec<vivarium::MateBlit<'_>> = mate_pix
@@ -989,10 +991,8 @@ fn put_in_cage(app: &mut AppState, matching_only: bool) {
         let x = inner.x as f64 + inner.w as f64 * if aquatic { 0.35 } else { 0.55 };
         let wa = ch.assets.surfaces.water_affinity;
         let (_, fallback_x, fallback_y) = vivarium::spawn_on_floor(&cage.floors, wa, cage.waterline, 1.0, 0.5);
-        let y = cage.occupancy.skyline_y(x);
-        let suitable = y.is_some_and(|y| aquatic || y <= cage.waterline);
-        ch.vivi_x = if suitable { x } else { fallback_x };
-        ch.vivi_y = if suitable { y.unwrap() } else { fallback_y };
+        (ch.vivi_x, ch.vivi_y) =
+            habitat::foothold(&cage, ch.species, x).unwrap_or((fallback_x, fallback_y));
         ch.resident = Resident::default();
         ch.affiliation = Affiliation::Vivarium;
         ch.aquatic = None;

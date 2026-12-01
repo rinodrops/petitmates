@@ -146,6 +146,10 @@ Open **Habitat and width** in the menu bar. **Sand and driftwood** brings the ex
 
 The width presets are 45, 60, 90, and 120 cm. Changing the cage width lays more or less sand across the bottom while props and animals keep their scale. Drag with Command to move the cage, or drag an edge with Option and Command to resize it. Settings → Vivarium adjusts the display zoom.
 
+A ceiling-mounted basking lamp lights the warm end. A linear UVB fixture mounts on the left wall. Bearded dragons warm up under the lamp and cool down in the stone hide. The 90 and 120 cm sand habitats also include driftwood and a basking slate. Pond turtles lift their nose to breathe in the shallows and climb the ramp for a short bask.
+
+In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount = "ceiling"` or `mount = "wall"` for a fixture. For a wall mount, `h_anchor` selects the side. Both mounts measure `y` down from the ceiling.
+
 ### Individual Pets
 
 Open **Settings → Pets** to save named profiles and reorder them for each species. At startup and when you add a character, Petit Mates uses the first profile of that species that is available. Dismissing a pet makes its profile available again. When every named profile is already out, a bearded dragon or pond turtle uses a randomly chosen preset from the same palette.

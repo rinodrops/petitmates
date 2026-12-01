@@ -20,6 +20,8 @@ const WOOD_PNG: &[u8] = include_bytes!("../../assets/vivarium/prop/wood1/sprite.
 pub enum AngleId {
     Flat,
     Ramp30,
+    Rise20,
+    Fall20,
 }
 
 impl AngleId {
@@ -27,6 +29,8 @@ impl AngleId {
         match self {
             Self::Flat => 0,
             Self::Ramp30 => 30,
+            Self::Rise20 => -20,
+            Self::Fall20 => 20,
         }
     }
 
@@ -59,7 +63,7 @@ impl FloorKind {
     pub(super) fn from_angle(id: AngleId) -> Self {
         match id {
             AngleId::Flat => Self::Flat,
-            AngleId::Ramp30 => Self::Ramp,
+            AngleId::Ramp30 | AngleId::Rise20 | AngleId::Fall20 => Self::Ramp,
         }
     }
 }
@@ -132,9 +136,22 @@ pub struct Part {
 
 pub type PartCatalog = HashMap<String, Part>;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mount {
+    #[default]
+    Floor,
+    Ceiling,
+    Wall,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Instance {
     pub part: String,
+    #[serde(default)]
+    pub mount: Mount,
+    #[serde(default)]
+    pub min_width_cm: u32,
     #[serde(default)]
     pub x: f64,
     #[serde(default)]
@@ -213,6 +230,8 @@ fn hardcoded_assembly() -> AssemblyConfig {
         },
         instances: vec![
             Instance {
+                mount: Mount::Floor,
+                min_width_cm: 0,
                 part: "soil01".into(),
                 x: 0.0,
                 y: 0.0,
@@ -222,6 +241,8 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 layer: Layer::Back,
             },
             Instance {
+                mount: Mount::Floor,
+                min_width_cm: 0,
                 part: "wood1".into(),
                 x: 0.0,
                 y: 0.0,
@@ -249,6 +270,9 @@ impl AssemblyConfig {
         let mut left_span = 0.0_f64;
         let mut right_span = 0.0_f64;
         for inst in &self.instances {
+            if inst.mount != Mount::Floor || current_w < super::habitat::logical_width(inst.min_width_cm) {
+                continue;
+            }
             let Some(part) = parts.get(&inst.part) else {
                 continue;
             };
@@ -378,6 +402,7 @@ impl Pose {
 
 #[derive(Debug, Clone)]
 pub struct PlacedInstance {
+    pub wall_x: Option<f64>,
     #[allow(dead_code)]
     pub index: usize,
     pub part_id: String,
@@ -389,7 +414,10 @@ pub fn instance_pose(inner: InnerRect, inst: &Instance, part: &Part) -> Pose {
     let sw = part.dest_w as f64 * inst.scale;
     let sh = part.dest_h as f64 * inst.scale;
     let bottom = inner.y as f64 + inner.h as f64 - inst.y;
-    let top = bottom - sh;
+    let top = match inst.mount {
+        Mount::Floor => bottom - sh,
+        Mount::Ceiling | Mount::Wall => inner.y as f64 + inst.y,
+    };
     let left = match inst.h_anchor {
         HAnchor::Left => inner.x as f64 + inst.x,
         HAnchor::Right => inner.x as f64 + inner.w as f64 - inst.x - sw,
@@ -478,7 +506,7 @@ impl LayoutLoader {
             cage.waterline = ((cage.inner.y + cage.inner.h) as f64 - config.water.depth_px).max(cage.inner.y as f64);
             cage.water_alpha = config.water.alpha;
             cage.water_fill.clone_from(&config.water.fill);
-            cage.basking_x = basking_x(cage.inner, &config);
+            cage.lamp = light_source(cage.inner, &config, &cage.placed);
         }
         self.current = config;
         true
@@ -500,8 +528,16 @@ fn part_stamps(config: &AssemblyConfig) -> Vec<(String, Option<SystemTime>, Opti
     }).collect()
 }
 
-fn basking_x(inner: InnerRect, assembly: &AssemblyConfig) -> Option<f64> {
-    assembly.basking_offset.map(|offset| inner.x as f64 + (inner.w as f64 - offset).clamp(0.0, inner.w as f64))
+fn light_source(inner: InnerRect, assembly: &AssemblyConfig, placed: &[PlacedInstance]) -> Option<(f64, f64)> {
+    if let Some(lamp) = placed.iter().find(|p| p.part_id == "basking_lamp") {
+        let pose = lamp.pose;
+        return Some(pose.part_to_cage(0.5 * pose.sw / pose.scale, pose.sh / pose.scale));
+    }
+    // Early layouts specified the beam directly.
+    assembly.basking_offset.map(|offset| (
+        inner.x as f64 + (inner.w as f64 - offset).clamp(0.0, inner.w as f64),
+        inner.y as f64,
+    ))
 }
 
 fn vivarium_dir() -> PathBuf {
@@ -539,6 +575,7 @@ pub fn resolve_layout(
             // Overlap the final tile so neither glass side is painted over.
             let left = inner.x + offset.min(inner.w.saturating_sub(tile_w));
             placed.push(PlacedInstance {
+                wall_x: None,
                 index: placed.len(),
                 part_id: part.id.clone(),
                 layer: Layer::Back,
@@ -554,6 +591,9 @@ pub fn resolve_layout(
         }
     }
     for (index, inst) in assembly.instances.iter().enumerate() {
+        if inner.w + 2 * WALL_GLASS_W < super::habitat::logical_width(inst.min_width_cm) {
+            continue;
+        }
         let Some(part) = parts.get(&inst.part) else {
             continue;
         };
@@ -562,6 +602,10 @@ pub fn resolve_layout(
         }
         let pose = instance_pose(inner, inst, part);
         placed.push(PlacedInstance {
+            wall_x: (inst.mount == Mount::Wall).then_some(match inst.h_anchor {
+                HAnchor::Right => (inner.x + inner.w) as f64,
+                _ => inner.x as f64,
+            }),
             index,
             part_id: inst.part.clone(),
             layer: inst.layer,
@@ -591,8 +635,8 @@ pub fn resolve_layout(
         water_fill: assembly.water.fill.clone(),
         water_alpha: assembly.water.alpha,
         inner,
+        lamp: light_source(inner, assembly, &placed),
         placed,
-        basking_x: basking_x(inner, assembly),
         occupancy: occ,
     }
 }
@@ -637,6 +681,34 @@ mod tests {
     }
 
     #[test]
+    fn fixtures_keep_their_mounts_and_leave_the_terrain_clear() {
+        use super::super::habitat::{Habitat, logical_width};
+
+        let loader = LayoutLoader::load(Habitat::Dry);
+        let mut unlit = loader.current.clone();
+        unlit.instances.retain(|part| part.part != "basking_lamp" && part.part != "uvb_tube");
+        for (width, height) in [(45, 320), (60, 400), (90, 480), (120, 640)] {
+            let inner = inner_rect(logical_width(width), height);
+            let cage = resolve_layout(inner, &loader.current, &loader.parts);
+            let floor_only = resolve_layout(inner, &unlit, &loader.parts);
+            let lamp = cage.placed.iter().find(|p| p.part_id == "basking_lamp").unwrap();
+            let uvb = cage.placed.iter().find(|p| p.part_id == "uvb_tube").unwrap();
+            let (x, y) = cage.lamp.unwrap();
+            assert_eq!(lamp.pose.top, inner.y as f64);
+            assert_eq!(lamp.pose.left + lamp.pose.sw, (inner.x + inner.w) as f64 - 73.0);
+            assert_eq!(x, lamp.pose.left + lamp.pose.sw / 2.0);
+            assert_eq!(y, lamp.pose.top + lamp.pose.sh);
+            assert_eq!(uvb.wall_x, Some(inner.x as f64));
+            assert_eq!(uvb.pose.top, inner.y as f64 + 17.0);
+            assert!(uvb.pose.left + uvb.pose.sw < lamp.pose.left);
+            assert!(floor_only.lamp.is_none());
+            for x in inner.x..inner.x + inner.w {
+                assert_eq!(cage.occupancy.skyline_y(x as f64), floor_only.occupancy.skyline_y(x as f64));
+            }
+        }
+    }
+
+    #[test]
     fn reload_reuses_ground_for_water_and_rebuilds_after_removing_a_prop() {
         use super::super::habitat::Habitat;
         use std::rc::Rc;
@@ -650,7 +722,7 @@ mod tests {
         drop(original);
         let path = std::env::temp_dir().join(format!("petitmates-pond-{}.toml", std::process::id()));
         loader.path = path.clone();
-        let source = Habitat::Pond.builtin().replace("depth_px = 128", "depth_px = 110");
+        let source = Habitat::Pond.builtin().replace("depth_px = 98", "depth_px = 110");
         let reload = |loader: &mut LayoutLoader, source: &str| {
             std::fs::write(&path, source).unwrap();
             loader.last_modified = None;

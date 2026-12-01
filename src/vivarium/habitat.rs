@@ -28,21 +28,49 @@ impl Habitat {
     }
 }
 
-// Source sprite is 381 px tall. The nostril lies near the top at this body scale.
-const BREATH_DEPTH: f64 = 105.0;
+// The 335 px breathing pose has its nostril at y=14. Place the water at
+// source y=17, between the raised nostril and the top of the eye.
+const TURTLE_SIZE: u32 = 120;
+const BREATH_DEPTH: f64 = (335.0 - 17.0) * TURTLE_SIZE as f64 / 512.0;
 
 /// The nominal outer width is 960 logical pixels for a 90 cm enclosure.
 pub fn logical_width(cm: u32) -> u32 {
-    cm * 32 / 3
+    cm.saturating_mul(32) / 3
 }
 
 /// Reference widths at a native sprite width of 512, before display zoom.
 pub fn body_size(species: &str) -> u32 {
     match species {
-        "bearded_dragon" => 340,
-        "pond_turtle" => 150,
-        _ => 165,
+        "bearded_dragon" => 152,
+        "pond_turtle" => TURTLE_SIZE,
+        _ => 108,
     }
+}
+
+/// Largest side-view pose used in each habitat cycle, in original sprite pixels.
+pub fn clearance(species: &str, inner_width: u32) -> (f64, f64) {
+    let (w, h) = match species {
+        "bearded_dragon" => (700.0, 440.0),
+        "pond_turtle" => (625.0, 349.0),
+        _ => (664.0, 329.0),
+    };
+    let scale = body_size(species) as f64 / 512.0;
+    ((w * scale * 0.5 + 2.0).min(inner_width as f64 * 0.49), h * scale + 2.0)
+}
+
+/// Find the closest foothold with room for a resting or standing animal after placement or resize.
+pub fn foothold(cage: &CageLayout, species: &str, preferred: f64) -> Option<(f64, f64)> {
+    let (margin, height) = clearance(species, cage.inner.w);
+    let lo = (cage.inner.x as f64 + margin).ceil() as u32;
+    let hi = ((cage.inner.x + cage.inner.w) as f64 - margin).floor() as u32;
+    (lo..=hi)
+        .filter_map(|column| {
+            let x = column as f64;
+            let y = cage.occupancy.skyline_y(x)?;
+            let dry = species == "pond_turtle" || y <= cage.waterline + 1.0;
+            (dry && y >= cage.inner.y as f64 + height).then_some((x, y))
+        })
+        .min_by(|(a, _), (b, _)| (a - preferred).abs().total_cmp(&(b - preferred).abs()))
 }
 
 #[derive(Debug, Default, PartialEq, Clone, Copy)]
@@ -67,12 +95,40 @@ pub struct Resident {
 }
 
 impl Resident {
+    pub fn drawing_foot(&self, cage: &CageLayout, x: f64, y: f64, facing: Dir, time: f64) -> f64 {
+        if self.walking || self.activity != Activity::Breathe {
+            return y;
+        }
+        // The nose is 22 px from the left edge of the 550 px breathing sprite.
+        let offset = (275.0 - 22.0) * TURTLE_SIZE as f64 / 512.0;
+        let nose_x = if facing == Dir::Right { x + offset } else { x - offset };
+        (cage.water_surface(nose_x, time) + BREATH_DEPTH).clamp(y - 7.0, y + 7.0)
+    }
+
+    pub fn walking_angle(&self, cage: &CageLayout, x: f64) -> super::AngleId {
+        if self.walking {
+            if let (Some(left), Some(right)) = (
+                cage.occupancy.skyline_y(x - 20.0),
+                cage.occupancy.skyline_y(x + 20.0),
+            ) {
+                // Sample across the feet so individual grains do not tilt the animal.
+                if right - left > 8.0 {
+                    return super::AngleId::Fall20;
+                }
+                if left - right > 8.0 {
+                    return super::AngleId::Rise20;
+                }
+            }
+        }
+        super::AngleId::Flat
+    }
+
     pub fn sprite(&self, facing: Dir) -> crate::sprite_map::SpriteRef {
         let name = if self.walking {
             ["s-walk-0", "s-walk-1", "s-walk-2", "s-walk-1"][(self.elapsed * 5.0) as usize % 4]
         } else {
             match self.activity {
-                Activity::Breathe => "s-stand-up",
+                Activity::Breathe => "s-breathe",
                 Activity::Bask | Activity::Cool if self.warming > 0.68 => "s-stand",
                 Activity::Bask => "s-sit",
                 Activity::Hide => "s-lie-sleep",
@@ -116,6 +172,7 @@ impl Resident {
                 ("pond_turtle", _) => Activity::Rest,
                 ("leopard_gecko", Activity::Hide) if !daylight => Activity::Cool,
                 ("leopard_gecko", _) => Activity::Hide,
+                (_, _) if cage.lamp.is_none() => Activity::Rest,
                 (_, Activity::Bask) => Activity::Cool,
                 _ => Activity::Bask,
             };
@@ -146,7 +203,7 @@ impl Resident {
             }
         }
         if species == "bearded_dragon" {
-            let near_heat = cage.basking_x.is_some_and(|lamp| (*x - lamp).abs() < 92.0);
+            let near_heat = cage.lamp.is_some_and(|(lamp, _)| (*x - lamp).abs() < 92.0);
             let rate = if near_heat {
                 0.065
             } else if self.walking {
@@ -163,7 +220,7 @@ impl Resident {
     }
 
     fn destination(&self, species: &str, cage: &CageLayout, x: f64) -> f64 {
-        let heat = cage.basking_x.unwrap_or(cage.inner.x as f64);
+        let heat = cage.lamp.map_or(cage.inner.x as f64, |(x, _)| x);
         let hide = cage
             .placed
             .iter()
@@ -172,16 +229,15 @@ impl Resident {
         let score = |at: f64, floor: f64| {
             match self.activity {
                 Activity::Bask => (at - heat).abs() + (floor - cage.waterline).max(0.0) * 6.0,
-                Activity::Cool => -(at - heat).abs(),
+                Activity::Cool => hide.map_or_else(|| -(at - heat).abs(), |entrance| (at - entrance).abs()),
                 Activity::Hide => (at - hide.unwrap_or(cage.inner.x as f64)).abs(),
-                // The nose on the extended-neck sprite is about 108 logical pixels above its feet.
                 Activity::Breathe => {
                     (floor - cage.waterline - BREATH_DEPTH).abs() * 8.0 + (at - x).abs() * 0.05
                 }
                 Activity::Rest => -(floor - cage.waterline) + (at - x).abs() * 0.012,
             }
         };
-        let margin = (body_size(species) as f64 * 0.46).min(cage.inner.w as f64 * 0.45);
+        let (margin, height) = clearance(species, cage.inner.w);
         let lo = cage.inner.x as f64 + margin;
         let hi = (cage.inner.x + cage.inner.w) as f64 - margin;
         let start = x.clamp(lo, hi);
@@ -200,7 +256,7 @@ impl Resident {
                 let Some(floor) = cage.occupancy.skyline_y(at) else {
                     break;
                 };
-                if (floor - last_y).abs() > 12.0 {
+                if floor - (cage.inner.y as f64) < height || (floor - last_y).abs() > 12.0 {
                     break;
                 }
                 if species != "pond_turtle" && floor > cage.waterline + 1.0 {
@@ -253,7 +309,7 @@ mod tests {
         let mut facing = Dir::Left;
         let mut resident = Resident::default();
         let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
-        let heat = cage.basking_x.unwrap();
+        let heat = cage.lamp.unwrap().0;
         let mut basked = false;
         for _ in 0..3000 {
             resident.tick(
@@ -287,16 +343,24 @@ mod tests {
     #[test]
     fn turtle_breathes_from_a_submerged_foothold_and_hauls_out() {
         let mut loader = LayoutLoader::load(Habitat::Pond);
-        let cage = loader.cage(inner_rect(logical_width(90), 640));
-        let (mut x, mut y) = (340.0, 0.0);
+        for cm in [45, 60, 90, 120] {
+            let cage = loader.cage(inner_rect(logical_width(cm), 464));
+            verify_turtle_cycle(&cage, cm);
+        }
+    }
+
+    fn verify_turtle_cycle(cage: &CageLayout, cm: u32) {
+        let (mut x, mut y) = foothold(cage, "pond_turtle", cage.inner.w as f64 * 0.35).unwrap();
         let mut facing = Dir::Left;
         let mut resident = Resident::default();
         let mut rng = rand::rngs::SmallRng::seed_from_u64(99);
         let mut breathed = false;
+        let mut rested = false;
+        let mut climbed = false;
         for _ in 0..4000 {
             resident.tick(
                 "pond_turtle",
-                &cage,
+                cage,
                 &mut x,
                 &mut y,
                 &mut facing,
@@ -304,24 +368,30 @@ mod tests {
                 true,
                 &mut rng,
             );
+            climbed |= resident.activity == Activity::Bask
+                && resident.walking_angle(cage, x) == super::super::AngleId::Rise20;
             if !resident.walking && resident.activity == Activity::Breathe {
-                assert!(
-                    (y - cage.waterline - BREATH_DEPTH).abs() < 3.0,
-                    "nose at {}, x={}, goal={:?}",
-                    y - BREATH_DEPTH,
-                    x,
-                    resident.target
-                );
+                let direction = if facing == Dir::Right { 1.0 } else { -1.0 };
+                let scale = TURTLE_SIZE as f64 / 512.0;
+                let surface = cage.water_surface(x + direction * 253.0 * scale, 0.5);
+                let foot = resident.drawing_foot(cage, x, y, facing, 0.5);
+                assert!((y - foot).abs() < 7.0, "no nearby foothold in {cm} cm");
+                let nostril = foot - (335.0 - 14.0) * scale;
+                let eye_top = foot - (335.0 - 23.0) * scale;
+                assert!(nostril < surface && surface < eye_top);
                 breathed = true;
             }
-            if breathed
+            if !resident.walking && resident.activity == Activity::Rest {
+                rested |= y - 239.0 * TURTLE_SIZE as f64 / 512.0 > cage.waterline;
+            }
+            if climbed && rested && breathed
                 && !resident.walking
                 && resident.activity == Activity::Bask
-                && y < cage.waterline
+                && y + 2.0 < cage.waterline
             {
                 return;
             }
         }
-        panic!("turtle did not complete a breath and haul-out at x={x}, y={y}");
+        panic!("turtle did not complete a breath and haul-out in {cm} cm at x={x}, y={y}");
     }
 }
