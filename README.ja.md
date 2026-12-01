@@ -153,7 +153,7 @@
 メニューバー / タスクトレイの **設定…** から設定ウィンドウを開きます。次の場所の `user.toml` を編集します。
 
 - macOS: `~/Library/Application Support/PetitMates/user.toml`
-- Windows: `%APPDATA%\PetitMates\user.toml`
+- Windows: `%LOCALAPPDATA%\PetitMates\user.toml`
 
 キャラクターサイズ，吹き出しの文字サイズ，吹き出し言語（`os` / `en` / `ja`），起動時のビルトインキャラクター数（種ごと 0–5），発話のオン/オフと間隔，天気（都市名）を変更できます。フレームレートは AC 電源とバッテリで別々に選べます（10 / 15 / 30 / 60 fps，初期値は 30 と 15）。電源が変わると切り替わります。**設定ウィンドウを閉じるとアプリが再起動** し、設定が読み込まれます。
 
@@ -164,6 +164,16 @@
 ### キャラクター動作（`behavior.toml`）
 
 キャラクターの動作は，各キャラクターの `behavior.toml`（アプリバンドルに内蔵）の `[personality]` セクションで制御されています。速度・活動量・好奇心・睡眠傾向はいずれも `[0.0, 1.0]` の 4 つの値から算出されます。
+
+Windows でフトアゴヒゲトカゲを放したときの反応を設定するには，`%LOCALAPPDATA%\PetitMates\bearded_dragon\behavior.toml` に次の設定を追加します。フォルダーやファイルがなければ作成してください。
+
+```toml
+[[reaction]]
+trigger = "dropped"
+animation = "walk"
+```
+
+ファイルを保存して Petit Mates を再起動します。Ctrl キーを押しながらフトアゴヒゲトカゲをドラッグし，窓の縁やデスクトップの床に置くと，歩行アニメーションを一度再生してから通常の動作に戻ります。
 
 ### Windows — パラメーター上書き
 
@@ -179,6 +189,10 @@ leopard_gecko_params.toml    ← オプション（上書き用）
 ファイルがない場合は personality から算出された内蔵デフォルト値が使用されます。
 
 ## リリースノート
+
+### v1.2.0
+
+- Windows 版でも、Ctrl キーを押しながらキャラクターをドラッグして窓の縁やデスクトップの床に置くと、macOS 版と同様に `dropped` に設定したアニメーションを一度再生してから通常の動作に戻ります。
 
 ### v1.1.0
 

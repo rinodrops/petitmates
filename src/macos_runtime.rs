@@ -411,19 +411,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
                 ch.char_pos = (foot_x - fw / 2.0, surface_y - stand_h + stand_anchor.y);
             }
             ch.surface = surf;
-            if let Some(react_anim) = ch.behavior_engine.on_interaction(
-                crate::anim_trigger::ReactionTrigger::Dropped,
-            ) {
-                ch.anim_state = crate::behavior::State::OneShot {
-                    animation: react_anim,
-                    frame: 0,
-                    frame_elapsed: 0.0,
-                    done: false,
-                    return_to: Box::new(new_anim),
-                };
-            } else {
-                ch.anim_state = new_anim;
-            }
+            ch.anim_state = ch.behavior_engine.state_after_drop(new_anim);
         }
         None => {
             ch.surface = Surface::Airborne;

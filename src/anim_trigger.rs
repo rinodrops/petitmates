@@ -7,6 +7,8 @@
 //! 3. User char       (`{AppSupport}/{char}/behavior.toml`,    optional file)
 //! 4. User common     (`{AppSupport}/common/behavior.toml`,    optional file)
 
+use crate::behavior::State;
+
 // ---- Embedded builtin data ----
 
 const BUILTIN_COMMON: &[u8] = include_bytes!("../assets/common/behavior.toml");
@@ -186,8 +188,7 @@ fn weather_matches(e: &BehaviorEntry, info: &crate::weather::WeatherInfo) -> boo
     true
 }
 
-fn state_name(state: &crate::behavior::State) -> &'static str {
-    use crate::behavior::State;
+fn state_name(state: &State) -> &'static str {
     match state {
         State::Falling { .. }              => "Falling",
         State::Airborne { .. }             => "Airborne",
@@ -394,10 +395,118 @@ impl BehaviorEngine {
         }
     }
 
-    /// Returns an animation to play in response to a user interaction event.
-    pub fn on_interaction(&self, trigger: ReactionTrigger) -> Option<String> {
-        self.data.reactions.iter()
-            .find(|r| r.trigger == trigger)
-            .map(|r| r.animation.clone())
+    /// Play the configured drop reaction before entering the surface's landing state.
+    pub fn state_after_drop(&self, landing: State) -> State {
+        let reaction = self.data.reactions.iter().find(|r| r.trigger == ReactionTrigger::Dropped);
+        let Some(reaction) = reaction else {
+            return landing;
+        };
+        State::OneShot {
+            animation: reaction.animation.clone(),
+            frame: 0,
+            frame_elapsed: 0.0,
+            done: false,
+            return_to: Box::new(landing),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::behavior::{
+        BehaviorContext, BehaviorScript, Dir, Side, Surface, SurfaceEdge, Transition,
+    };
+    use crate::config::Config;
+    use crate::engine::advance_anim;
+    use crate::manifest::AnimationDef;
+    use crate::terrestrial_behavior::TerrestrialBehavior;
+    use std::collections::HashMap;
+
+    #[test]
+    fn drop_reaction_resumes_the_landing_state_for_each_surface() {
+        let behavior = TerrestrialBehavior::new();
+        let config = Config::default();
+        let animation = AnimationDef {
+            frames: 2,
+            frame_secs: 0.25,
+            ..Default::default()
+        };
+        let animations = HashMap::from([(String::from("walk"), animation)]);
+
+        for (settings, should_play) in [
+            (
+                "[[reaction]]\ntrigger = 'dropped'\nanimation = 'walk'",
+                true,
+            ),
+            ("", false),
+            (
+                "[[reaction]]\ntrigger = 'dropped'\nanimation = 'missing'",
+                false,
+            ),
+            (
+                "[[reaction]]\ntrigger = 'grabbed'\nanimation = 'walk'",
+                false,
+            ),
+        ] {
+            let data = BehaviorData {
+                reactions: parse_bytes(settings.as_bytes()).unwrap().reactions,
+                entries: Vec::new(),
+                personality: Default::default(),
+            };
+            let engine = BehaviorEngine::new(data, &animations);
+            for surface in [
+                Surface::WindowTop {
+                    win_id: 1,
+                    x_local: 50.0,
+                },
+                Surface::WindowWall {
+                    win_id: 1,
+                    side: Side::Left,
+                    y_local: 20.0,
+                },
+                Surface::Desktop { x: 100.0 },
+            ] {
+                let ctx = BehaviorContext {
+                    state: &State::Grabbed,
+                    surface: &surface,
+                    config: &config,
+                    facing: Dir::Left,
+                    elapsed_secs: 0.0,
+                    rng01: 0.0,
+                    surface_progress: 0.5,
+                    at_edge: false,
+                    surface_edge_info: SurfaceEdge::None,
+                    jump_target: None,
+                    attract_target: None,
+                };
+                let landing = behavior.on_landed(&ctx);
+                let mut state = engine.state_after_drop(landing.clone());
+                if should_play {
+                    assert!(
+                        matches!(&state, State::OneShot { animation, frame: 0, done: false, .. }
+                        if animation == "walk")
+                    );
+                    advance_anim(&mut state, 0.25, &config, &animations);
+                    assert!(matches!(
+                        behavior.next_state(&BehaviorContext {
+                            state: &state,
+                            ..ctx
+                        }),
+                        Transition::Stay
+                    ));
+                    advance_anim(&mut state, 0.25, &config, &animations);
+                    let Transition::To(resumed) = behavior.next_state(&BehaviorContext {
+                        state: &state,
+                        ..ctx
+                    }) else {
+                        panic!("Expected the landing state after the final reaction frame");
+                    };
+                    assert_eq!(resumed, landing);
+                } else {
+                    assert_eq!(state, landing);
+                }
+            }
+        }
     }
 }
