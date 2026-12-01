@@ -220,11 +220,12 @@ struct VivariumWindow {
     cage_size: (u32, u32),
     layer_back: Option<vivarium::Framebuffer>,
     layer_glass: Option<vivarium::Framebuffer>,
+    layer_shelter: Option<vivarium::Framebuffer>,
     layer_prop_front: Option<vivarium::Framebuffer>,
     layers_look: Option<vivarium::LookConfig>,
     layers_layout: Option<vivarium::LayoutConfig>,
     last_water_frame: u64,
-    last_blit: Vec<(i32, i32, u32, u32, String, bool, i16)>,
+    last_blit: Vec<(i32, i32, u32, u32, String, bool, i16, bool)>,
     /// Last CGS backdrop-blur radius actually applied (`None` = not yet).
     backdrop_blur: Option<i64>,
     interact: Option<ViviInteract>,
@@ -868,7 +869,7 @@ fn present_vivarium(app: &mut AppState) {
         let angle = ch.resident.walking_angle(&cage, ch.vivi_x);
         let px = (ch.vivi_x * sx - dw as f64 / 2.0).round() as i32;
         let py = (foot_y * sy - dh as f64).round() as i32;
-        blit_key.push((px, py, dw, dh, sr.name.to_string(), sr.mirror, angle.deg()));
+        blit_key.push((px, py, dw, dh, sr.name.to_string(), sr.mirror, angle.deg(), ch.resident.behind_shelter()));
     }
     let layers_ok = app.vivarium.as_ref().is_some_and(|v| {
         v.layer_back.is_some()
@@ -912,11 +913,12 @@ fn present_vivarium(app: &mut AppState) {
         };
         let px = (ch.vivi_x * sx - fx).round() as i32;
         let py = (foot_y * sy - fy).round() as i32;
-        mate_pix.push((px, py, sw, sh, rgba));
+        mate_pix.push((px, py, sw, sh, rgba, ch.resident.behind_shelter()));
     }
     let mates: Vec<vivarium::MateBlit<'_>> = mate_pix
         .iter()
-        .map(|(x, y, w, h, rgba)| vivarium::MateBlit {
+        .map(|(x, y, w, h, rgba, behind_shelter)| vivarium::MateBlit {
+            behind_shelter: *behind_shelter,
             x: *x,
             y: *y,
             w: *w,
@@ -934,10 +936,11 @@ fn present_vivarium(app: &mut AppState) {
             || !vivi.layers_layout.as_ref().is_some_and(|old| old == &layout);
         if rebuild {
             let (mut back, glass) = vivarium::static_layers(&cfg, &look);
-            let (prop_back, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts);
+            let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts);
             vivarium::over_layer(&mut back, &prop_back);
             vivi.layer_back = Some(back);
             vivi.layer_glass = Some(glass);
+            vivi.layer_shelter = shelter;
             vivi.layer_prop_front = Some(prop_front);
             vivi.layers_look = Some(look.clone());
             vivi.layers_layout = Some(layout.clone());
@@ -947,6 +950,7 @@ fn present_vivarium(app: &mut AppState) {
             &look,
             vivi.layer_back.as_ref().unwrap(),
             vivi.layer_glass.as_ref().unwrap(),
+            vivi.layer_shelter.as_ref(),
             vivi.layer_prop_front.as_ref().unwrap(),
             &cage,
             &mates,
@@ -990,7 +994,9 @@ fn put_in_cage(app: &mut AppState, matching_only: bool) {
     for ch in &mut app.chars {
         let aquatic = ch.species == "pond_turtle";
         let shared_bank = habitat == Habitat::Pond && cage.bank.is_some();
-        let matches = if habitat == Habitat::Pond {
+        let matches = if habitat == Habitat::Shelters {
+            ch.species == "leopard_gecko"
+        } else if habitat == Habitat::Pond {
             aquatic || (shared_bank && ch.species == "bearded_dragon")
         } else {
             !aquatic
@@ -1002,6 +1008,9 @@ fn put_in_cage(app: &mut AppState, matching_only: bool) {
             0.30
         } else if shared_bank {
             0.82
+        } else if habitat == Habitat::Shelters {
+            // Start on the open floor between the first two hides.
+            0.34
         } else {
             0.55
         };
@@ -1437,6 +1446,7 @@ fn make_status_item(
             for (tag, title) in [
                 (1_isize, if ja { "砂地・流木" } else { "Sand and driftwood" }),
                 (2, if ja { "浅瀬・陸場" } else { "Pond and basking bank" }),
+                (3, if ja { "頭骨とコルク" } else { "Skulls and cork" }),
             ] {
                 let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
                     &NSString::from_str(title), Some(objc2::sel!(selectHabitat:)), &NSString::from_str(""));
@@ -1456,6 +1466,23 @@ fn make_status_item(
             choices.setTitle(&NSString::from_str(if ja { "ケージの環境・幅" } else { "Habitat and width" }));
             choices.setSubmenu(Some(&habitats));
             menu.addItem(&choices);
+
+            let backdrops = NSMenu::new(mt);
+            for (tag, title) in [
+                (0_isize, if ja { "透明" } else { "Transparent" }),
+                (1, if ja { "砂岩の岩場" } else { "Sandstone cliffs" }),
+                (2, if ja { "木漏れ日の林床" } else { "Forest floor" }),
+            ] {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
+                    &NSString::from_str(title), Some(objc2::sel!(selectBackdrop:)), &NSString::from_str(""));
+                item.setTag(tag);
+                item.setTarget(Some(handler));
+                backdrops.addItem(&item);
+            }
+            let background = NSMenuItem::new(mt);
+            background.setTitle(&NSString::from_str(if ja { "ケージの背景" } else { "Cage background" }));
+            background.setSubmenu(Some(&backdrops));
+            menu.addItem(&background);
 
             let put_in = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mt),
@@ -1825,7 +1852,7 @@ define_class!(
 
         #[unsafe(method(selectHabitat:))]
         fn select_habitat(&self, item: &NSMenuItem) {
-            let habitat = if item.tag() == 2 { Habitat::Pond } else { Habitat::Dry };
+            let habitat = match item.tag() { 2 => Habitat::Pond, 3 => Habitat::Shelters, _ => Habitat::Dry };
             APP.with(|cell| {
                 let mut state = cell.borrow_mut();
                 let Some(app) = state.as_mut() else { return };
@@ -1840,6 +1867,23 @@ define_class!(
                 app.vivi_layout = vivarium::LayoutLoader::load(habitat);
                 put_in_cage(app, true);
                 crate::user_config::write_habitat(habitat);
+            });
+        }
+
+        #[unsafe(method(selectBackdrop:))]
+        fn select_backdrop(&self, item: &NSMenuItem) {
+            APP.with(|cell| {
+                let mut state = cell.borrow_mut();
+                let Some(cage) = state.as_mut().and_then(|app| app.vivarium.as_mut()) else { return };
+                let name = match item.tag() {
+                    1 => "sandstone_wall", 2 => "forest_floor", _ => "",
+                };
+                cage.cfg.back.kind = if name.is_empty() { vivarium::BackKind::Gradient } else { vivarium::BackKind::Image };
+                cage.cfg.back.image = name.to_owned();
+                cage.cfg.back.opacity = if name.is_empty() { 0.0 } else { 1.0 };
+                crate::user_config::write_backdrop(&cage.cfg.back);
+                cage.layer_back = None;
+                cage.dirty = true;
             });
         }
 
@@ -3242,6 +3286,7 @@ pub fn run() {
             cage_size: (0, 0),
             layer_back: None,
             layer_glass: None,
+            layer_shelter: None,
             layer_prop_front: None,
             layers_look: None,
             layers_layout: None,

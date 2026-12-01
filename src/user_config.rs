@@ -352,8 +352,20 @@ pub fn write_habitat(habitat: crate::vivarium::habitat::Habitat) {
     let name = match habitat {
         crate::vivarium::habitat::Habitat::Dry => "dry",
         crate::vivarium::habitat::Habitat::Pond => "pond",
+        crate::vivarium::habitat::Habitat::Shelters => "shelters",
     };
     patch_vivarium(|table| table["habitat"] = toml_edit::value(name));
+}
+
+pub fn write_backdrop(back: &crate::vivarium::BackConfig) {
+    patch_vivarium(|table| {
+        let entry = table.entry("back").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        if let Some(back_table) = entry.as_table_like_mut() {
+            back_table.insert("kind", toml_edit::value(if back.image.is_empty() { "gradient" } else { "image" }));
+            back_table.insert("image", toml_edit::value(&back.image));
+            back_table.insert("opacity", toml_edit::value(back.opacity));
+        }
+    });
 }
 
 pub fn write_vivarium_z_order(z: crate::vivarium::ZOrder) {

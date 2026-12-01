@@ -1,0 +1,6 @@
+name = "Leaf Litter"
+dest_w = 181
+dest_h = 56
+allow_back = true
+allow_front = true
+solid = false

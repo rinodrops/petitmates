@@ -1,0 +1,6 @@
+name = "Rosette"
+dest_w = 75
+dest_h = 45
+allow_back = true
+allow_front = true
+solid = false

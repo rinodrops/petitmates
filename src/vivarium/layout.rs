@@ -98,6 +98,8 @@ impl Default for Layer {
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 struct PartToml {
+    #[serde(default)]
+    entrance_x: Option<f64>,
     #[serde(default = "default_true")]
     solid: bool,
     #[serde(default)]
@@ -119,6 +121,7 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone)]
 pub struct Part {
+    pub entrance_x: Option<f64>,
     pub solid: bool,
     #[allow(dead_code)]
     pub id: String,
@@ -265,6 +268,7 @@ impl BankSpec {
             }
         }
         let part = Part {
+            entrance_x: None,
             id: sand.id.clone(),
             name: sand.name.clone(),
             solid: true,
@@ -414,6 +418,7 @@ fn parse_part(id: &str, toml_text: &str, png: &[u8]) -> Option<Part> {
     let dest_w = if spec.dest_w > 0 { spec.dest_w } else { img_w };
     let dest_h = if spec.dest_h > 0 { spec.dest_h } else { img_h };
     Some(Part {
+        entrance_x: spec.entrance_x.filter(|v| (0.0..=1.0).contains(v)),
         solid: spec.solid,
         id: id.to_string(),
         name: if spec.name.is_empty() {
@@ -505,12 +510,24 @@ impl Pose {
 
 #[derive(Debug, Clone)]
 pub struct PlacedInstance {
+    pub entrance_x: Option<f64>,
     pub wall_x: Option<f64>,
     #[allow(dead_code)]
     pub index: usize,
     pub part_id: String,
     pub layer: Layer,
     pub pose: Pose,
+}
+
+impl PlacedInstance {
+    /// Center of the opening at floor level in the facade artwork.
+    pub fn shelter_door(&self) -> Option<(f64, f64)> {
+        if self.layer != Layer::Front {
+            return None;
+        }
+        let pose = self.pose;
+        Some(pose.part_to_cage(self.entrance_x? * pose.sw / pose.scale, pose.sh / pose.scale))
+    }
 }
 
 pub fn instance_pose(inner: InnerRect, inst: &Instance, part: &Part) -> Pose {
@@ -695,6 +712,7 @@ pub fn resolve_layout(
             // Overlap the final tile so neither glass side is painted over.
             let left = inner.x + offset.min(inner.w.saturating_sub(tile_w));
             placed.push(PlacedInstance {
+                entrance_x: None,
                 wall_x: None,
                 index: placed.len(),
                 part_id: part.id.clone(),
@@ -727,6 +745,7 @@ pub fn resolve_layout(
             turtle_landings.push(x);
         }
         placed.push(PlacedInstance {
+            entrance_x: part.entrance_x,
             wall_x: (inst.mount == Mount::Wall).then_some(match inst.h_anchor {
                 HAnchor::Right => (inner.x + inner.w) as f64,
                 _ => inner.x as f64,

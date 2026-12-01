@@ -1,0 +1,6 @@
+name = "Fine Sand"
+dest_w = 320
+dest_h = 12
+allow_back = true
+allow_front = false
+solid = true

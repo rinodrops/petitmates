@@ -1,0 +1,6 @@
+name = "Coconut Hide"
+dest_w = 149
+dest_h = 97
+allow_back = true
+allow_front = true
+solid = false

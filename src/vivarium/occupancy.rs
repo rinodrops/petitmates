@@ -450,6 +450,7 @@ mod tests {
 
     fn part(id: &str, w: u32, h: u32, rgba: Vec<u8>) -> Part {
         Part {
+            entrance_x: None,
             solid: true,
             id: id.into(),
             name: id.into(),
@@ -465,6 +466,7 @@ mod tests {
 
     fn placed(id: &str, pose: Pose) -> PlacedInstance {
         PlacedInstance {
+            entrance_x: None,
             index: 0,
             wall_x: None,
             part_id: id.into(),

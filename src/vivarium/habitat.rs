@@ -10,6 +10,7 @@ pub enum Habitat {
     #[default]
     Dry,
     Pond,
+    Shelters,
 }
 
 impl Habitat {
@@ -17,6 +18,7 @@ impl Habitat {
         match self {
             Self::Dry => "dry.toml",
             Self::Pond => "pond.toml",
+            Self::Shelters => "shelters.toml",
         }
     }
 
@@ -24,6 +26,7 @@ impl Habitat {
         match self {
             Self::Dry => include_str!("../../assets/vivarium/dry.toml"),
             Self::Pond => include_str!("../../assets/vivarium/pond.toml"),
+            Self::Shelters => include_str!("../../assets/vivarium/shelters.toml"),
         }
     }
 }
@@ -99,14 +102,21 @@ pub struct Resident {
     last_landing: Option<f64>,
     walking: bool,
     warming: f64,
+    shelter_depth: f64,
+    shelter_rise: f64,
+    visited_shelters: Vec<usize>,
 }
 
 impl Resident {
+    pub fn behind_shelter(&self) -> bool {
+        self.shelter_depth >= 0.5
+    }
+
     pub fn drawing_foot(&self, cage: &CageLayout, x: f64, y: f64, facing: Dir, time: f64) -> f64 {
         if self.walking || self.activity != Activity::Breathe {
             // The skyline follows the rear silhouette. Set the feet just inside
             // the painted top face of the sand, branch or bank.
-            return y + 5.0;
+            return y + 5.0 - self.shelter_rise * self.shelter_depth;
         }
         // The nose is 22 px from the left edge of the 550 px breathing sprite.
         let nose_x = if facing == Dir::Right {
@@ -165,6 +175,11 @@ impl Resident {
         rng: &mut impl Rng,
     ) {
         self.elapsed += dt;
+        // Finish stepping out through the doorway before starting lateral travel.
+        if self.target.is_none() && self.shelter_depth > 0.0 {
+            self.shelter_depth = (self.shelter_depth - dt / 0.8).max(0.0);
+            return;
+        }
         if self.target.is_none() {
             self.activity = match (species, self.activity) {
                 ("pond_turtle", Activity::Rest)
@@ -197,6 +212,16 @@ impl Resident {
                 chosen
             } else {
                 None
+            };
+            let landing = if self.activity == Activity::Hide {
+                let door = self.choose_shelter(cage, *x, rng);
+                if door.is_none() {
+                    self.activity = Activity::Rest;
+                }
+                door
+            } else {
+                self.shelter_rise = 12.0;
+                landing
             };
             let mut goal = landing.unwrap_or_else(|| self.destination(species, cage, *x, None));
             if self.activity == Activity::Breathe {
@@ -232,6 +257,13 @@ impl Resident {
             *x += distance.signum() * distance.abs().min(speed * dt);
         } else {
             *x += distance;
+            let seeks_shelter = self.activity == Activity::Hide
+                || (species == "bearded_dragon" && self.activity == Activity::Cool);
+            if seeks_shelter && cage.placed.iter().filter_map(|p| p.shelter_door())
+                .any(|(door_x, door_y)| (*x - door_x).abs() <= 1.0 && (*y - door_y).abs() < 12.0)
+            {
+                self.shelter_depth = (self.shelter_depth + dt / 0.8).min(1.0);
+            }
             self.remaining -= dt;
             if self.remaining <= 0.0 {
                 self.target = None;
@@ -252,6 +284,30 @@ impl Resident {
         if let Some(surface) = cage.occupancy.skyline_y(*x) {
             *y = surface;
         }
+    }
+
+    fn choose_shelter(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
+        let mut doors = Vec::new();
+        for part in &cage.placed {
+            let Some((entry, sill)) = part.shelter_door() else { continue };
+            let goal = self.destination("leopard_gecko", cage, x, Some(entry));
+            if (entry - goal).abs() <= 1.0 && cage.occupancy.skyline_y(goal)
+                .is_some_and(|ground| (ground - sill).abs() < 12.0) {
+                doors.push((part.index, goal, (part.pose.sh * 0.17).clamp(12.0, 32.0)));
+            }
+        }
+        if doors.iter().all(|(id, _, _)| self.visited_shelters.contains(id)) {
+            let last = self.visited_shelters.pop();
+            self.visited_shelters.clear();
+            if doors.len() > 1 {
+                self.visited_shelters.extend(last);
+            }
+        }
+        doors.retain(|(id, _, _)| !self.visited_shelters.contains(id));
+        let &(id, goal, rise) = doors.choose(rng)?;
+        self.visited_shelters.push(id);
+        self.shelter_rise = rise;
+        Some(goal)
     }
 
     fn choose_landing(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
@@ -286,8 +342,7 @@ impl Resident {
         let hide = cage
             .placed
             .iter()
-            .find(|p| p.part_id == "stone_hide")
-            .map(|p| p.pose.left + p.pose.sw * 0.42);
+            .find_map(|p| p.shelter_door().map(|(x, _)| x));
         let pool_center = (cage.water_bounds.start + cage.water_bounds.end) * 0.5;
         let shelf = cage.placed.iter().find(|p| p.part_id == "basking_slate");
         // Leave the warmer end of the same broad stone accessible to the dragon.
@@ -305,10 +360,13 @@ impl Resident {
             let depth = cage.depth_at(at, floor);
             match self.activity {
                 Activity::Bask => (at - landing.unwrap_or(bask)).abs() + depth * 6.0,
+                Activity::Cool if species == "leopard_gecko" => {
+                    -(at - hide.unwrap_or(heat)).abs()
+                }
                 Activity::Cool => {
                     cool.map_or_else(|| -(at - heat).abs(), |shade| (at - shade).abs())
                 }
-                Activity::Hide => (at - hide.unwrap_or(cage.inner.x as f64)).abs(),
+                Activity::Hide => (at - landing.or(hide).unwrap_or(cage.inner.x as f64)).abs(),
                 Activity::Breathe => {
                     if !nose_fits_in_pool(cage, at) || depth <= 0.0 {
                         return f64::INFINITY;
@@ -386,6 +444,63 @@ mod tests {
                 );
             }
             previous = Some(cage);
+        }
+    }
+
+    #[test]
+    fn gecko_visits_all_three_openings_and_leaves_each_at_its_sill() {
+        let mut loader = LayoutLoader::load(Habitat::Shelters);
+        for cm in [90, 120] {
+            let cage = loader.cage(inner_rect(logical_width(cm), 352));
+            let openings: Vec<_> = cage.placed.iter().filter_map(|p| p.shelter_door()).collect();
+            assert_eq!(openings.len(), 3);
+            let mut rng = rand::rngs::SmallRng::seed_from_u64(31);
+            let mut resident = Resident::default();
+            let (mut x, mut y) = (logical_width(cm) as f64 * 0.55, 0.0);
+            let mut facing = Dir::Right;
+            let mut visits = Vec::new();
+            let mut inside = None;
+            for _ in 0..12000 {
+                resident.tick("leopard_gecko", &cage, &mut x, &mut y, &mut facing, 0.05, false, &mut rng);
+                if resident.shelter_depth > 0.0 {
+                    let id = openings.iter().position(|&(door, _)| (door - x).abs() < 1.0).unwrap();
+                    assert_eq!(*inside.get_or_insert(id), id);
+                } else if let Some(id) = inside.take() {
+                    assert!((x - openings[id].0).abs() < 1.0);
+                    visits.push(id);
+                    if visits.len() == 3 { break; }
+                }
+            }
+            visits.sort_unstable();
+            assert_eq!(visits, vec![0, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn gecko_enters_and_exits_only_at_the_doorway() {
+        let mut loader = LayoutLoader::load(Habitat::Dry);
+        let cage = loader.cage(inner_rect(logical_width(90), 300));
+        let (door, _) = cage.placed.iter().find_map(|p| p.shelter_door()).unwrap();
+        for start in [door - 86.0, door + 180.0] {
+            let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
+            let mut resident = Resident::default();
+            let (mut x, mut y) = (start, cage.occupancy.skyline_y(start).unwrap());
+            let mut facing = Dir::Right;
+            let mut rested = false;
+            let mut departed = false;
+            for _ in 0..1000 {
+                resident.tick("leopard_gecko", &cage, &mut x, &mut y, &mut facing, 0.05, false, &mut rng);
+                if resident.shelter_depth > 0.0 {
+                    assert!((door - x).abs() <= 1.0 && !resident.walking);
+                }
+                rested |= resident.shelter_depth == 1.0;
+                if rested && (door - x).abs() > 20.0 {
+                    assert!(!resident.behind_shelter());
+                    departed = true;
+                    break;
+                }
+            }
+            assert!(rested && departed, "incomplete doorway visit from {start}");
         }
     }
 

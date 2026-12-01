@@ -34,6 +34,7 @@ pub fn scale_rgba_triangle(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Ve
 
 /// Sprite blit: `rgba` is `src_w * src_h` straight RGBA; drawn into `w * h`.
 pub struct MateBlit<'a> {
+    pub behind_shelter: bool,
     pub x: i32,
     pub y: i32,
     pub w: u32,
@@ -54,9 +55,9 @@ pub fn compose(
     let (mut back, glass) = static_layers(cfg, look);
     let inner = inner_rect(cfg.logical_w, cfg.logical_h);
     let cage = resolve_layout(inner, assembly, parts);
-    let (prop_back, prop_front) = bake_prop_layers(cfg, &cage, parts);
+    let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts);
     over_layer(&mut back, &prop_back);
-    composite_layers(cfg, look, &back, &glass, &prop_front, &cage, mates, 0.0)
+    composite_layers(cfg, look, &back, &glass, shelter.as_ref(), &prop_front, &cage, mates, 0.0)
 }
 
 /// Wallpaper + back pane, and glass-only. Rebuild when look or size changes.
@@ -86,7 +87,7 @@ pub fn bake_prop_layers(
     cfg: &VivariumConfig,
     cage: &CageLayout,
     parts: &PartCatalog,
-) -> (Framebuffer, Framebuffer) {
+) -> (Framebuffer, Option<Framebuffer>, Framebuffer) {
     let (pw, ph) = cfg.pixel_size();
     let sx = pw as f64 / cfg.logical_w.max(1) as f64;
     let sy = ph as f64 / cfg.logical_h.max(1) as f64;
@@ -96,6 +97,7 @@ pub fn bake_prop_layers(
         h: ph,
     };
     let mut front = back.clone();
+    let mut shelter = None;
     if let Some((center, top)) = cage.lamp {
         // The light stays in the enclosure when the supporting prop moves.
         let bottom = (cage.inner.y + cage.inner.h) as f64;
@@ -120,6 +122,11 @@ pub fn bake_prop_layers(
         };
         let fb = match inst.layer {
             Layer::Back => &mut back,
+            Layer::Front if inst.shelter_door().is_some() => {
+                shelter.get_or_insert_with(|| Framebuffer {
+                    rgba: vec![0; front.rgba.len()], w: pw, h: ph,
+                })
+            }
             Layer::Front => &mut front,
         };
         if let Some(wall) = inst.wall_x {
@@ -139,7 +146,7 @@ pub fn bake_prop_layers(
         }
         blit_placed_prop(fb, part, inst.pose, sx, sy);
     }
-    (back, front)
+    (back, shelter, front)
 }
 
 pub(crate) fn mirror_rgba(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
@@ -178,6 +185,7 @@ fn blit_placed_prop(
     blit_mate(
         fb,
         &MateBlit {
+            behind_shelter: false,
             x: px,
             y: py,
             w: rw,
@@ -194,6 +202,7 @@ pub fn composite_layers(
     look: &LookConfig,
     back: &Framebuffer,
     glass: &Framebuffer,
+    shelter: Option<&Framebuffer>,
     prop_front: &Framebuffer,
     cage: &CageLayout,
     mates: &[MateBlit<'_>],
@@ -202,7 +211,13 @@ pub fn composite_layers(
     let sx = back.w as f64 / cfg.logical_w.max(1) as f64;
     let sy = back.h as f64 / cfg.logical_h.max(1) as f64;
     let mut fb = back.clone();
-    for m in mates {
+    for m in mates.iter().filter(|m| m.behind_shelter) {
+        blit_mate(&mut fb, m);
+    }
+    if let Some(facade) = shelter {
+        over_layer(&mut fb, facade);
+    }
+    for m in mates.iter().filter(|m| !m.behind_shelter) {
         blit_mate(&mut fb, m);
     }
     over_layer(&mut fb, prop_front);
@@ -235,13 +250,31 @@ fn fill_back(fb: &mut Framebuffer, cfg: &VivariumConfig) {
     if op < 0.01 {
         return;
     }
-    let kind = match cfg.back.kind {
-        BackKind::Image => BackKind::Gradient, // file wallpaper: later
-        k => k,
-    };
+    if cfg.back.kind == BackKind::Image {
+        let jpeg: &[u8] = match cfg.back.image.as_str() {
+            "sandstone_wall" => include_bytes!("../../assets/vivarium/backgrounds/sandstone_wall.jpg"),
+            "forest_floor" => include_bytes!("../../assets/vivarium/backgrounds/forest_floor.jpg"),
+            _ => return,
+        };
+        let Ok(image) = image::load_from_memory(jpeg) else { return };
+        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+        let sx = fb.w as f64 / cfg.logical_w as f64;
+        let sy = fb.h as f64 / cfg.logical_h as f64;
+        let left = (inner.x as f64 * sx).round() as u32;
+        let top = (inner.y as f64 * sy).round() as u32;
+        let right = (((inner.x + inner.w) as f64 * sx).round() as u32).min(fb.w);
+        let bottom = (((inner.y + inner.h) as f64 * sy).round() as u32).min(fb.h);
+        if right <= left || bottom <= top { return; }
+        let panel = image.resize_to_fill(right - left, bottom - top,
+            image::imageops::FilterType::Triangle).to_rgb8();
+        for (x, y, pixel) in panel.enumerate_pixels() {
+            put(fb, left + x, top + y, pixel[0], pixel[1], pixel[2], (255.0 * op).round() as u8);
+        }
+        return;
+    }
     for y in 0..fb.h {
         let t = if fb.h <= 1 { 0.0 } else { y as f64 / (fb.h - 1) as f64 };
-        let (r, g, b, a) = match kind {
+        let (r, g, b, a) = match cfg.back.kind {
             BackKind::Solid => (r1, g1, b1, a1),
             BackKind::Gradient | BackKind::Image => (
                 lerp_u8(r1, r2, t),
@@ -896,6 +929,51 @@ mod tests {
     }
 
     #[test]
+    fn built_in_backdrops_fill_only_the_inner_pane() {
+        let mut cfg = VivariumConfig { display_scale: 1.0, logical_w: 480, logical_h: 280, ..Default::default() };
+        cfg.back.kind = BackKind::Image;
+        cfg.back.opacity = 1.0;
+        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+        let mut colors = Vec::new();
+        for name in ["sandstone_wall", "forest_floor"] {
+            cfg.back.image = name.into();
+            let mut fb = Framebuffer { rgba: vec![0; 480*280*4], w: 480, h: 280 };
+            fill_back(&mut fb, &cfg);
+            assert_eq!(alpha_at(&fb, inner.x - 1, 150), 0);
+            assert_eq!(alpha_at(&fb, inner.x, inner.y), 255);
+            assert_eq!(alpha_at(&fb, inner.x+inner.w-1, inner.y+inner.h-1), 255);
+            let at = idx(&fb, 240, 140);
+            colors.push(fb.rgba[at..at+3].to_vec());
+        }
+        assert_ne!(colors[0], colors[1]);
+    }
+
+    #[test]
+    fn the_facade_covers_only_the_resting_pet() {
+        use crate::vivarium::{LayoutLoader, habitat::Habitat};
+        let cfg = VivariumConfig { display_scale: 1.0, ..VivariumConfig::default() };
+        let mut loader = LayoutLoader::load(Habitat::Dry);
+        let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+        let hide = cage.placed.iter().find(|p| p.shelter_door().is_some()).unwrap();
+        let x = (hide.pose.left + hide.pose.sw * 0.9) as i32;
+        let y = (hide.pose.top + hide.pose.sh * 0.65) as i32;
+        let look = LookConfig::default();
+        let marker = [255, 0, 255, 255];
+        let pet = |x, behind_shelter| MateBlit {
+            behind_shelter, x, y, w: 1, h: 1, src_w: 1, src_h: 1, rgba: &marker,
+        };
+        let empty = compose(&cfg, &look, &loader.current, &loader.parts, &[]);
+        let both = compose(&cfg, &look, &loader.current, &loader.parts,
+            &[pet(x, true), pet(x + 1, false)]);
+        let pixel = |frame: &Framebuffer, x| {
+            let i = idx(frame, x as u32, y as u32);
+            [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]]
+        };
+        assert!(pixel(&both, x).iter().zip(pixel(&empty, x)).all(|(a, b)| a.abs_diff(b) < 12));
+        assert!(pixel(&both, x + 1)[2] > pixel(&empty, x + 1)[2] + 50);
+    }
+
+    #[test]
     fn front_glass_tints_mates() {
         let cfg = VivariumConfig::default();
         let look = LookConfig::default();
@@ -906,6 +984,7 @@ mod tests {
         let y = ((inner.y + inner.h / 2) as f64 * sy).round() as i32;
         let pix = [255u8, 220, 40, 255];
         let mates = [MateBlit {
+            behind_shelter: false,
             x,
             y,
             w: 1,

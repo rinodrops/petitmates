@@ -1,0 +1,6 @@
+name = "Long Bough"
+dest_w = 437
+dest_h = 98
+allow_back = true
+allow_front = false
+solid = true

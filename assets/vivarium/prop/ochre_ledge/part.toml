@@ -1,0 +1,6 @@
+name = "Ochre Ledge"
+dest_w = 373
+dest_h = 80
+allow_back = true
+allow_front = false
+solid = true

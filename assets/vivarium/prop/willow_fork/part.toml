@@ -1,0 +1,6 @@
+name = "Willow Fork"
+dest_w = 277
+dest_h = 41
+allow_back = true
+allow_front = false
+solid = true

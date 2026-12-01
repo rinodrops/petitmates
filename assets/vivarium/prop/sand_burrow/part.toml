@@ -1,0 +1,6 @@
+name = "Sand Burrow"
+dest_w = 299
+dest_h = 61
+allow_back = true
+allow_front = true
+solid = false
