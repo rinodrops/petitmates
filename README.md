@@ -180,6 +180,10 @@ If no override file is present, built-in defaults derived from personality are u
 
 ## Release Notes
 
+### v1.2.0
+
+- On Windows, placing a pet on a window edge or the desktop floor with Ctrl-drag now plays its configured `dropped` animation once before it settles, just as on macOS.
+
 ### v1.1.0
 
 - The **Pets** tab lets you name and reorder individual profiles by species. Petit Mates uses available profiles in list order at startup and when you add a character.

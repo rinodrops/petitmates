@@ -1477,35 +1477,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     ReleaseCapture();
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
-                            let idx = app.chars.iter().position(|c| c.hwnd == hwnd);
-                            if let Some(i) = idx {
-                                app.chars[i].drag_offset = None;
-                                app.chars[i].snap_highlight = false;
+                            if let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd == hwnd) {
+                                ch.drag_offset = None;
+                                ch.snap_highlight = false;
                                 let si   = windows_wm::screen_info();
                                 let wins = windows_wm::list_windows(&si);
-                                let assets = Rc::clone(&app.chars[i].assets);
-                                let sr   = sprite_for_state(&app.chars[i].anim_state, app.chars[i].facing, &app.chars[i].assets.animations);
-                                let (sw, sh) = assets.size(&sr.name, sr.mirror);
-                                let anchor_cx = app.chars[i].char_pos.0 + sw / 2.0;
-                                let anchor_cy = app.chars[i].char_pos.1 + sh;
-                                let new_surface = windows_wm::find_surface_for_drop(
+                                let sr   = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
+                                let (sw, sh) = ch.assets.size(&sr.name, sr.mirror);
+                                let anchor_cx = ch.char_pos.0 + sw / 2.0;
+                                let anchor_cy = ch.char_pos.1 + sh;
+                                let drop_surface = windows_wm::find_surface_for_drop(
                                     anchor_cx, anchor_cy, &wins, &si,
-                                ).unwrap_or_else(|| {
+                                );
+                                let landed_on_surface = drop_surface.is_some();
+                                let new_surface = drop_surface.unwrap_or_else(|| {
                                     Surface::Desktop { x: anchor_cx.clamp(sw / 2.0, si.width - sw / 2.0) }
                                 });
-                                let cfg = app.chars[i].config.lock().unwrap().current.clone();
+                                let cfg = ch.config.lock().unwrap().current.clone();
                                 let new_anim = {
                                     let ctx = BehaviorContext {
                                         state: &State::Grabbed, surface: &new_surface,
                                         elapsed_secs: 0.0, config: &cfg, rng01: 0.0,
-                                        surface_progress: 0.5, facing: app.chars[i].facing,
+                                        surface_progress: 0.5, facing: ch.facing,
                                         at_edge: false, surface_edge_info: SurfaceEdge::None,
                                         jump_target: None, attract_target: None,
                                     };
-                                    app.chars[i].behavior.on_landed(&ctx)
+                                    ch.behavior.on_landed(&ctx)
                                 };
-                                app.chars[i].anim_state = new_anim;
-                                app.chars[i].surface    = new_surface;
+                                ch.anim_state = if landed_on_surface {
+                                    ch.behavior_engine.state_after_drop(new_anim)
+                                } else {
+                                    new_anim
+                                };
+                                ch.surface = new_surface;
                             }
                         }
                     });
