@@ -102,12 +102,17 @@ pub fn push_out_blocked(x: f64, y: f64, occ: &Occupancy) -> f64 {
     best.unwrap_or(x)
 }
 
+#[cfg(test)]
+thread_local! {pub(super) static WALK_BUILDS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+
 pub fn build_occupancy(
     inner: InnerRect,
     placed: &[PlacedInstance],
     parts: &PartCatalog,
     bank: Option<&(Part, Pose)>,
 ) -> Occupancy {
+    #[cfg(test)]
+    WALK_BUILDS.with(|n| n.set(n.get() + 1));
     let w = inner.w.max(1);
     let h = inner.h.max(1);
     let mut raw = vec![0u8; (w * h) as usize];
@@ -597,6 +602,7 @@ mod tests {
         parts.insert("a".into(), part("a", 40, 20, solid(40, 20)));
         parts.insert("b".into(), part("b", 40, 20, solid(40, 20)));
         let assembly = AssemblyConfig {
+            background: None,
             substrate: None,
             bank: None,
             basking_offset: None,
@@ -608,6 +614,7 @@ mod tests {
             },
             instances: vec![
                 Instance {
+                    group: None,
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,
                     center_fraction: None,
@@ -622,6 +629,7 @@ mod tests {
                     layer: Layer::Back,
                 },
                 Instance {
+                    group: None,
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,
                     center_fraction: None,

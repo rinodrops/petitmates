@@ -1,8 +1,10 @@
 //! Owned glass-cage Vivarium: layout math, rest behavior, and framebuffer compose.
 
 pub mod habitat;
+#[cfg(target_os = "macos")]
+pub mod edit;
 mod compose;
-mod layout;
+pub(crate) mod layout;
 mod look;
 mod occupancy;
 
@@ -253,6 +255,8 @@ pub struct CageLayout {
     pub floors: Vec<Floor>,
     pub lamp: Option<(f64, f64)>,
     pub bank: Option<std::rc::Rc<(layout::Part, Pose)>>,
+    /// Visual shoreline during a terrain edit, independent of walk geometry.
+    pub preview_water_floor: Option<Vec<f64>>,
     pub water_bounds: std::ops::Range<f64>,
     pub clip_water_to_ground: bool,
     pub turtle_landings: Vec<f64>,
@@ -263,7 +267,7 @@ pub struct CageLayout {
     #[allow(dead_code)]
     pub inner: InnerRect,
     pub placed: Vec<layout::PlacedInstance>,
-    pub occupancy: occupancy::Occupancy,
+    pub occupancy: std::rc::Rc<occupancy::Occupancy>,
 }
 
 impl CageLayout {

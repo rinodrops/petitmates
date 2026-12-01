@@ -310,7 +310,7 @@ impl Resident {
         Some(goal)
     }
 
-    fn choose_landing(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
+    fn reachable_landings(&self, cage: &CageLayout, x: f64) -> Vec<(f64, f64)> {
         // Score each authored spot using the same connected walk as normal travel.
         let mut reachable = Vec::new();
         for &spot in &cage.turtle_landings {
@@ -324,6 +324,11 @@ impl Resident {
                 reachable.push((spot, foot));
             }
         }
+        reachable
+    }
+
+    fn choose_landing(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
+        let reachable = self.reachable_landings(cage, x);
         let &(spot, foot) = reachable
             .choose_weighted(rng, |&(spot, _)| {
                 if self.last_landing == Some(spot) {
@@ -419,6 +424,67 @@ impl Resident {
     }
 }
 
+/// Validate a shared habitat with the same connected-route search used by residents.
+#[cfg(target_os = "macos")]
+pub fn editor_foothold(
+    cage: &CageLayout,
+    species: &str,
+    x: f64,
+    habitat: Habitat,
+) -> Option<(f64, f64)> {
+    let foot = foothold(cage, species, x)?;
+    if habitat != Habitat::Pond {
+        return Some(foot);
+    }
+    let mut resident = Resident::default();
+    if species == "pond_turtle" {
+        resident.activity = Activity::Rest;
+        let rest = resident.destination(species, cage, foot.0, None);
+        let depth = |x| {
+            cage.occupancy
+                .skyline_y(x)
+                .map_or(0., |y| cage.depth_at(x, y))
+        };
+        if depth(rest) < BREATH_DEPTH - 7. {
+            return None;
+        }
+        resident.activity = Activity::Breathe;
+        let nose = resident.destination(species, cage, rest, None);
+        if !nose_fits_in_pool(cage, nose) || (depth(nose) - BREATH_DEPTH).abs() > 7. {
+            return None;
+        }
+        resident.activity = Activity::Bask;
+        let can_land = if cage.turtle_landings.is_empty() {
+            depth(resident.destination(species, cage, rest, None)) <= 1.
+        } else {
+            !resident.reachable_landings(cage, rest).is_empty()
+        };
+        if !can_land {
+            return None;
+        }
+    } else {
+        if cage
+            .bank
+            .as_deref()
+            .is_some_and(|(_, pose)| cage.waterline <= pose.top)
+        {
+            return None;
+        }
+        resident.activity = Activity::Bask;
+        let left = resident.destination(species, cage, foot.0, Some(cage.inner.x as f64));
+        let right = resident.destination(
+            species,
+            cage,
+            foot.0,
+            Some((cage.inner.x + cage.inner.w) as f64),
+        );
+        if right - left < clearance(species, cage.inner.w).0 {
+            return None;
+        }
+    }
+    Some(foot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,7 +494,7 @@ mod tests {
 
     #[test]
     fn sand_covers_every_width_and_layout_is_shared_between_ticks() {
-        let mut loader = LayoutLoader::load(Habitat::Dry);
+        let mut loader = LayoutLoader::preset(Habitat::Dry);
         let mut previous = None;
         for cm in [45, 60, 90, 120] {
             let inner = inner_rect(logical_width(cm), 640);
@@ -449,7 +515,7 @@ mod tests {
 
     #[test]
     fn gecko_visits_all_three_openings_and_leaves_each_at_its_sill() {
-        let mut loader = LayoutLoader::load(Habitat::Shelters);
+        let mut loader = LayoutLoader::preset(Habitat::Shelters);
         for cm in [90, 120] {
             let cage = loader.cage(inner_rect(logical_width(cm), 352));
             let openings: Vec<_> = cage.placed.iter().filter_map(|p| p.shelter_door()).collect();
@@ -478,7 +544,7 @@ mod tests {
 
     #[test]
     fn gecko_enters_and_exits_only_at_the_doorway() {
-        let mut loader = LayoutLoader::load(Habitat::Dry);
+        let mut loader = LayoutLoader::preset(Habitat::Dry);
         let cage = loader.cage(inner_rect(logical_width(90), 300));
         let (door, _) = cage.placed.iter().find_map(|p| p.shelter_door()).unwrap();
         for start in [door - 86.0, door + 180.0] {
@@ -506,7 +572,7 @@ mod tests {
 
     #[test]
     fn dragon_reaches_the_lit_perch_and_returns_to_shade() {
-        let mut loader = LayoutLoader::load(Habitat::Dry);
+        let mut loader = LayoutLoader::preset(Habitat::Dry);
         let cage = loader.cage(inner_rect(logical_width(120), 640));
         let (mut x, mut y) = (685.0, 0.0);
         let mut facing = Dir::Left;
@@ -545,7 +611,7 @@ mod tests {
 
     #[test]
     fn turtle_breathes_from_a_submerged_foothold_and_hauls_out() {
-        let mut loader = LayoutLoader::load(Habitat::Pond);
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
         for cm in [45, 60, 90, 120] {
             let cage = loader.cage(inner_rect(logical_width(cm), 464));
             verify_turtle_cycle(&cage, cm);
@@ -554,7 +620,7 @@ mod tests {
 
     #[test]
     fn shared_shore_has_a_dry_dragon_route_and_a_return_trip_for_the_turtle() {
-        let mut loader = LayoutLoader::load(Habitat::Pond);
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
         for cm in [45, 60, 90, 120] {
             let cage = loader.cage(inner_rect(logical_width(cm), 464));
             let mut dragon = Resident::default();
@@ -635,7 +701,7 @@ mod tests {
 
     #[test]
     fn a_submerged_or_unreachable_landing_is_skipped() {
-        let mut loader = LayoutLoader::load(Habitat::Pond);
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
         let mut cage = (*loader.cage(inner_rect(logical_width(120), 464))).clone();
         let left = cage.turtle_landings[0];
         let bottom = cage.pool_rest_x.unwrap();

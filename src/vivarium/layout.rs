@@ -68,7 +68,7 @@ impl FloorKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HAnchor {
     Left,
@@ -83,7 +83,7 @@ impl Default for HAnchor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Layer {
     Back,
@@ -96,7 +96,7 @@ impl Default for Layer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 struct PartToml {
     #[serde(default)]
     entrance_x: Option<f64>,
@@ -139,7 +139,7 @@ pub struct Part {
 
 pub type PartCatalog = HashMap<String, Part>;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mount {
     #[default]
@@ -148,8 +148,10 @@ pub enum Mount {
     Wall,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Instance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
     pub part: String,
     #[serde(default)]
     pub mount: Mount,
@@ -189,7 +191,7 @@ impl Instance {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct WaterSpec {
     /// Water column height from the inner bottom, in logical px.
     pub depth_px: f64,
@@ -222,17 +224,20 @@ impl WaterSpec {
 }
 
 /// A cross-section of the substrate, measured from pool bottom to dry crest.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct BankSpec {
-    start_fraction: f64,
-    crest_fraction: f64,
-    rise_px: u32,
+    pub start_fraction: f64,
+    pub crest_fraction: f64,
+    pub rise_px: u32,
+    #[serde(default)]
+    pub sand_px: Option<u32>,
 }
 
 impl BankSpec {
     fn bake(&self, inner: InnerRect, sand: &Part) -> std::rc::Rc<(Part, Pose)> {
-        let rise = self.rise_px.min(inner.h.saturating_sub(sand.dest_h));
-        let h = sand.dest_h + rise;
+        let thickness = self.sand_px.unwrap_or(sand.dest_h).clamp(1, inner.h.max(1));
+        let rise = self.rise_px.min(inner.h.saturating_sub(thickness));
+        let h = thickness + rise;
         let w = inner.w;
         let density = 2;
         let (iw, ih) = (w * density, h * density);
@@ -293,8 +298,10 @@ impl BankSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct AssemblyConfig {
+    #[serde(default)]
+    pub background: Option<String>,
     #[serde(default)]
     pub bank: Option<BankSpec>,
     #[serde(default)]
@@ -314,6 +321,7 @@ impl Default for AssemblyConfig {
 
 fn hardcoded_assembly() -> AssemblyConfig {
     AssemblyConfig {
+        background: None,
         substrate: None,
         bank: None,
         basking_offset: None,
@@ -325,6 +333,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
         },
         instances: vec![
             Instance {
+                group: None,
                 mount: Mount::Floor,
                 min_width_cm: 0,
                 center_fraction: None,
@@ -339,6 +348,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 layer: Layer::Back,
             },
             Instance {
+                group: None,
                 mount: Mount::Floor,
                 min_width_cm: 0,
                 center_fraction: None,
@@ -565,6 +575,8 @@ fn layer_allowed(inst: &Instance, part: &Part) -> bool {
 }
 
 pub struct LayoutLoader {
+    user_override: Option<PathBuf>,
+    builtin_path: PathBuf,
     path: PathBuf,
     last_modified: Option<SystemTime>,
     resolved: Option<std::rc::Rc<super::CageLayout>>,
@@ -576,10 +588,22 @@ pub struct LayoutLoader {
 
 impl LayoutLoader {
     pub fn load(habitat: super::habitat::Habitat) -> Self {
-        let path = vivarium_dir().join(habitat.filename());
+        Self::from_path(habitat, Self::user_path(habitat))
+    }
+
+    #[cfg(test)]
+    pub fn preset(habitat: super::habitat::Habitat) -> Self {
+        Self::from_path(habitat, None)
+    }
+
+    fn from_path(habitat: super::habitat::Habitat, user_override: Option<PathBuf>) -> Self {
+        let builtin_path = vivarium_dir().join(habitat.filename());
+        let path = user_override.as_ref().filter(|p| p.is_file()).unwrap_or(&builtin_path).clone();
         let current = std::fs::read_to_string(&path).ok().and_then(|text| parse_assembly(&text))
             .unwrap_or_else(|| parse_assembly(habitat.builtin()).expect("invalid bundled habitat"));
         Self {
+            builtin_path,
+            user_override,
             last_modified: modified(&path),
             part_files: part_stamps(&current),
             current,
@@ -588,6 +612,48 @@ impl LayoutLoader {
             next_check: std::time::Instant::now(),
             parts: load_part_catalog(),
         }
+    }
+
+    fn user_path(habitat: super::habitat::Habitat) -> Option<PathBuf> {
+        Some(
+            crate::user_config::app_support_dir()?
+                .join("vivarium")
+                .join(habitat.filename()),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn save(
+        &mut self,
+        draft: &AssemblyConfig,
+        cage: std::rc::Rc<super::CageLayout>,
+    ) -> std::io::Result<()> {
+        let path = self
+            .user_override
+            .clone()
+            .ok_or_else(|| std::io::Error::other("Application Support is unavailable"))?;
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.try_lock().map_err(std::io::Error::other)?;
+        if modified(&self.path) != self.last_modified || (path != self.path && path.exists()) {
+            return Err(std::io::Error::other(
+                "Layout changed on disk. Reopen the editor before saving.",
+            ));
+        }
+        let contents = toml::to_string_pretty(draft).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&tmp, contents)?;
+        std::fs::rename(&tmp, &path)?;
+        self.path = path;
+        self.last_modified = modified(&self.path);
+        self.current = draft.clone();
+        self.part_files = part_stamps(draft);
+        self.resolved = Some(cage);
+        Ok(())
     }
 
     pub fn cage(&mut self, inner: InnerRect) -> std::rc::Rc<super::CageLayout> {
@@ -606,11 +672,20 @@ impl LayoutLoader {
         let now = std::time::Instant::now();
         if now < self.next_check { return false; }
         self.next_check = now + std::time::Duration::from_millis(700);
-        let mtime = modified(&self.path);
-        let config = if mtime != self.last_modified {
-            let Some(config) = std::fs::read_to_string(&self.path).ok().and_then(|text| parse_assembly(&text)) else {
+        let path = self
+            .user_override
+            .as_ref()
+            .filter(|p| p.is_file())
+            .unwrap_or(&self.builtin_path);
+        let mtime = modified(path);
+        let config = if *path != self.path || mtime != self.last_modified {
+            let Some(config) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| parse_assembly(&text))
+            else {
                 return false;
             };
+            self.path = path.clone();
             self.last_modified = mtime;
             config
         } else {
@@ -696,6 +771,17 @@ pub fn resolve_layout(
     assembly: &AssemblyConfig,
     parts: &PartCatalog,
 ) -> super::CageLayout {
+    assemble(inner, assembly, parts, None, None)
+}
+
+/// During editing, share the committed walk surfaces and only resolve drawing poses.
+pub fn assemble(
+    inner: InnerRect,
+    assembly: &AssemblyConfig,
+    parts: &PartCatalog,
+    walk: Option<&super::CageLayout>,
+    cached_bank: Option<&std::rc::Rc<(Part, Pose)>>,
+) -> super::CageLayout {
     let inner_bottom = inner.y as f64 + inner.h as f64;
     let waterline = (inner_bottom - assembly.water.depth_px).max(inner.y as f64);
     let mut placed = Vec::new();
@@ -705,7 +791,11 @@ pub fn resolve_layout(
         .bank
         .as_ref()
         .zip(substrate)
-        .map(|(profile, sand)| profile.bake(inner, sand));
+        .map(|(profile, sand)| {
+            cached_bank
+                .cloned()
+                .unwrap_or_else(|| profile.bake(inner, sand))
+        });
     if let Some(part) = substrate.filter(|_| bank.is_none()) {
         let tile_w = part.dest_w.max(1);
         for offset in (0..inner.w).step_by(tile_w as usize) {
@@ -764,8 +854,14 @@ pub fn resolve_layout(
         let shore = inner.x as f64 + inner.w as f64 * profile.start_fraction;
         (toe < shore).then_some((toe + shore) * 0.5)
     });
-    let occ = occupancy::build_occupancy(inner, &placed, parts, bank.as_deref());
-    let mut floors = occupancy::floors_from_occupancy(&occ);
+    let (occ, mut floors) = match walk {
+        Some(cage) => (cage.occupancy.clone(), cage.floors.clone()),
+        None => {
+            let occ = occupancy::build_occupancy(inner, &placed, parts, bank.as_deref());
+            let floors = occupancy::floors_from_occupancy(&occ);
+            (std::rc::Rc::new(occ), floors)
+        }
+    };
     if floors.is_empty() {
         let y = inner_bottom;
         floors.push(super::Floor {
@@ -795,6 +891,7 @@ pub fn resolve_layout(
         lamp: light_source(inner, assembly, &placed),
         placed,
         occupancy: occ,
+        preview_water_floor: None,
     }
 }
 
@@ -841,7 +938,7 @@ mod tests {
     fn fixtures_keep_their_mounts_and_leave_the_terrain_clear() {
         use super::super::habitat::{Habitat, logical_width};
 
-        let loader = LayoutLoader::load(Habitat::Dry);
+        let loader = LayoutLoader::preset(Habitat::Dry);
         let mut unlit = loader.current.clone();
         unlit.instances.retain(|part| part.part != "basking_lamp" && part.part != "uvb_tube");
         for (width, height) in [(45, 320), (60, 400), (90, 480), (120, 640)] {
@@ -870,7 +967,7 @@ mod tests {
         use super::super::habitat::Habitat;
         use std::rc::Rc;
 
-        let mut loader = LayoutLoader::load(Habitat::Pond);
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
         let inner = inner_rect(960, 640);
         let original = loader.cage(inner);
         let at = inner.x as f64 + inner.w as f64 * 0.68;
@@ -878,7 +975,7 @@ mod tests {
         let original_address = Rc::as_ptr(&original);
         drop(original);
         let path = std::env::temp_dir().join(format!("petitmates-pond-{}.toml", std::process::id()));
-        loader.path = path.clone();
+        loader.user_override = Some(path.clone());
         let source = Habitat::Pond.builtin().replace("depth_px = 98", "depth_px = 110");
         let reload = |loader: &mut LayoutLoader, source: &str| {
             std::fs::write(&path, source).unwrap();
@@ -895,6 +992,32 @@ mod tests {
         assert!(!Rc::ptr_eq(&sand, &revised_water));
         assert!(sand.occupancy.skyline_y(at).unwrap() > elevated + 3.0);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn editor_saves_once_and_preserves_concurrent_user_edits() {
+        use super::super::habitat::Habitat;
+        use std::rc::Rc;
+
+        let dir = std::env::temp_dir().join(format!("pm-editor-test-{}", rand::random::<u64>()));
+        let path = dir.join("pond.toml");
+        let load = || LayoutLoader::from_path(Habitat::Pond, Some(path.clone()));
+        let mut loader = load();
+        let mut second = load();
+        let inner = inner_rect(1280, 416);
+        let mut draft = loader.current.clone();
+        draft.background = Some("forest_floor".into());
+        let cage = loader.cage(inner);
+        loader.save(&draft, cage.clone()).unwrap();
+        assert!(Rc::ptr_eq(&cage, &loader.cage(inner)));
+        assert!(!loader.reload_if_changed());
+        assert_eq!(load().current, draft);
+        let stale = second.current.clone();
+        assert!(second.save(&stale, cage).is_err());
+        assert!(second.reload_if_changed());
+        assert_eq!(second.current, draft);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-toml = { version = "0.8", default-features = false, features = ["parse"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 toml_edit = "0.22"
 rand = { version = "0.9", features = ["small_rng"] }
 dirs = "5"
@@ -47,6 +47,10 @@ objc2-app-kit = { version = "0.3.2", features = [
     "NSMenu",
     "NSMenuItem",
     "NSPanel",
+    "NSSlider",
+    "NSPopUpButton",
+    "NSSegmentedControl",
+    "NSTextField",
     "NSParagraphStyle",
     "NSRunningApplication",
     "NSScreen",

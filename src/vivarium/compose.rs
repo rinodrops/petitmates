@@ -331,7 +331,12 @@ fn draw_water(
             continue;
         }
         let floor = if cage.clip_water_to_ground {
-            cage.occupancy.skyline_y(xl).unwrap_or(bottom)
+            cage.preview_water_floor
+                .as_ref()
+                .and_then(|ys| ys.get((xl - inner.x as f64) as usize))
+                .copied()
+                .or_else(|| cage.occupancy.skyline_y(xl))
+                .unwrap_or(bottom)
         } else {
             bottom
         };
@@ -794,7 +799,7 @@ mod tests {
     fn mirrored_landing_paints_the_same_left_rising_slope_the_turtle_walks() {
         use crate::vivarium::{LayoutLoader, habitat::{Habitat, logical_width}};
         let inner = inner_rect(logical_width(120), 464);
-        let mut loader = LayoutLoader::load(Habitat::Pond);
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
         let cage = loader.cage(inner);
         let ramp = cage.placed.iter().find(|p| p.part_id == "shore_ramp").unwrap();
         let part = &loader.parts["shore_ramp"];
@@ -818,7 +823,7 @@ mod tests {
         let cfg = VivariumConfig::default();
         let inner = inner_rect(cfg.logical_w, cfg.logical_h);
         let mut loader =
-            crate::vivarium::LayoutLoader::load(crate::vivarium::habitat::Habitat::Pond);
+            crate::vivarium::LayoutLoader::preset(crate::vivarium::habitat::Habitat::Pond);
         let cage = loader.cage(inner);
         let mut fb = Framebuffer {
             w: cfg.logical_w,
@@ -952,7 +957,7 @@ mod tests {
     fn the_facade_covers_only_the_resting_pet() {
         use crate::vivarium::{LayoutLoader, habitat::Habitat};
         let cfg = VivariumConfig { display_scale: 1.0, ..VivariumConfig::default() };
-        let mut loader = LayoutLoader::load(Habitat::Dry);
+        let mut loader = LayoutLoader::preset(Habitat::Dry);
         let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
         let hide = cage.placed.iter().find(|p| p.shelter_door().is_some()).unwrap();
         let x = (hide.pose.left + hide.pose.sw * 0.9) as i32;

@@ -1,6 +1,7 @@
 #![cfg(target_os = "macos")]
 #![allow(non_snake_case, unused_unsafe, deprecated)]
 
+mod editor;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -299,6 +300,7 @@ struct AppState {
     vivarium: Option<VivariumWindow>,
     vivi_look: vivarium::LookLoader,
     vivi_layout: vivarium::LayoutLoader,
+    editor: Option<editor::Editor>,
 }
 
 thread_local! {
@@ -551,6 +553,9 @@ fn point_in_ns_rect(frame: NSRect, p: NSPoint) -> bool {
 }
 
 fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint, option: bool) -> bool {
+    if app.editor.is_some() {
+        return false;
+    }
     if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some())
         || app.chars.iter().any(|c| c.drag_offset.is_some())
     {
@@ -603,11 +608,16 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         return;
     }
     let over_cage = point_in_ns_rect(unsafe { v.panel.frame() }, mouse);
-    let accept = v.interact.is_some() || (command && over_cage && !over_desktop_char);
+    let accept = app.editor.is_some()
+        || v.interact.is_some()
+        || (command && over_cage && !over_desktop_char);
     unsafe { v.panel.setIgnoresMouseEvents(!accept) };
 }
 
 fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
+    if editor::dragged(app, mouse) {
+        return true;
+    }
     if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
         tick_vivi_interact(app, mouse);
         update_cmd_hit_participation(app);
@@ -633,6 +643,9 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
 }
 
 fn handle_left_up(app: &mut AppState) -> bool {
+    if editor::up(app) {
+        return true;
+    }
     if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
         end_vivi_interact(app);
         update_cmd_hit_participation(app);
@@ -795,6 +808,9 @@ fn update_nsimage_pixels(img: &NSImage, rgba: &[u8], w: u32, h: u32) -> bool {
 }
 
 fn present_vivarium(app: &mut AppState) {
+    if editor::closed(app) {
+        editor::close(app);
+    }
     if app.vivi_look.reload_if_changed() {
         if let Some(v) = app.vivarium.as_mut() {
             if !v.layers_look.as_ref().is_some_and(|old| old.raster_eq(&app.vivi_look.current)) {
@@ -802,7 +818,7 @@ fn present_vivarium(app: &mut AppState) {
             }
         }
     }
-    if app.vivi_layout.reload_if_changed() {
+    if app.editor.is_none() && app.vivi_layout.reload_if_changed() {
         clamp_all_vivi_mates(app);
         if let Some(v) = app.vivarium.as_mut() {
             v.dirty = true;
@@ -817,7 +833,9 @@ fn present_vivarium(app: &mut AppState) {
             v.layer_back = None;
         }
     }
-    let Some(cfg) = app.vivarium.as_ref().map(|v| v.cfg.clone()) else { return };
+    let Some(mut cfg) = app.vivarium.as_ref().map(|v| v.cfg.clone()) else {
+        return;
+    };
     if !cfg.enabled {
         if let Some(v) = app.vivarium.as_mut() {
             unsafe { v.panel.orderOut(None) };
@@ -837,9 +855,21 @@ fn present_vivarium(app: &mut AppState) {
         }
     }
     let look = app.vivi_look.current.clone();
-    let layout = app.vivi_layout.current.clone();
+    let layout = app
+        .editor
+        .as_ref()
+        .map_or(&app.vivi_layout.current, |e| &e.draft)
+        .clone();
+    if let Some(name) = &layout.background {
+        editor::background(&mut cfg, name);
+    }
     let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
-    let cage = app.vivi_layout.cage(inner);
+    let cage = if let Some(e) = &mut app.editor {
+        e.refresh(&app.vivi_layout.parts);
+        e.preview.clone()
+    } else {
+        app.vivi_layout.cage(inner)
+    };
     if let Some(v) = app.vivarium.as_mut() {
         apply_vivarium_backdrop_blur(v, look.blur);
     }
@@ -945,7 +975,7 @@ fn present_vivarium(app: &mut AppState) {
             vivi.layers_look = Some(look.clone());
             vivi.layers_layout = Some(layout.clone());
         }
-        let fb = vivarium::composite_layers(
+        let mut fb = vivarium::composite_layers(
             &cfg,
             &look,
             vivi.layer_back.as_ref().unwrap(),
@@ -956,6 +986,9 @@ fn present_vivarium(app: &mut AppState) {
             &mates,
             t_sec,
         );
+        if let Some(e) = &app.editor {
+            e.outline(&mut fb, &cfg, parts);
+        }
         let reused = vivi
             .cage_img
             .as_ref()
@@ -976,7 +1009,7 @@ fn present_vivarium(app: &mut AppState) {
                 vivi.panel.setContentSize(sz);
                 let _: () = msg_send![&*vivi.image_view, setFrameSize: sz];
             }
-            if vivi.dirty {
+            if vivi.dirty && app.editor.is_none() {
                 apply_vivarium_z(&vivi.panel, cfg.z_order);
             }
         }
@@ -1442,6 +1475,18 @@ fn make_status_item(
         menu.addItem(&NSMenuItem::separatorItem(mt));
 
         if show_vivarium {
+            let edit = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mt),
+                &NSString::from_str(if ja {
+                    "ケージを編集…"
+                } else {
+                    "Edit Vivarium…"
+                }),
+                Some(objc2::sel!(editVivarium:)),
+                &NSString::from_str(""),
+            );
+            edit.setTarget(Some(handler));
+            menu.addItem(&edit);
             let habitats = NSMenu::new(mt);
             for (tag, title) in [
                 (1_isize, if ja { "砂地・流木" } else { "Sand and driftwood" }),
@@ -1850,6 +1895,24 @@ define_class!(
             }
         }
 
+        #[unsafe(method(editVivarium:))]
+        fn edit_vivarium(&self, _sender: &AnyObject) {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    editor::open(app, self.mtm());
+                }
+            });
+        }
+
+        #[unsafe(method(cageEditAction:))]
+        fn cage_edit_action(&self, sender: &AnyObject) {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    editor::action(app, sender);
+                }
+            });
+        }
+
         #[unsafe(method(selectHabitat:))]
         fn select_habitat(&self, item: &NSMenuItem) {
             let habitat = match item.tag() { 2 => Habitat::Pond, 3 => Habitat::Shelters, _ => Habitat::Dry };
@@ -1858,6 +1921,7 @@ define_class!(
                 let Some(app) = state.as_mut() else { return };
                 let Some(si) = macos_wm::screen_info(self.mtm()) else { return };
                 if app.vivarium.is_none() { return; }
+                if app.editor.is_some() { editor::close(app); }
                 let_all_out(app, &si);
                 if let Some(v) = &mut app.vivarium {
                     v.cfg.habitat = habitat;
@@ -1874,14 +1938,28 @@ define_class!(
         fn select_backdrop(&self, item: &NSMenuItem) {
             APP.with(|cell| {
                 let mut state = cell.borrow_mut();
-                let Some(cage) = state.as_mut().and_then(|app| app.vivarium.as_mut()) else { return };
+                let Some(app) = state.as_mut() else { return };
+                if app.editor.is_some() {
+                    editor::backdrop(app, item.tag());
+                    return;
+                }
+                let Some(cage) = app.vivarium.as_mut() else { return };
                 let name = match item.tag() {
                     1 => "sandstone_wall", 2 => "forest_floor", _ => "",
                 };
-                cage.cfg.back.kind = if name.is_empty() { vivarium::BackKind::Gradient } else { vivarium::BackKind::Image };
-                cage.cfg.back.image = name.to_owned();
-                cage.cfg.back.opacity = if name.is_empty() { 0.0 } else { 1.0 };
-                crate::user_config::write_backdrop(&cage.cfg.back);
+                if app.vivi_layout.current.background.is_some() {
+                    let mut layout = app.vivi_layout.current.clone();
+                    layout.background = Some(name.into());
+                    let inner = vivarium::inner_rect(cage.cfg.logical_w, cage.cfg.logical_h);
+                    let resolved = app.vivi_layout.cage(inner);
+                    if let Err(err) = app.vivi_layout.save(&layout, resolved) {
+                        eprintln!("Could not save habitat background: {err}");
+                        return;
+                    }
+                } else {
+                    editor::background(&mut cage.cfg, name);
+                    crate::user_config::write_backdrop(&cage.cfg.back);
+                }
                 cage.layer_back = None;
                 cage.dirty = true;
             });
@@ -1892,6 +1970,7 @@ define_class!(
             APP.with(|cell| {
                 let mut state = cell.borrow_mut();
                 let Some(app) = state.as_mut() else { return };
+                if app.editor.is_some() { editor::close(app); }
                 let Some(v) = &mut app.vivarium else { return };
                 v.cfg.logical_w = habitat::logical_width(item.tag() as u32);
                 v.dirty = true;
@@ -2020,7 +2099,9 @@ fn set_vivi_z(z: ZOrder) {
         let Some(app) = b.as_mut() else { return };
         if let Some(v) = app.vivarium.as_mut() {
             v.cfg.z_order = z;
-            apply_vivarium_z(&v.panel, z);
+            if app.editor.is_none() {
+                apply_vivarium_z(&v.panel, z);
+            }
             crate::user_config::write_vivarium_z_order(z);
         }
     });
@@ -2085,6 +2166,23 @@ fn set_snap_highlight(image_view: &NSImageView, active: bool) {
 /// Returns the monitor handles that must be kept alive.
 fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     let mut monitors = Vec::new();
+    let delete = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        if matches!(unsafe { event.as_ref().keyCode() }, 51 | 117)
+            && APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .is_some_and(|mut a| a.as_mut().is_some_and(editor::delete_focused))
+            })
+        {
+            return std::ptr::null_mut();
+        }
+        event.as_ptr()
+    });
+    if let Some(m) = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &*delete)
+    } {
+        monitors.push(m);
+    }
 
     // Global monitors still run when the panel is click-through (⌘ not yet
     // applied, or the pointer raced ahead of FlagsChanged). Once a panel
@@ -2140,6 +2238,15 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     }
 
     let blk_local_down = block2::RcBlock::new(move |ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let click=unsafe{ev.as_ref().windowNumber()};
+        if APP.with(|cell|cell.try_borrow_mut().ok().and_then(|mut b|{
+            let app=b.as_mut()?;
+            if click!=app.vivarium.as_ref()?.panel.windowNumber(){return Some(false)}
+            let event=unsafe{ev.as_ref()};
+            let frame=app.vivarium.as_ref()?.panel.frame();
+            let local=event.locationInWindow();
+            Some(editor::down(app,NSPoint::new(frame.origin.x+local.x,frame.origin.y+local.y)))
+        }).unwrap_or(false)){return ev.as_ptr()}
         let flags = unsafe { ev.as_ref().modifierFlags() };
         if !flags.contains(NSEventModifierFlags::Command) {
             return ev.as_ptr();
@@ -2164,7 +2271,10 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     }
 
     let blk_local_drag = block2::RcBlock::new(move |ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
-        let mouse_ns = unsafe { NSEvent::mouseLocation() };
+        let event=unsafe{ev.as_ref()};
+        let local=event.locationInWindow();
+        let mouse_ns=event.window(MainThreadMarker::new().unwrap()).map_or_else(
+            || unsafe{NSEvent::mouseLocation()},|w|w.convertPointToScreen(local));
         let handled = APP.with(|cell| {
             let Ok(mut b) = cell.try_borrow_mut() else { return false };
             b.as_mut().is_some_and(|app| handle_left_dragged(app, mouse_ns))
@@ -3202,7 +3312,9 @@ fn tick() {
         update_cmd_hit_participation(app);
 
         let dt = 1.0 / app.tick_rate.max(1) as f64;
-        tick_vivarium_chars(app, dt);
+        if app.editor.is_none() {
+            tick_vivarium_chars(app, dt);
+        }
         present_vivarium(app);
     });
 }
@@ -3350,6 +3462,7 @@ pub fn run() {
             last_full_tick: Instant::now(),
             vivarium,
             vivi_look: vivarium::LookLoader::load(),
+            editor: None,
             vivi_layout: vivarium::LayoutLoader::load(user_cfg.vivarium.habitat),
         });
     });
@@ -3357,6 +3470,9 @@ pub fn run() {
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
             put_in_cage(app, true);
+            if std::env::args().any(|arg| arg == "--edit-vivarium") {
+                editor::open(app, mt);
+            }
         }
     });
 
