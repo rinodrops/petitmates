@@ -140,6 +140,12 @@ Drop anywhere — onto a window edge, a wall, or the desktop floor — and the c
 
 Move your cursor over a character and it fades to 25% opacity, letting you interact with whatever is behind it.
 
+### Vivarium preview on macOS
+
+Open **Habitat and width** in the menu bar. **Sand and driftwood** brings the existing bearded dragons and leopard geckos into the dry cage. **Pond and basking bank** brings the pond turtles into shallow water. Add a pet from the menu if the selected species is absent. Use **Put in Vivarium** to bring all current pets inside, or **Let out to Desktop** to return them to the desktop.
+
+The width presets are 45, 60, 90, and 120 cm. Changing the cage width lays more or less sand across the bottom while props and animals keep their scale. Drag with Command to move the cage, or drag an edge with Option and Command to resize it. Settings → Vivarium adjusts the display zoom.
+
 ### Individual Pets
 
 Open **Settings → Pets** to save named profiles and reorder them for each species. At startup and when you add a character, Petit Mates uses the first profile of that species that is available. Dismissing a pet makes its profile available again. When every named profile is already out, a bearded dragon or pond turtle uses a randomly chosen preset from the same palette.

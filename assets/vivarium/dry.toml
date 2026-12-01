@@ -1,0 +1,26 @@
+# 32 logical pixels represent 3 cm. The light is measured from the right wall.
+substrate = "level_sand"
+basking_offset = 125
+
+[water]
+depth_px = 0
+alpha = 0
+
+[[instances]]
+part = "basking_slate"
+x = 55
+y = 21
+h_anchor = "right"
+
+[[instances]]
+part = "perch_branch"
+x = 2
+y = 21
+h_anchor = "right"
+
+[[instances]]
+part = "stone_hide"
+x = 10
+y = 21
+h_anchor = "left"
+layer = "front"

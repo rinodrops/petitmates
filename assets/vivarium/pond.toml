@@ -1,0 +1,12 @@
+substrate = "level_sand"
+basking_offset = 88
+
+[water]
+depth_px = 128
+alpha = 52
+
+[[instances]]
+part = "shore_ramp"
+x = 1
+y = 21
+h_anchor = "right"
