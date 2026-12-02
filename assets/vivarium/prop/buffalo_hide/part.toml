@@ -1,0 +1,6 @@
+name = "Buffalo Hide"
+dest_w = 277
+dest_h = 175
+allow_back = true
+allow_front = true
+solid = false

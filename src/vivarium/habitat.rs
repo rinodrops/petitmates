@@ -1,0 +1,766 @@
+//! Behaviors that depend on the reachable sand, branches, and shoreline.
+
+use super::CageLayout;
+use crate::behavior::Dir;
+use rand::{Rng, seq::IndexedRandom};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Habitat {
+    #[default]
+    Dry,
+    Pond,
+    Shelters,
+}
+
+impl Habitat {
+    pub fn filename(self) -> &'static str {
+        match self {
+            Self::Dry => "dry.toml",
+            Self::Pond => "pond.toml",
+            Self::Shelters => "shelters.toml",
+        }
+    }
+
+    pub fn builtin(self) -> &'static str {
+        match self {
+            Self::Dry => include_str!("../../assets/vivarium/dry.toml"),
+            Self::Pond => include_str!("../../assets/vivarium/pond.toml"),
+            Self::Shelters => include_str!("../../assets/vivarium/shelters.toml"),
+        }
+    }
+}
+
+// The 335 px breathing pose has its nostril at y=14. Place the water at
+// source y=17, between the raised nostril and the top of the eye.
+const TURTLE_SIZE: u32 = 120;
+const BREATH_DEPTH: f64 = (335.0 - 17.0) * TURTLE_SIZE as f64 / 512.0;
+
+const NOSE_OFFSET: f64 = (275.0 - 22.0) * TURTLE_SIZE as f64 / 512.0;
+
+fn nose_fits_in_pool(cage: &CageLayout, x: f64) -> bool {
+    cage.water_bounds.contains(&(x - NOSE_OFFSET)) && cage.water_bounds.contains(&(x + NOSE_OFFSET))
+}
+
+/// The nominal outer width is 960 logical pixels for a 90 cm enclosure.
+pub fn logical_width(cm: u32) -> u32 {
+    cm.saturating_mul(32) / 3
+}
+
+/// Reference widths at a native sprite width of 512, before display zoom.
+pub fn body_size(species: &str) -> u32 {
+    match species {
+        "bearded_dragon" => 152,
+        "pond_turtle" => TURTLE_SIZE,
+        _ => 108,
+    }
+}
+
+/// Largest side-view pose used in each habitat cycle, in original sprite pixels.
+pub fn clearance(species: &str, inner_width: u32) -> (f64, f64) {
+    let (w, h) = match species {
+        "bearded_dragon" => (700.0, 440.0),
+        "pond_turtle" => (625.0, 349.0),
+        _ => (664.0, 329.0),
+    };
+    let scale = body_size(species) as f64 / 512.0;
+    ((w * scale * 0.5 + 2.0).min(inner_width as f64 * 0.49), h * scale + 2.0)
+}
+
+/// Find the closest foothold with room for a resting or standing animal after placement or resize.
+pub fn foothold(cage: &CageLayout, species: &str, preferred: f64) -> Option<(f64, f64)> {
+    let (margin, height) = clearance(species, cage.inner.w);
+    let lo = (cage.inner.x as f64 + margin).ceil() as u32;
+    let hi = ((cage.inner.x + cage.inner.w) as f64 - margin).floor() as u32;
+    (lo..=hi)
+        .filter_map(|column| {
+            let x = column as f64;
+            let y = cage.occupancy.skyline_y(x)?;
+            let dry = species == "pond_turtle" || cage.depth_at(x, y) <= 1.0;
+            (dry && y >= cage.inner.y as f64 + height).then_some((x, y))
+        })
+        .min_by(|(a, _), (b, _)| (a - preferred).abs().total_cmp(&(b - preferred).abs()))
+}
+
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
+enum Activity {
+    #[default]
+    Rest,
+    Bask,
+    Cool,
+    Breathe,
+    Hide,
+}
+
+#[derive(Default)]
+pub struct Resident {
+    activity: Activity,
+    target: Option<f64>,
+    remaining: f64,
+    elapsed: f64,
+    breaths: u8,
+    last_landing: Option<f64>,
+    walking: bool,
+    warming: f64,
+    shelter_depth: f64,
+    shelter_rise: f64,
+    visited_shelters: Vec<usize>,
+}
+
+impl Resident {
+    pub fn behind_shelter(&self) -> bool {
+        self.shelter_depth >= 0.5
+    }
+
+    pub fn drawing_foot(&self, cage: &CageLayout, x: f64, y: f64, facing: Dir, time: f64) -> f64 {
+        if self.walking || self.activity != Activity::Breathe {
+            // The skyline follows the rear silhouette. Set the feet just inside
+            // the painted top face of the sand, branch or bank.
+            return y + 5.0 - self.shelter_rise * self.shelter_depth;
+        }
+        // The nose is 22 px from the left edge of the 550 px breathing sprite.
+        let nose_x = if facing == Dir::Right {
+            x + NOSE_OFFSET
+        } else {
+            x - NOSE_OFFSET
+        };
+        (cage.water_surface(nose_x, time) + BREATH_DEPTH).clamp(y - 7.0, y + 7.0)
+    }
+
+    pub fn walking_angle(&self, cage: &CageLayout, x: f64) -> super::AngleId {
+        if self.walking {
+            if let (Some(left), Some(right)) = (
+                cage.occupancy.skyline_y(x - 20.0),
+                cage.occupancy.skyline_y(x + 20.0),
+            ) {
+                // Sample across the feet so individual grains do not tilt the animal.
+                if right - left > 8.0 {
+                    return super::AngleId::Fall20;
+                }
+                if left - right > 8.0 {
+                    return super::AngleId::Rise20;
+                }
+            }
+        }
+        super::AngleId::Flat
+    }
+
+    pub fn sprite(&self, facing: Dir) -> crate::sprite_map::SpriteRef {
+        let name = if self.walking {
+            ["s-walk-0", "s-walk-1", "s-walk-2", "s-walk-1"][(self.elapsed * 5.0) as usize % 4]
+        } else {
+            match self.activity {
+                Activity::Breathe => "s-breathe",
+                Activity::Bask | Activity::Cool if self.warming > 0.68 => "s-stand",
+                Activity::Bask => "s-sit",
+                Activity::Hide => "s-lie-sleep",
+                _ => "s-lie",
+            }
+        };
+        crate::sprite_map::SpriteRef {
+            name: name.into(),
+            mirror: facing == Dir::Right,
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        species: &str,
+        cage: &CageLayout,
+        x: &mut f64,
+        y: &mut f64,
+        facing: &mut Dir,
+        dt: f64,
+        daylight: bool,
+        rng: &mut impl Rng,
+    ) {
+        self.elapsed += dt;
+        // Finish stepping out through the doorway before starting lateral travel.
+        if self.target.is_none() && self.shelter_depth > 0.0 {
+            self.shelter_depth = (self.shelter_depth - dt / 0.8).max(0.0);
+            return;
+        }
+        if self.target.is_none() {
+            self.activity = match (species, self.activity) {
+                ("pond_turtle", Activity::Rest)
+                    if !cage.water_bounds.is_empty()
+                        && cage.waterline < (cage.inner.y + cage.inner.h) as f64
+                        && self.breaths < 2 =>
+                {
+                    Activity::Breathe
+                }
+                ("pond_turtle", Activity::Breathe) => {
+                    self.breaths += 1;
+                    Activity::Rest
+                }
+                ("pond_turtle", Activity::Rest) => {
+                    self.breaths = 0;
+                    Activity::Bask
+                }
+                ("pond_turtle", _) => Activity::Rest,
+                ("leopard_gecko", Activity::Hide) if !daylight => Activity::Cool,
+                ("leopard_gecko", _) => Activity::Hide,
+                (_, _) if cage.lamp.is_none() => Activity::Rest,
+                (_, Activity::Bask) => Activity::Cool,
+                _ => Activity::Bask,
+            };
+            let landing = if species == "pond_turtle" && self.activity == Activity::Bask {
+                let chosen = self.choose_landing(cage, *x, rng);
+                if chosen.is_none() && !cage.turtle_landings.is_empty() {
+                    self.activity = Activity::Rest;
+                }
+                chosen
+            } else {
+                None
+            };
+            let landing = if self.activity == Activity::Hide {
+                let door = self.choose_shelter(cage, *x, rng);
+                if door.is_none() {
+                    self.activity = Activity::Rest;
+                }
+                door
+            } else {
+                self.shelter_rise = 12.0;
+                landing
+            };
+            let mut goal = landing.unwrap_or_else(|| self.destination(species, cage, *x, None));
+            if self.activity == Activity::Breathe {
+                let depth = cage
+                    .occupancy
+                    .skyline_y(goal)
+                    .map(|y| cage.depth_at(goal, y))
+                    .unwrap_or(0.0);
+                if (depth - BREATH_DEPTH).abs() > 7.0 || !nose_fits_in_pool(cage, goal) {
+                    self.activity = Activity::Rest;
+                    self.breaths = 2;
+                    goal = self.destination(species, cage, *x, None);
+                }
+            }
+            self.target = Some(goal);
+            self.remaining = match (species, self.activity) {
+                (_, Activity::Breathe) => rng.random_range(1.3..2.4),
+                ("bearded_dragon", Activity::Bask) => rng.random_range(17.0..28.0),
+                ("pond_turtle", Activity::Bask) => rng.random_range(4.0..8.0),
+                (_, Activity::Hide) => rng.random_range(14.0..28.0),
+                _ => rng.random_range(5.0..11.0),
+            };
+        }
+        let distance = self.target.unwrap_or(*x) - *x;
+        self.walking = distance.abs() > 1.0;
+        if self.walking {
+            *facing = if distance > 0.0 {
+                Dir::Right
+            } else {
+                Dir::Left
+            };
+            let speed = if species == "pond_turtle" { 31.0 } else { 44.0 };
+            *x += distance.signum() * distance.abs().min(speed * dt);
+        } else {
+            *x += distance;
+            let seeks_shelter = self.activity == Activity::Hide
+                || (species == "bearded_dragon" && self.activity == Activity::Cool);
+            if seeks_shelter && cage.placed.iter().filter_map(|p| p.shelter_door())
+                .any(|(door_x, door_y)| (*x - door_x).abs() <= 1.0 && (*y - door_y).abs() < 12.0)
+            {
+                self.shelter_depth = (self.shelter_depth + dt / 0.8).min(1.0);
+            }
+            self.remaining -= dt;
+            if self.remaining <= 0.0 {
+                self.target = None;
+            }
+        }
+        if species == "bearded_dragon" {
+            let near_heat = cage.lamp.is_some_and(|(lamp, _)| (*x - lamp).abs() < 92.0);
+            let rate = if near_heat {
+                0.065
+            } else if self.walking {
+                // Carry basking heat to the shade before settling and closing the mouth.
+                -0.007
+            } else {
+                -0.11
+            };
+            self.warming = (self.warming + rate * dt).clamp(0.0, 1.0);
+        }
+        if let Some(surface) = cage.occupancy.skyline_y(*x) {
+            *y = surface;
+        }
+    }
+
+    fn choose_shelter(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
+        let mut doors = Vec::new();
+        for part in &cage.placed {
+            let Some((entry, sill)) = part.shelter_door() else { continue };
+            let goal = self.destination("leopard_gecko", cage, x, Some(entry));
+            if (entry - goal).abs() <= 1.0 && cage.occupancy.skyline_y(goal)
+                .is_some_and(|ground| (ground - sill).abs() < 12.0) {
+                doors.push((part.index, goal, (part.pose.sh * 0.17).clamp(12.0, 32.0)));
+            }
+        }
+        if doors.iter().all(|(id, _, _)| self.visited_shelters.contains(id)) {
+            let last = self.visited_shelters.pop();
+            self.visited_shelters.clear();
+            if doors.len() > 1 {
+                self.visited_shelters.extend(last);
+            }
+        }
+        doors.retain(|(id, _, _)| !self.visited_shelters.contains(id));
+        let &(id, goal, rise) = doors.choose(rng)?;
+        self.visited_shelters.push(id);
+        self.shelter_rise = rise;
+        Some(goal)
+    }
+
+    fn reachable_landings(&self, cage: &CageLayout, x: f64) -> Vec<(f64, f64)> {
+        // Score each authored spot using the same connected walk as normal travel.
+        let mut reachable = Vec::new();
+        for &spot in &cage.turtle_landings {
+            let foot = self.destination("pond_turtle", cage, x, Some(spot));
+            if (spot - foot).abs() <= 1.0
+                && cage
+                    .occupancy
+                    .skyline_y(foot)
+                    .is_some_and(|y| cage.depth_at(foot, y) == 0.0)
+            {
+                reachable.push((spot, foot));
+            }
+        }
+        reachable
+    }
+
+    fn choose_landing(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
+        let reachable = self.reachable_landings(cage, x);
+        let &(spot, foot) = reachable
+            .choose_weighted(rng, |&(spot, _)| {
+                if self.last_landing == Some(spot) {
+                    1
+                } else {
+                    4
+                }
+            })
+            .ok()?;
+        self.last_landing = Some(spot);
+        Some(foot)
+    }
+
+    fn destination(&self, species: &str, cage: &CageLayout, x: f64, landing: Option<f64>) -> f64 {
+        let heat = cage.lamp.map_or(cage.inner.x as f64, |(x, _)| x);
+        let hide = cage
+            .placed
+            .iter()
+            .find_map(|p| p.shelter_door().map(|(x, _)| x));
+        let pool_center = (cage.water_bounds.start + cage.water_bounds.end) * 0.5;
+        let shelf = cage.placed.iter().find(|p| p.part_id == "basking_slate");
+        // Leave the warmer end of the same broad stone accessible to the dragon.
+        let bask = if species == "pond_turtle" && cage.bank.is_some() {
+            shelf.map_or(heat, |p| p.pose.left + p.pose.sw * 0.30)
+        } else {
+            heat
+        };
+        let cool = hide.or_else(|| {
+            cage.bank
+                .as_ref()
+                .map(|_| (cage.inner.x + cage.inner.w) as f64)
+        });
+        let score = |at: f64, floor: f64| {
+            let depth = cage.depth_at(at, floor);
+            match self.activity {
+                Activity::Bask => (at - landing.unwrap_or(bask)).abs() + depth * 6.0,
+                Activity::Cool if species == "leopard_gecko" => {
+                    -(at - hide.unwrap_or(heat)).abs()
+                }
+                Activity::Cool => {
+                    cool.map_or_else(|| -(at - heat).abs(), |shade| (at - shade).abs())
+                }
+                Activity::Hide => (at - landing.or(hide).unwrap_or(cage.inner.x as f64)).abs(),
+                Activity::Breathe => {
+                    if !nose_fits_in_pool(cage, at) || depth <= 0.0 {
+                        return f64::INFINITY;
+                    }
+                    (depth - BREATH_DEPTH).abs() * 8.0 + (at - x).abs() * 0.05
+                }
+                Activity::Rest if species == "pond_turtle" && cage.bank.is_some() => {
+                    if let Some(center) = cage.pool_rest_x {
+                        (at - center).abs() + (BREATH_DEPTH - depth).max(0.0)
+                    } else {
+                        -depth + (at - pool_center).abs() * 0.08
+                    }
+                }
+                Activity::Rest => -(floor - cage.waterline) + (at - x).abs() * 0.012,
+            }
+        };
+        let (margin, height) = clearance(species, cage.inner.w);
+        let lo = cage.inner.x as f64 + margin;
+        let hi = (cage.inner.x + cage.inner.w) as f64 - margin;
+        let start = x.clamp(lo, hi);
+        let Some(y) = cage.occupancy.skyline_y(start) else {
+            return start;
+        };
+        let mut best = (start, score(start, y));
+        for dir in [-1.0, 1.0] {
+            let mut at = start;
+            let mut last_y = y;
+            loop {
+                at += dir;
+                if at < lo || at > hi {
+                    break;
+                }
+                let Some(floor) = cage.occupancy.skyline_y(at) else {
+                    break;
+                };
+                if floor - (cage.inner.y as f64) < height || (floor - last_y).abs() > 12.0 {
+                    break;
+                }
+                if species != "pond_turtle" && cage.depth_at(at, floor) > 1.0 {
+                    break;
+                }
+                last_y = floor;
+                let cost = score(at, floor);
+                if cost < best.1 {
+                    best = (at, cost);
+                }
+            }
+        }
+        best.0
+    }
+}
+
+/// Validate a shared habitat with the same connected-route search used by residents.
+#[cfg(target_os = "macos")]
+pub fn editor_foothold(
+    cage: &CageLayout,
+    species: &str,
+    x: f64,
+    habitat: Habitat,
+) -> Option<(f64, f64)> {
+    let foot = foothold(cage, species, x)?;
+    if habitat != Habitat::Pond {
+        return Some(foot);
+    }
+    let mut resident = Resident::default();
+    if species == "pond_turtle" {
+        resident.activity = Activity::Rest;
+        let rest = resident.destination(species, cage, foot.0, None);
+        let depth = |x| {
+            cage.occupancy
+                .skyline_y(x)
+                .map_or(0., |y| cage.depth_at(x, y))
+        };
+        if depth(rest) < BREATH_DEPTH - 7. {
+            return None;
+        }
+        resident.activity = Activity::Breathe;
+        let nose = resident.destination(species, cage, rest, None);
+        if !nose_fits_in_pool(cage, nose) || (depth(nose) - BREATH_DEPTH).abs() > 7. {
+            return None;
+        }
+        resident.activity = Activity::Bask;
+        let can_land = if cage.turtle_landings.is_empty() {
+            depth(resident.destination(species, cage, rest, None)) <= 1.
+        } else {
+            !resident.reachable_landings(cage, rest).is_empty()
+        };
+        if !can_land {
+            return None;
+        }
+    } else {
+        if cage
+            .bank
+            .as_deref()
+            .is_some_and(|(_, pose)| cage.waterline <= pose.top)
+        {
+            return None;
+        }
+        resident.activity = Activity::Bask;
+        let left = resident.destination(species, cage, foot.0, Some(cage.inner.x as f64));
+        let right = resident.destination(
+            species,
+            cage,
+            foot.0,
+            Some((cage.inner.x + cage.inner.w) as f64),
+        );
+        if right - left < clearance(species, cage.inner.w).0 {
+            return None;
+        }
+    }
+    Some(foot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vivarium::{LayoutLoader, inner_rect};
+    use rand::SeedableRng;
+    use std::rc::Rc;
+
+    #[test]
+    fn sand_covers_every_width_and_layout_is_shared_between_ticks() {
+        let mut loader = LayoutLoader::preset(Habitat::Dry);
+        let mut previous = None;
+        for cm in [45, 60, 90, 120] {
+            let inner = inner_rect(logical_width(cm), 640);
+            let cage = loader.cage(inner);
+            assert!(Rc::ptr_eq(&cage, &loader.cage(inner)));
+            if let Some(old) = previous {
+                assert!(!Rc::ptr_eq(&old, &cage));
+            }
+            for x in inner.x..inner.x + inner.w {
+                assert!(
+                    cage.occupancy.skyline_y(x as f64).is_some(),
+                    "gap at {x} in {cm} cm"
+                );
+            }
+            previous = Some(cage);
+        }
+    }
+
+    #[test]
+    fn gecko_visits_all_three_openings_and_leaves_each_at_its_sill() {
+        let mut loader = LayoutLoader::preset(Habitat::Shelters);
+        for cm in [90, 120] {
+            let cage = loader.cage(inner_rect(logical_width(cm), 352));
+            let openings: Vec<_> = cage.placed.iter().filter_map(|p| p.shelter_door()).collect();
+            assert_eq!(openings.len(), 3);
+            let mut rng = rand::rngs::SmallRng::seed_from_u64(31);
+            let mut resident = Resident::default();
+            let (mut x, mut y) = (logical_width(cm) as f64 * 0.55, 0.0);
+            let mut facing = Dir::Right;
+            let mut visits = Vec::new();
+            let mut inside = None;
+            for _ in 0..12000 {
+                resident.tick("leopard_gecko", &cage, &mut x, &mut y, &mut facing, 0.05, false, &mut rng);
+                if resident.shelter_depth > 0.0 {
+                    let id = openings.iter().position(|&(door, _)| (door - x).abs() < 1.0).unwrap();
+                    assert_eq!(*inside.get_or_insert(id), id);
+                } else if let Some(id) = inside.take() {
+                    assert!((x - openings[id].0).abs() < 1.0);
+                    visits.push(id);
+                    if visits.len() == 3 { break; }
+                }
+            }
+            visits.sort_unstable();
+            assert_eq!(visits, vec![0, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn gecko_enters_and_exits_only_at_the_doorway() {
+        let mut loader = LayoutLoader::preset(Habitat::Dry);
+        let cage = loader.cage(inner_rect(logical_width(90), 300));
+        let (door, _) = cage.placed.iter().find_map(|p| p.shelter_door()).unwrap();
+        for start in [door - 86.0, door + 180.0] {
+            let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
+            let mut resident = Resident::default();
+            let (mut x, mut y) = (start, cage.occupancy.skyline_y(start).unwrap());
+            let mut facing = Dir::Right;
+            let mut rested = false;
+            let mut departed = false;
+            for _ in 0..1000 {
+                resident.tick("leopard_gecko", &cage, &mut x, &mut y, &mut facing, 0.05, false, &mut rng);
+                if resident.shelter_depth > 0.0 {
+                    assert!((door - x).abs() <= 1.0 && !resident.walking);
+                }
+                rested |= resident.shelter_depth == 1.0;
+                if rested && (door - x).abs() > 20.0 {
+                    assert!(!resident.behind_shelter());
+                    departed = true;
+                    break;
+                }
+            }
+            assert!(rested && departed, "incomplete doorway visit from {start}");
+        }
+    }
+
+    #[test]
+    fn dragon_reaches_the_lit_perch_and_returns_to_shade() {
+        let mut loader = LayoutLoader::preset(Habitat::Dry);
+        let cage = loader.cage(inner_rect(logical_width(120), 640));
+        let (mut x, mut y) = (685.0, 0.0);
+        let mut facing = Dir::Left;
+        let mut resident = Resident::default();
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
+        let heat = cage.lamp.unwrap().0;
+        let mut basked = false;
+        for _ in 0..3000 {
+            resident.tick(
+                "bearded_dragon",
+                &cage,
+                &mut x,
+                &mut y,
+                &mut facing,
+                0.05,
+                true,
+                &mut rng,
+            );
+            if !resident.walking
+                && (x - heat).abs() < 50.0
+                && y < 550.0
+                && resident.sprite(facing).name == "s-stand"
+            {
+                basked = true;
+            }
+            if basked
+                && !resident.walking
+                && x < heat - 240.0
+                && resident.sprite(facing).name == "s-stand"
+            {
+                return;
+            }
+        }
+        panic!("dragon did not complete a bask and retreat at x={x}, y={y}");
+    }
+
+    #[test]
+    fn turtle_breathes_from_a_submerged_foothold_and_hauls_out() {
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
+        for cm in [45, 60, 90, 120] {
+            let cage = loader.cage(inner_rect(logical_width(cm), 464));
+            verify_turtle_cycle(&cage, cm);
+        }
+    }
+
+    #[test]
+    fn shared_shore_has_a_dry_dragon_route_and_a_return_trip_for_the_turtle() {
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
+        for cm in [45, 60, 90, 120] {
+            let cage = loader.cage(inner_rect(logical_width(cm), 464));
+            let mut dragon = Resident::default();
+            let mut turtle = Resident::default();
+            let (mut dx, mut dy) =
+                foothold(&cage, "bearded_dragon", 0.82 * cage.inner.w as f64).unwrap();
+            let (mut tx, mut ty) =
+                foothold(&cage, "pond_turtle", 0.30 * cage.inner.w as f64).unwrap();
+            let (mut df, mut tf) = (Dir::Left, Dir::Left);
+            let mut rng = rand::rngs::SmallRng::seed_from_u64(101);
+            let (mut warmed, mut cooled, mut hauled, mut returned) = (false, false, false, false);
+            let platform = cage.placed.iter().find(|p| p.part_id == "shore_ramp");
+            assert_eq!(platform.is_some(), cm == 120);
+            let mut visited = vec![false; cage.turtle_landings.len()];
+            for _ in 0..16000 {
+                dragon.tick(
+                    "bearded_dragon",
+                    &cage,
+                    &mut dx,
+                    &mut dy,
+                    &mut df,
+                    0.05,
+                    true,
+                    &mut rng,
+                );
+                turtle.tick(
+                    "pond_turtle",
+                    &cage,
+                    &mut tx,
+                    &mut ty,
+                    &mut tf,
+                    0.05,
+                    true,
+                    &mut rng,
+                );
+                assert_eq!(cage.depth_at(dx, dy), 0.0, "wet dragon in {cm} cm");
+                let heat = cage.lamp.unwrap().0;
+                warmed |=
+                    !dragon.walking && dragon.activity == Activity::Bask && (dx - heat).abs() < 8.0;
+                let dry_trip = if cm >= 90 { 100.0 } else { 12.0 };
+                cooled |= warmed
+                    && !dragon.walking
+                    && dragon.activity == Activity::Cool
+                    && dx > heat + dry_trip;
+                if !turtle.walking && turtle.activity == Activity::Bask {
+                    assert_eq!(cage.depth_at(tx, ty), 0.0);
+                    if !visited.is_empty() {
+                        let index = cage
+                            .turtle_landings
+                            .iter()
+                            .position(|spot| (spot - tx).abs() <= 1.0)
+                            .expect("turtle must reach an authored dry landing");
+                        visited[index] = true;
+                    }
+                    hauled = true;
+                }
+                returned |= hauled
+                    && !turtle.walking
+                    && turtle.activity == Activity::Rest
+                    && cage.depth_at(tx, ty) > 60.0;
+                if !turtle.walking && turtle.activity == Activity::Rest {
+                    if let Some(platform) = platform {
+                        let half_body = 616.0 * TURTLE_SIZE as f64 / 1024.0;
+                        assert!(tx - half_body > platform.pose.left + platform.pose.sw);
+                        assert!(tx + half_body < cage.inner.x as f64 + 0.38 * cage.inner.w as f64);
+                    }
+                    if cooled && returned && visited.iter().all(|&v| v) {
+                        break;
+                    }
+                }
+            }
+            assert!(
+                cooled && returned && visited.iter().all(|&v| v),
+                "incomplete return trip in {cm} cm"
+            );
+        }
+    }
+
+    #[test]
+    fn a_submerged_or_unreachable_landing_is_skipped() {
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
+        let mut cage = (*loader.cage(inner_rect(logical_width(120), 464))).clone();
+        let left = cage.turtle_landings[0];
+        let bottom = cage.pool_rest_x.unwrap();
+        cage.turtle_landings = vec![bottom, left, -100.0];
+        let mut resident = Resident {
+            activity: Activity::Bask,
+            ..Resident::default()
+        };
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(64);
+        assert!((resident.choose_landing(&cage, bottom, &mut rng).unwrap() - left).abs() <= 1.0);
+        cage.turtle_landings.remove(1);
+        assert!(resident.choose_landing(&cage, bottom, &mut rng).is_none());
+    }
+
+    fn verify_turtle_cycle(cage: &CageLayout, cm: u32) {
+        let (mut x, mut y) = foothold(cage, "pond_turtle", cage.inner.w as f64 * 0.35).unwrap();
+        let mut facing = Dir::Left;
+        let mut resident = Resident::default();
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(99);
+        let mut breathed = false;
+        let mut rested = false;
+        let mut climbed = false;
+        for _ in 0..4000 {
+            resident.tick(
+                "pond_turtle",
+                cage,
+                &mut x,
+                &mut y,
+                &mut facing,
+                0.05,
+                true,
+                &mut rng,
+            );
+            let angle = resident.walking_angle(cage, x);
+            climbed |= resident.activity == Activity::Bask
+                && ((angle == super::super::AngleId::Rise20 && facing == Dir::Right)
+                    || (angle == super::super::AngleId::Fall20 && facing == Dir::Left));
+            if !resident.walking && resident.activity == Activity::Breathe {
+                let direction = if facing == Dir::Right { 1.0 } else { -1.0 };
+                let scale = TURTLE_SIZE as f64 / 512.0;
+                let surface = cage.water_surface(x + direction * 253.0 * scale, 0.5);
+                let foot = resident.drawing_foot(cage, x, y, facing, 0.5);
+                assert!((y - foot).abs() < 7.0, "no nearby foothold in {cm} cm");
+                let nostril = foot - (335.0 - 14.0) * scale;
+                let eye_top = foot - (335.0 - 23.0) * scale;
+                assert!(nostril < surface && surface < eye_top);
+                breathed = true;
+            }
+            if !resident.walking && resident.activity == Activity::Rest {
+                rested |= y - 239.0 * TURTLE_SIZE as f64 / 512.0 > cage.waterline;
+            }
+            if climbed && rested && breathed
+                && !resident.walking
+                && resident.activity == Activity::Bask
+                && y + 2.0 < cage.waterline
+            {
+                return;
+            }
+        }
+        panic!("turtle did not complete a breath and haul-out in {cm} cm at x={x}, y={y}");
+    }
+}

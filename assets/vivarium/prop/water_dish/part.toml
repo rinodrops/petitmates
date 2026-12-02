@@ -1,0 +1,6 @@
+name = "Water Dish"
+dest_w = 171
+dest_h = 36
+allow_back = true
+allow_front = true
+solid = false

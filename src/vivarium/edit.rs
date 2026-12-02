@@ -1,0 +1,415 @@
+//! Transactional edits in logical cage coordinates. Instances retain their preset anchors until moved.
+use super::layout::{
+    AssemblyConfig, HAnchor, Instance, Layer, Mount, PartCatalog, Pose, instance_pose,
+};
+use super::{InnerRect, WALL_GLASS_W, habitat};
+
+pub const PX_PER_CM: f64 = 32.0 / 3.0;
+
+pub fn facade(id: &str) -> Option<&'static str> {
+    match id {
+        "stone_hide_interior" => Some("stone_hide"),
+        "cork_tunnel" => Some("cork_tunnel_facade"),
+        "dinosaur_hide" => Some("dinosaur_hide_facade"),
+        "buffalo_hide" => Some("buffalo_hide_facade"),
+        _ => None,
+    }
+}
+
+pub fn catalog_id(id: &str) -> bool {
+    !id.ends_with("_facade")
+        && !matches!(
+            id,
+            "stone_hide" | "level_sand" | "fine_sand" | "fine_gravel" | "forest_soil" | "soil01"
+        )
+}
+
+pub fn prepare(cfg: &mut AssemblyConfig) {
+    let mut next = cfg
+        .instances
+        .iter()
+        .filter_map(|i| i.group)
+        .max()
+        .unwrap_or(0);
+    for i in 0..cfg.instances.len() {
+        if cfg.instances[i].group.is_some() {
+            continue;
+        }
+        next += 1;
+        let inst = &cfg.instances[i];
+        let partner = facade(&inst.part).and_then(|id| {
+            cfg.instances.iter().position(|other| {
+                other.part == id
+                    && other.group.is_none()
+                    && other.center_fraction == inst.center_fraction
+                    && (
+                        other.x,
+                        other.y,
+                        other.scale,
+                        other.angle_deg,
+                        other.flip_x,
+                        other.h_anchor,
+                    ) == (
+                        inst.x,
+                        inst.y,
+                        inst.scale,
+                        inst.angle_deg,
+                        inst.flip_x,
+                        inst.h_anchor,
+                    )
+            })
+        });
+        if let Some(j) = partner {
+            cfg.instances[j].group = Some(next);
+        }
+        cfg.instances[i].group = Some(next);
+    }
+}
+
+pub fn hit(
+    cfg: &AssemblyConfig,
+    inner: InnerRect,
+    parts: &PartCatalog,
+    x: f64,
+    y: f64,
+) -> Option<usize> {
+    for layer in [Layer::Front, Layer::Back] {
+        for (i, inst) in cfg.instances.iter().enumerate().rev() {
+            if inst.layer != layer
+                || inner.w + 2 * WALL_GLASS_W < habitat::logical_width(inst.min_width_cm)
+            {
+                continue;
+            }
+            let Some(p) = parts.get(&inst.part) else {
+                continue;
+            };
+            let (u, v) = instance_pose(inner, inst, p).cage_to_part(x, y);
+            if u < 0. || v < 0. || u >= p.dest_w as f64 || v >= p.dest_h as f64 {
+                continue;
+            }
+            let ix = (u * p.img_w as f64 / p.dest_w as f64) as u32;
+            let iy = (v * p.img_h as f64 / p.dest_h as f64) as u32;
+            if p.rgba[((iy * p.img_w + ix) * 4 + 3) as usize] >= 32 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+pub fn add(cfg: &mut AssemblyConfig, id: &str, parts: &PartCatalog) -> Option<usize> {
+    let p = parts.get(id)?;
+    if !catalog_id(id) || (id == "basking_lamp" && cfg.instances.iter().any(|v| v.part == id)) {
+        return None;
+    }
+    let group = Some(
+        1 + cfg
+            .instances
+            .iter()
+            .filter_map(|v| v.group)
+            .max()
+            .unwrap_or(0),
+    );
+    let mount = match id {
+        "basking_lamp" => Mount::Ceiling,
+        "uvb_tube" => Mount::Wall,
+        _ => Mount::Floor,
+    };
+    let index = cfg.instances.len();
+    let inst = Instance {
+        group,
+        part: id.into(),
+        mount,
+        min_width_cm: 0,
+        center_fraction: Some(0.5),
+        flip_x: false,
+        turtle_landing: match id {
+            "shore_ramp" => Some(0.72),
+            "basking_slate" => Some(0.30),
+            _ => None,
+        },
+        x: 0.,
+        y: 0.,
+        angle_deg: 0.,
+        scale: 1.,
+        h_anchor: HAnchor::Left,
+        layer: if p.allow_back {
+            Layer::Back
+        } else {
+            Layer::Front
+        },
+    };
+    cfg.instances.push(inst.clone());
+    if let Some(front) = facade(id).filter(|f| parts.contains_key(*f)) {
+        cfg.instances.push(Instance {
+            part: front.into(),
+            layer: Layer::Front,
+            ..inst
+        });
+    }
+    Some(index)
+}
+
+pub fn corners(p: Pose) -> [(f64, f64); 4] {
+    let w = p.sw / p.scale;
+    let h = p.sh / p.scale;
+    [(0., 0.), (w, 0.), (w, h), (0., h)].map(|(x, y)| p.part_to_cage(x, y))
+}
+
+/// Keep the transformed artwork inside the enclosure, retaining the bottom-center pivot.
+pub fn transform(
+    cfg: &mut AssemblyConfig,
+    inner: InnerRect,
+    parts: &PartCatalog,
+    index: usize,
+    point: Option<(f64, f64)>,
+    scale: f64,
+    angle: f64,
+) -> bool {
+    let original = &cfg.instances[index];
+    let part = &parts[&original.part];
+    let old = instance_pose(inner, original, part);
+    let mut n = original.clone();
+    n.scale = scale.clamp(0.5, 1.5);
+    n.angle_deg = angle.clamp(-180., 180.);
+    let pose = instance_pose(inner, &n, part);
+    let points = corners(pose);
+    let extents = |horizontal: bool| {
+        let pivot = if horizontal {
+            pose.left + pose.sw / 2.
+        } else {
+            pose.top + pose.sh
+        };
+        points
+            .iter()
+            .map(|&(x, y)| if horizontal { x - pivot } else { y - pivot })
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            })
+    };
+    let (x0, x1) = extents(true);
+    let (y0, y1) = extents(false);
+    let l = inner.x as f64 - x0;
+    let r = (inner.x + inner.w) as f64 - x1;
+    let mut t = inner.y as f64 - y0;
+    if n.mount != Mount::Floor {
+        t = t.max(inner.y as f64 + pose.sh);
+    }
+    let b = (inner.y + inner.h) as f64 - y1;
+    if l > r || t > b {
+        return false;
+    }
+    let (x, y) = point.unwrap_or((old.left + old.sw / 2., old.top + old.sh));
+    let x = if n.mount == Mount::Wall {
+        if x < (l + r) / 2. { l } else { r }
+    } else {
+        x.clamp(l, r)
+    };
+    let y = if n.mount == Mount::Ceiling {
+        t
+    } else {
+        y.clamp(t, b)
+    };
+    n.center_fraction = Some((x - inner.x as f64) / inner.w as f64);
+    n.h_anchor = if n.mount == Mount::Wall && x == r {
+        HAnchor::Right
+    } else {
+        HAnchor::Left
+    };
+    n.x = 0.;
+    n.y = if n.mount == Mount::Floor {
+        (inner.y + inner.h) as f64 - y
+    } else {
+        y - pose.sh - inner.y as f64
+    };
+    for inst in cfg.instances.iter_mut().filter(|i| i.group == n.group) {
+        inst.scale = n.scale;
+        inst.angle_deg = n.angle_deg;
+        inst.center_fraction = n.center_fraction;
+        inst.x = n.x;
+        inst.y = n.y;
+        inst.h_anchor = n.h_anchor;
+    }
+    true
+}
+
+pub fn walk_changed(a: &AssemblyConfig, b: &AssemblyConfig, parts: &PartCatalog) -> bool {
+    let solids = |cfg: &AssemblyConfig| {
+        cfg.instances
+            .iter()
+            .filter(|i| parts.get(&i.part).is_some_and(|p| p.solid))
+            .map(|i| {
+                let mut inst = i.clone();
+                inst.group = None;
+                inst.turtle_landing = None;
+                inst
+            })
+            .collect::<Vec<_>>()
+    };
+    a.bank != b.bank || a.substrate != b.substrate || solids(a) != solids(b)
+}
+
+pub fn ground(cfg: &AssemblyConfig, inner: InnerRect, parts: &PartCatalog, x: f64) -> f64 {
+    let sand = cfg
+        .substrate
+        .as_ref()
+        .and_then(|id| parts.get(id))
+        .map_or(0, |p| p.dest_h);
+    let Some(bank) = &cfg.bank else {
+        return sand as f64;
+    };
+    let t = ((x / inner.w as f64 - bank.start_fraction)
+        / (bank.crest_fraction - bank.start_fraction).max(0.001))
+    .clamp(0., 1.);
+    bank.sand_px.unwrap_or(sand) as f64 + bank.rise_px as f64 * t * t * (3. - 2. * t)
+}
+
+pub fn terrain(
+    cfg: &mut AssemblyConfig,
+    inner: InnerRect,
+    parts: &PartCatalog,
+    field: isize,
+    cm: f64,
+) {
+    if field == 0 {
+        cfg.water.depth_px = (cm * PX_PER_CM).round();
+        return;
+    }
+    let old = cfg.clone();
+    let Some(bank) = cfg.bank.as_mut() else {
+        return;
+    };
+    match field {
+        1 => bank.sand_px = Some((cm * PX_PER_CM).round() as u32),
+        2 => {
+            let width = bank.crest_fraction - bank.start_fraction;
+            bank.start_fraction = (cm * PX_PER_CM / inner.w as f64).clamp(0., 1. - width);
+            bank.crest_fraction = bank.start_fraction + width;
+            cfg.water.span = Some([cfg.water.span.unwrap_or([0., 1.])[0], bank.crest_fraction]);
+        }
+        3 => bank.rise_px = (cm * PX_PER_CM).round() as u32,
+        _ => return,
+    }
+    for (i, inst) in old
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.mount == Mount::Floor)
+    {
+        let Some(p) = parts.get(&inst.part) else {
+            continue;
+        };
+        let pose = instance_pose(inner, inst, p);
+        let center = pose.left + pose.sw / 2. - inner.x as f64;
+        let old_h = ground(&old, inner, parts, center);
+        // Preset props can be partly embedded in the bank.
+        if (inst.y - old_h).abs() < 30. {
+            cfg.instances[i].y = (inst.y + ground(cfg, inner, parts, center) - old_h).max(0.);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vivarium::{
+        habitat::{Habitat, editor_foothold},
+        inner_rect,
+        layout::{LayoutLoader, assemble},
+    };
+    use std::rc::Rc;
+
+    #[test]
+    fn preview_keeps_walk_surfaces_and_apply_refreshes_only_geometry() {
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
+        let inner = inner_rect(habitat::logical_width(120), 416);
+        let builds = super::super::occupancy::WALK_BUILDS.with(|n| n.get());
+        let old = loader.cage(inner);
+        let parts = &loader.parts;
+        let mut draft = loader.current.clone();
+        prepare(&mut draft);
+        terrain(&mut draft, inner, parts, 0, 9.6);
+        let i = add(&mut draft, "fern", parts).unwrap();
+        assert!(transform(
+            &mut draft,
+            inner,
+            parts,
+            i,
+            Some((900., 290.)),
+            0.82,
+            -12.
+        ));
+        assert!(!walk_changed(&loader.current, &draft, parts));
+        let preview = assemble(inner, &draft, parts, Some(&old), old.bank.as_ref());
+        assert!(Rc::ptr_eq(&old.occupancy, &preview.occupancy));
+        terrain(&mut draft, inner, parts, 1, 2.5);
+        terrain(&mut draft, inner, parts, 2, 46.);
+        terrain(&mut draft, inner, parts, 3, 8.9);
+        let preview = assemble(inner, &draft, parts, Some(&old), None);
+        assert!(Rc::ptr_eq(&old.occupancy, &preview.occupancy));
+        assert!(walk_changed(&loader.current, &draft, parts));
+        assert_eq!(
+            super::super::occupancy::WALK_BUILDS.with(|n| n.get()),
+            builds + 1
+        );
+        let committed = assemble(inner, &draft, parts, None, preview.bank.as_ref());
+        assert_eq!(
+            super::super::occupancy::WALK_BUILDS.with(|n| n.get()),
+            builds + 2
+        );
+        assert!(!Rc::ptr_eq(&committed.occupancy, &old.occupancy));
+        for (species, x) in [("bearded_dragon", 980.), ("pond_turtle", 390.)] {
+            assert!(
+                editor_foothold(&committed, species, x, Habitat::Pond).is_some(),
+                "{species}"
+            );
+        }
+        let mut flooded = committed.clone();
+        flooded.waterline = inner.y as f64;
+        assert!(editor_foothold(&flooded, "bearded_dragon", 980., Habitat::Pond).is_none());
+        let mut drained = committed.clone();
+        drained.waterline = (inner.y + inner.h) as f64;
+        assert!(editor_foothold(&drained, "pond_turtle", 390., Habitat::Pond).is_none());
+    }
+
+    #[test]
+    fn duplicate_shelters_retain_independent_grouped_doors_after_reload() {
+        let loader = LayoutLoader::preset(Habitat::Shelters);
+        let mut draft = loader.current.clone();
+        let parts = &loader.parts;
+        let inner = inner_rect(1280, 416);
+        prepare(&mut draft);
+        let i = add(&mut draft, "cork_tunnel", parts).unwrap();
+        assert!(transform(
+            &mut draft,
+            inner,
+            parts,
+            i,
+            Some((655., 355.)),
+            0.75,
+            -18.
+        ));
+        let group = draft.instances[i].group;
+        let mut saved: AssemblyConfig = toml::from_str(&toml::to_string(&draft).unwrap()).unwrap();
+        prepare(&mut saved);
+        let items: Vec<_> = saved
+            .instances
+            .iter()
+            .filter(|v| v.group == group)
+            .collect();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert_eq!(item.scale, 0.75);
+            assert_eq!(item.angle_deg, -18.);
+        }
+        saved.instances.retain(|v| v.group != group);
+        assert_eq!(
+            saved
+                .instances
+                .iter()
+                .filter(|i| i.part.starts_with("cork_tunnel"))
+                .count(),
+            2
+        );
+    }
+}

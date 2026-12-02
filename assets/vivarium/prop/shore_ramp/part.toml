@@ -1,0 +1,5 @@
+name = "Shore Ramp"
+dest_w = 440
+dest_h = 148
+allow_back = true
+allow_front = false

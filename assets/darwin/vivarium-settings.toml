@@ -1,0 +1,53 @@
+# ── Vivarium ─────────────────────────────────────────────────────────────────
+
+[[tabs]]
+id    = "vivarium"
+label = { en = "Vivarium", ja = "ケージ" }
+icon  = "home"
+
+[[tabs.fields]]
+key    = "vivarium.enabled"
+label  = { en = "Show glass cage", ja = "ケージを表示する" }
+type   = "bool"
+widget = "toggle"
+
+[[tabs.fields]]
+key       = "vivarium.z_order"
+label     = { en = "Z-order", ja = "重ね順" }
+type      = "string"
+widget    = "segmented_control"
+options   = ["desktop", "normal", "front"]
+max_width = 280
+hint      = { en = "desktop = behind windows, normal = with windows, front = always on top.", ja = "desktop = ウィンドウの後ろ、normal = 通常、front = 最前面。" }
+
+[[tabs.fields]]
+key    = "vivarium.display_scale"
+label  = { en = "Display scale", ja = "表示スケール" }
+type   = "number"
+widget = "slider"
+min    = 0.25
+max    = 2.0
+step   = 0.05
+
+[[tabs.fields]]
+key       = "vivarium.logical_w"
+label     = { en = "Cage width", ja = "ケージの幅" }
+type      = "number"
+widget    = "drag_value"
+min       = 320
+max       = 1920
+step      = 16
+suffix    = " px"
+max_width = 120
+
+[[tabs.fields]]
+key       = "vivarium.logical_h"
+label     = { en = "Cage height", ja = "ケージの高さ" }
+type      = "number"
+widget    = "drag_value"
+min       = 240
+max       = 1280
+step      = 16
+suffix    = " px"
+max_width = 120
+hint      = { en = "Snaps to 16 px. Move the cage with ⌘-drag and resize from an edge with ⌥⌘-drag.", ja = "16 px 単位にスナップします。移動は ⌘-ドラッグ、端からのリサイズは ⌥⌘-ドラッグです。" }

@@ -25,6 +25,8 @@
 //! context horizontally before drawing when `SpriteRef::mirror` is `true`
 //! (see `sprite_map.rs`).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -33,7 +35,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread, MainThreadOnly};
 use objc2_app_kit::{NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSImage, NSImageView};
-use objc2_foundation::{MainThreadMarker, NSData, NSPoint, NSRect, NSSize};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 
 use crate::manifest::{Attachment, AnimationDef, Manifest, SurfaceConfig};
 
@@ -59,6 +61,9 @@ pub struct SpriteAssets {
     images: HashMap<String, Retained<NSImage>>,
     mirrored: HashMap<String, Retained<NSImage>>,
     anchors: HashMap<String, Anchor>,
+    native: HashMap<String, (u32, u32, Vec<u8>)>,
+    cage: RefCell<HashMap<(String, bool, u32, u32, i16), (u32, u32, Rc<[u8]>, f64, f64)>>,
+    pub canonical_width: f64,
     pub animations: HashMap<String, AnimationDef>,
     pub surfaces: SurfaceConfig,
 }
@@ -87,6 +92,7 @@ impl SpriteAssets {
         let mut images = HashMap::new();
         let mut mirrored = HashMap::new();
         let mut anchors = HashMap::new();
+        let mut native = HashMap::new();
 
         for (name, info) in &manifest.sprites {
             // Reject names that could escape the sprite directory (groundwork
@@ -97,17 +103,20 @@ impl SpriteAssets {
             }
             let path = sprite_dir.join(format!("{name}.png"));
             let bytes = std::fs::read(&path).ok()?;
-            let orig = coat.filter(|coat| !coat.is_original())
-                .and_then(|coat| tinted_image(&bytes, name, coat))
-                .or_else(|| {
-                    let data = NSData::with_bytes(&bytes);
-                    unsafe { NSImage::initWithData(NSImage::alloc(), &data) }
-                })?;
-            let orig_h = unsafe { orig.size() }.height;
+            let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            if let Some(coat) = coat.filter(|coat| !coat.is_original()) {
+                crate::coat_mask::tint_builtin(&mut rgba, &bytes, name, coat);
+            }
+            let (nw, nh) = rgba.dimensions();
+            let orig = bitmap_image(&rgba)?;
+            let orig_h = nh as f64;
+            let native_rgba = rgba.into_raw();
+
             let scaled = scale_image(&orig, scale);
             let anchor = compute_anchor(info.x, info.y, orig_h, scale, &info.attachment);
             let mirror = unsafe { make_mirrored_image(&scaled) };
 
+            native.insert(name.clone(), (nw, nh, native_rgba));
             mirrored.insert(name.clone(), mirror);
             images.insert(name.clone(), scaled);
             anchors.insert(name.clone(), anchor);
@@ -117,6 +126,9 @@ impl SpriteAssets {
             images,
             mirrored,
             anchors,
+            native,
+            cage: RefCell::new(HashMap::new()),
+            canonical_width: manifest.canonical_width,
             animations: manifest.animations.clone(),
             surfaces: manifest.surfaces.clone(),
         })
@@ -136,6 +148,42 @@ impl SpriteAssets {
         self.anchors.get(name).copied()
     }
 
+    /// Native PNG size in source pixels.
+    pub fn native_size(&self, name: &str) -> (f64, f64) {
+        self.native
+            .get(name)
+            .map(|(w, h, _)| (*w as f64, *h as f64))
+            .unwrap_or((512.0, 512.0))
+    }
+
+    /// Cage blit source: native PNG scaled once to `dw×dh`, then rotated by a
+    /// permitted `angle_id` about the foot. Cache key includes the angle.
+    pub fn cage_rgba(
+        &self,
+        name: &str,
+        mirror: bool,
+        dw: u32,
+        dh: u32,
+        angle: crate::vivarium::AngleId,
+    ) -> Option<(u32, u32, Rc<[u8]>, f64, f64)> {
+        let key = (name.to_string(), mirror, dw, dh, angle.deg());
+        {
+            let cache = self.cage.borrow();
+            if let Some(v) = cache.get(&key) {
+                return Some(v.clone());
+            }
+        }
+        let (sw, sh, src) = self.native.get(name)?;
+        let mut scaled = crate::vivarium::scale_rgba_triangle(src, *sw, *sh, dw, dh);
+        if mirror {
+            scaled = crate::vivarium::mirror_rgba(&scaled, dw, dh);
+        }
+        let (w, h, rgba, fx, fy) = crate::vivarium::rotate_rgba_about_foot(&scaled, dw, dh, angle.rad());
+        let out = (w, h, Rc::<[u8]>::from(rgba), fx, fy);
+        self.cage.borrow_mut().insert(key, out.clone());
+        Some(out)
+    }
+
     /// Returns `(width, height)` of `name` in display pixels, or `(150, 150)` as a fallback.
     pub fn size(&self, name: &str, mirror: bool) -> (f64, f64) {
         self.image(name, mirror)
@@ -147,9 +195,7 @@ impl SpriteAssets {
 // ---- Image helpers ----
 
 /// Recolor decoded pixels and give AppKit a bitmap without another PNG round trip.
-fn tinted_image(bytes: &[u8], name: &str, coat: crate::coat::Coat) -> Option<Retained<NSImage>> {
-    let mut rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
-    crate::coat_mask::tint_builtin(&mut rgba, bytes, name, coat);
+fn bitmap_image(rgba: &image::RgbaImage) -> Option<Retained<NSImage>> {
     let (width, height) = (rgba.width() as isize, rgba.height() as isize);
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(

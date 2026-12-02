@@ -1,0 +1,7 @@
+name = "Stone Hide"
+dest_w = 330
+dest_h = 168
+allow_front = true
+allow_back = false
+solid = false
+entrance_x = 0.48

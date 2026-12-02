@@ -1,0 +1,6 @@
+name = "Feeding Tile"
+dest_w = 149
+dest_h = 27
+allow_back = true
+allow_front = true
+solid = false

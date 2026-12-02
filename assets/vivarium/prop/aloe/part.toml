@@ -1,0 +1,6 @@
+name = "Aloe"
+dest_w = 128
+dest_h = 102
+allow_back = true
+allow_front = true
+solid = false

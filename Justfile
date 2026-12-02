@@ -30,17 +30,17 @@ release: darwin-release win-release
 
 darwin-build: darwin-build-arm64 darwin-build-x86_64
 
-darwin-build-arm64: _settings-icons
+darwin-build-arm64: _settings-icons _darwin-settings-schema
     just _darwin-bundle darwin-arm64 {{rust_target_arm64}}
     @echo "App bundle: dist/darwin-arm64/{{app_name}}.app"
 
-darwin-build-x86_64: _settings-icons
+darwin-build-x86_64: _settings-icons _darwin-settings-schema
     just _darwin-bundle darwin-x86_64 {{rust_target_x86}}
     @echo "App bundle: dist/darwin-x86_64/{{app_name}}.app"
 
 # Debug .app with LSUIElement (menu-bar extra). Prefer this over `cargo run`.
-darwin-run: _settings-icons
-    SETTINGS_SCHEMA="{{settings_schema}}" cargo build --bins --features settings-host
+darwin-run: _settings-icons _darwin-settings-schema
+    SETTINGS_SCHEMA="{{justfile_directory()}}/dist/darwin-settings.toml" cargo build --bins --features settings-host
     mkdir -p "dist/darwin-dev/{{app_name}}.app/Contents/MacOS"
     mkdir -p "dist/darwin-dev/{{app_name}}.app/Contents/Resources"
     cp "{{dev_target_dir}}/debug/{{exe_name}}" \
@@ -183,13 +183,17 @@ _adhoc-sign app:
     codesign --force --sign - "{{app}}/Contents/MacOS/settings"
     codesign --force --sign - "{{app}}"
 
+_darwin-settings-schema:
+    mkdir -p dist
+    cat "{{settings_schema}}" assets/darwin/vivarium-settings.toml > dist/darwin-settings.toml
+
 _darwin-bundle arch rust_target:
     MACOSX_DEPLOYMENT_TARGET={{min_macos}} cargo build --release --target {{rust_target}}
     mkdir -p "dist/{{arch}}/{{app_name}}.app/Contents/MacOS"
     mkdir -p "dist/{{arch}}/{{app_name}}.app/Contents/Resources"
     cp "target/{{rust_target}}/release/{{exe_name}}" \
         "dist/{{arch}}/{{app_name}}.app/Contents/MacOS/{{exe_name}}"
-    SETTINGS_SCHEMA="{{settings_schema}}" \
+    SETTINGS_SCHEMA="{{justfile_directory()}}/dist/darwin-settings.toml" \
         cargo build --release --target {{rust_target}} --bin settings --features settings-host
     cp "target/{{rust_target}}/release/settings" \
         "dist/{{arch}}/{{app_name}}.app/Contents/MacOS/settings"
@@ -210,6 +214,8 @@ _copy-assets res_dir:
     cp assets/leopard_gecko/sprite/*.png    "{{res_dir}}/assets/leopard_gecko/sprite/"
     mkdir -p "{{res_dir}}/assets/common"
     cp assets/common/params.toml            "{{res_dir}}/assets/common/"
+    mkdir -p "{{res_dir}}/assets/vivarium"
+    cp -R assets/vivarium/. "{{res_dir}}/assets/vivarium/"
 
 _plist contents_dir:
     sed 's/@VERSION@/{{version}}/g' assets/darwin/Info.plist > "{{contents_dir}}/Info.plist"

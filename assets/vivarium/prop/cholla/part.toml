@@ -1,0 +1,6 @@
+name = "Cholla"
+dest_w = 149
+dest_h = 33
+allow_back = true
+allow_front = false
+solid = true

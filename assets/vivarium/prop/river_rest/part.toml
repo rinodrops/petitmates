@@ -1,0 +1,6 @@
+name = "River Rest"
+dest_w = 160
+dest_h = 42
+allow_back = true
+allow_front = false
+solid = true
