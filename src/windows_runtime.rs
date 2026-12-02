@@ -317,33 +317,30 @@ unsafe fn set_layered_content(
 
 // ---- Speech bubble rendering (Windows GDI) ----
 
-const WIN_BUBBLE_PADDING: i32 = 12;
-const WIN_BUBBLE_CORNER:  i32 = 10; // rounded rect ellipse diameter
-const WIN_BUBBLE_TAIL_H:  i32 = 10;
-const WIN_BUBBLE_TAIL_W:  i32 = 14;
-const WIN_BUBBLE_MARGIN:  i32 = 8;
-const WIN_BUBBLE_MAX_W:   i32 = 240;
-const WIN_BUBBLE_MIN_W:   i32 = 60;
-
-/// Render a speech bubble into a BGRA pixel buffer using GDI.
-///
-/// Returns `(Vec<u8>, width, height)`.  Pixels outside the bubble shape are
-/// transparent (`alpha = 0`); pixels inside are fully opaque (`alpha = 255`).
-///
-/// `tail_at_bottom` — tail points down (bubble above character).
+/// Render at the speaking window's DPI, returning its balloon's screen bounds.
 unsafe fn render_bubble_bgra(
     text: &str,
-    tail_at_bottom: bool,
-    font_size: i32,
-) -> (Vec<u8>, i32, i32) {
+    font_points: i32,
+    dpi: u32,
+    pet: RECT,
+    work: RECT,
+) -> Option<(Vec<u8>, RECT)> {
+    let px = |dip: i32| (f64::from(dip) * f64::from(dpi) / 96.).round() as i32;
+    let padding = px(12);
+    let margin = px(8);
+    let corner = px(10);
+    let tail_h = px(10);
+    let half_tail = px(7);
+    let border = px(1).max(1);
+    let font_height = (f64::from(font_points) * f64::from(dpi) / 72.).round() as i32;
     unsafe {
     let hdc_screen = GetDC(ptr::null_mut());
     let hdc_mem    = CreateCompatibleDC(hdc_screen);
 
     // ---- Create font ----
-    // Negative height = font size in points (logical height).
+    // A negative GDI height specifies the character height in device pixels.
     let hfont = CreateFontW(
-        -font_size,    // height (negative = pt size)
+        -font_height,
         0, 0, 0,
         FW_NORMAL as i32,
         FALSE as u32, FALSE as u32, FALSE as u32,
@@ -358,25 +355,33 @@ unsafe fn render_bubble_bgra(
 
     // ---- Measure text ----
     let text_wide   = to_wide(text);
-    let max_text_w  = WIN_BUBBLE_MAX_W - WIN_BUBBLE_PADDING * 2;
+    let max_text_w  = (px(240).min(work.right - work.left) - 2 * padding).max(1);
     let mut measure = RECT { left: 0, top: 0, right: max_text_w, bottom: 2000 };
     DrawTextW(
         hdc_mem, text_wide.as_ptr(), -1,
         &mut measure,
-        DT_WORDBREAK | DT_CALCRECT,
+        DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
     );
     let text_w = measure.right  - measure.left;
     let text_h = measure.bottom - measure.top;
 
     // ---- Layout ----
-    let bubble_w = (text_w + WIN_BUBBLE_PADDING * 2).max(WIN_BUBBLE_MIN_W);
-    let bubble_h = text_h + WIN_BUBBLE_PADDING * 2;
-    let total_h  = bubble_h + WIN_BUBBLE_TAIL_H;
+    let bubble_w = (text_w + padding * 2).max(px(60));
+    let bubble_h = text_h + padding * 2;
+    let total_h  = bubble_h + tail_h;
     let img_w    = bubble_w;
     let img_h    = total_h;
 
-    // body_top_y in GDI coords (Y-down from top of image)
-    let body_top_y = if tail_at_bottom { 0 } else { WIN_BUBBLE_TAIL_H };
+    let above = pet.top - work.top - margin;
+    let below = work.bottom - pet.bottom - margin;
+    let tail_at_bottom = above >= img_h || above >= below;
+    let center = pet.left + (pet.right - pet.left) / 2;
+    let x = (center - img_w / 2).clamp(work.left, (work.right - img_w).max(work.left));
+    let y = if tail_at_bottom { pet.top - margin - img_h } else { pet.bottom + margin }
+        .clamp(work.top, (work.bottom - img_h).max(work.top));
+    let bounds = RECT { left: x, top: y, right: x + img_w, bottom: y + img_h };
+
+    let body_top_y = if tail_at_bottom { 0 } else { tail_h };
 
     // ---- Create DIB section ----
     let bmi = BITMAPINFO {
@@ -399,6 +404,14 @@ unsafe fn render_bubble_bgra(
     let hbmp = CreateDIBSection(
         hdc_mem, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0,
     );
+    if hbmp.is_null() || bits.is_null() {
+        if !hbmp.is_null() { DeleteObject(hbmp); }
+        SelectObject(hdc_mem, old_font);
+        DeleteObject(hfont);
+        DeleteDC(hdc_mem);
+        ReleaseDC(ptr::null_mut(), hdc_screen);
+        return None;
+    }
     let old_bmp = SelectObject(hdc_mem, hbmp);
 
     // ---- Draw bubble using combined GDI region (no arc rounding artifacts) ----
@@ -406,29 +419,30 @@ unsafe fn render_bubble_bgra(
     // Instead use CreateRoundRectRgn (body) + CreatePolygonRgn (tail) combined
     // with CombineRgn(RGN_OR).  FillRgn + FrameRgn then trace only the outer
     // boundary, so there is no seam line at the tail junction.
-    let cx = bubble_w / 2;
+    let inset = corner / 2 + half_tail;
+    let cx = (center - x).clamp(inset, bubble_w - inset);
 
     // Body region (rounded rect).
     let body_rgn = if tail_at_bottom {
         CreateRoundRectRgn(0, 0, bubble_w, bubble_h,
-                           WIN_BUBBLE_CORNER, WIN_BUBBLE_CORNER)
+                           corner, corner)
     } else {
-        CreateRoundRectRgn(0, WIN_BUBBLE_TAIL_H, bubble_w, total_h,
-                           WIN_BUBBLE_CORNER, WIN_BUBBLE_CORNER)
+        CreateRoundRectRgn(0, tail_h, bubble_w, total_h,
+                           corner, corner)
     };
 
     // Tail triangle — base overlaps body by 2 px so CombineRgn(RGN_OR) merges
     // without a pixel gap.
     let tail_pts: [POINT; 3] = if tail_at_bottom {
         [
-            POINT { x: cx - WIN_BUBBLE_TAIL_W / 2, y: bubble_h - 2 },
-            POINT { x: cx + WIN_BUBBLE_TAIL_W / 2, y: bubble_h - 2 },
+            POINT { x: cx - half_tail, y: bubble_h - px(2) },
+            POINT { x: cx + half_tail, y: bubble_h - px(2) },
             POINT { x: cx,                          y: total_h      },
         ]
     } else {
         [
-            POINT { x: cx - WIN_BUBBLE_TAIL_W / 2, y: WIN_BUBBLE_TAIL_H + 2 },
-            POINT { x: cx + WIN_BUBBLE_TAIL_W / 2, y: WIN_BUBBLE_TAIL_H + 2 },
+            POINT { x: cx - half_tail, y: tail_h + px(2) },
+            POINT { x: cx + half_tail, y: tail_h + px(2) },
             POINT { x: cx,                          y: 0                     },
         ]
     };
@@ -440,7 +454,7 @@ unsafe fn render_bubble_bgra(
     let fill_brush   = CreateSolidBrush(0x00FFFFFF_u32);
     let border_brush = CreateSolidBrush(0x00B3B3B3_u32);
     FillRgn(hdc_mem, combined_rgn, fill_brush);
-    FrameRgn(hdc_mem, combined_rgn, border_brush, 1, 1);
+    FrameRgn(hdc_mem, combined_rgn, border_brush, border, border);
     DeleteObject(combined_rgn);
     DeleteObject(body_rgn);
     DeleteObject(tail_rgn);
@@ -459,7 +473,7 @@ unsafe fn render_bubble_bgra(
         right:  text_x + text_w + 1,
         bottom: text_y + text_h + 1,
     };
-    DrawTextW(hdc_mem, text_wide.as_ptr(), -1, &mut text_rect, DT_WORDBREAK);
+    DrawTextW(hdc_mem, text_wide.as_ptr(), -1, &mut text_rect, DT_WORDBREAK | DT_NOPREFIX);
 
     // ---- Read pixels and fix alpha ----
     GdiFlush();
@@ -484,7 +498,7 @@ unsafe fn render_bubble_bgra(
     DeleteDC(hdc_mem);
     ReleaseDC(ptr::null_mut(), hdc_screen);
 
-    (bgra, img_w, img_h)
+    Some((bgra, bounds))
     } // unsafe
 }
 
@@ -505,43 +519,24 @@ unsafe fn create_bubble_hwnd(hinstance: HINSTANCE, char_hwnd: HWND) -> HWND {
 }
 
 /// Render and position the bubble HWND above or below the character sprite.
-unsafe fn update_bubble_hwnd(
-    bubble_hwnd: HWND,
-    char_hwnd: HWND,
-    text: &str,
-    font_size: i32,
-    char_x: i32, char_y: i32,
-    char_w: i32, char_h: i32,
-    screen_w: i32, screen_h: i32,
-    alpha_u8: u8,
-) {
-    // Choose placement.
-    let est_h = 60 + WIN_BUBBLE_TAIL_H;
-    let tail_at_bottom =
-        char_y - est_h - WIN_BUBBLE_MARGIN > 0; // space *above* char (Y-down coords)
-
-    let (bgra, bw, bh) = unsafe { render_bubble_bgra(text, tail_at_bottom, font_size) };
-
-    let bx = {
-        let cx = char_x + char_w / 2;
-        (cx - bw / 2).max(0).min(screen_w - bw)
-    };
-    let by = if tail_at_bottom {
-        (char_y - bh - WIN_BUBBLE_MARGIN).max(0)
-    } else {
-        (char_y + char_h + WIN_BUBBLE_MARGIN).min(screen_h - bh)
-    };
-
-    unsafe { set_layered_content(bubble_hwnd, &bgra, bw, bh, bx, by, alpha_u8); }
-
-    // Ensure window is visible.
-    unsafe { ShowWindow(bubble_hwnd, SW_SHOWNOACTIVATE); }
-    // Keep just above the character HWND.
+unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i32, alpha: u8) {
     unsafe {
+        let mut pet: RECT = mem::zeroed();
+        let mut monitor: MONITORINFO = mem::zeroed();
+        monitor.cbSize = mem::size_of::<MONITORINFO>() as u32;
+        let display = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        if GetWindowRect(owner, &mut pet) == 0 || GetMonitorInfoW(display, &mut monitor) == 0 {
+            return;
+        }
+        let dpi = windows_wm::window_dpi(owner);
+        let Some((pixels, r)) = render_bubble_bgra(text, font_size, dpi, pet, monitor.rcWork) else {
+            return;
+        };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        set_layered_content(bubble, &pixels, w, h, r.left, r.top, alpha);
         SetWindowPos(
-            bubble_hwnd, char_hwnd,
-            bx, by, bw, bh,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            bubble, owner, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
 }
@@ -1234,17 +1229,7 @@ fn tick_all() {
                     } else if !ch.bubble_hwnd.is_null() {
                         // Reposition to track character.
                         let alpha = (bs.alpha() * 255.0) as u8;
-                        let (cx, cy) = ch.last_screen_pos;
-                        let (sw, sh) = (si.width as i32, si.height as i32);
-                        let sprite_w = ch.assets.size("s-stand", ch.dpi).0 as i32;
-                        let sprite_h = ch.assets.size("s-stand", ch.dpi).1 as i32;
-                        let text = bs.text.clone();
-                        unsafe {
-                            update_bubble_hwnd(
-                                ch.bubble_hwnd, ch.hwnd, &text, font_sz,
-                                cx, cy, sprite_w, sprite_h, sw, sh, alpha,
-                            );
-                        }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, alpha); }
                     }
                 }
             }
@@ -1263,17 +1248,8 @@ fn tick_all() {
                             app.chars[i].bubble_hwnd =
                                 unsafe { create_bubble_hwnd(hinstance, char_hwnd) };
                         }
-                        let (cx, cy) = app.chars[i].last_screen_pos;
-                        let (sw, sh) = (si.width as i32, si.height as i32);
-                        let sprite_w = app.chars[i].assets.size("s-stand", app.chars[i].dpi).0 as i32;
-                        let sprite_h = app.chars[i].assets.size("s-stand", app.chars[i].dpi).1 as i32;
-                        let text = bs.text.clone();
-                        unsafe {
-                            update_bubble_hwnd(
-                                app.chars[i].bubble_hwnd, app.chars[i].hwnd, &text, font_sz,
-                                cx, cy, sprite_w, sprite_h, sw, sh, 255,
-                            );
-                        }
+                        let ch = &app.chars[i];
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, 255); }
                         app.chars[i].bubble_state = Some(bs);
                     }
                     // Fire OneShot animation alongside speech if specified.
@@ -2151,6 +2127,49 @@ pub fn run() {
 #[cfg(test)]
 mod dpi_tests {
     use super::*;
+
+    #[test]
+    fn speech_glyphs_grow_with_display_dpi_and_the_point_setting() {
+        let pet = RECT { left: 100, top: 450, right: 270, bottom: 540 };
+        let work = RECT { left: 0, top: 0, right: 1000, bottom: 800 };
+        let ink_height = |points, dpi| {
+            let (pixels, r) = unsafe { render_bubble_bgra("H", points, dpi, pet, work) }.unwrap();
+            pixels.chunks_exact((r.right - r.left) as usize * 4)
+                .filter(|row| row.chunks_exact(4).any(|p| p[3] == 255 && p[..3].iter().all(|&c| c < 110)))
+                .count() as f64
+        };
+        let baseline = ink_height(14, 96);
+        assert!(baseline > 8.);
+        for (points, dpi) in [(14, 144), (14, 192), (28, 96)] {
+            let expected = baseline * f64::from(points) / 14. * f64::from(dpi) / 96.;
+            assert!((ink_height(points, dpi) - expected).abs() <= 2.);
+        }
+    }
+
+    #[test]
+    fn speech_uses_the_measured_height_and_owner_monitor_at_each_dpi() {
+        let work = RECT { left: -1920, top: 60, right: 0, bottom: 1080 };
+        for dpi in [96, 144, 192] {
+            let gap = (8 * dpi / 96) as i32;
+            for pet_top in [70, 850] {
+                let pet = RECT { left: -1920, top: pet_top, right: -1840, bottom: pet_top + 80 };
+                let (image, r) = unsafe {
+                    render_bubble_bgra("少しここで休もうかな。\nA quiet spot to rest.", 14, dpi, pet, work)
+                }.unwrap();
+                assert_eq!(r.left, work.left);
+                let width = r.right - r.left;
+                let height = r.bottom - r.top;
+                assert_eq!(image.len(), (width * height * 4) as usize);
+                let above = pet_top == 850;
+                assert_eq!(if above { pet.top - r.bottom } else { r.top - pet.bottom }, gap);
+                let tip_row = if above { height - 3 } else { 2 };
+                let start = (tip_row * width * 4) as usize;
+                let ink = image[start..start + width as usize * 4].chunks_exact(4)
+                    .filter(|px| px[3] != 0).count();
+                assert!(ink > 0 && ink < width as usize / 2);
+            }
+        }
+    }
 
     #[test]
     fn gecko_keeps_its_size_and_footing_across_display_scales() {

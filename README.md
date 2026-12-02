@@ -210,6 +210,7 @@ If no override file is present, built-in defaults derived from personality are u
 
 ### v1.2.0
 
+- Windows speech bubbles follow the speaking pet's display scale. The text uses the font size set in Settings, and the bubble fits above or below the pet.
 - On Windows, placing a pet on a window edge or the desktop floor with Ctrl-drag now plays its configured `dropped` animation once before it settles, just as on macOS.
 
 ### v1.1.0
