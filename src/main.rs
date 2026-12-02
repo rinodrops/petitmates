@@ -39,6 +39,12 @@ mod windows_assets;
 mod windows_runtime;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--cage-library") {
+        if let Err(e) = vivarium::library::run(&std::env::args().nth(2).unwrap_or_default()) {
+            eprintln!("Cannot open cage library: {e}");
+        }
+        return;
+    }
     #[cfg(target_os = "macos")]
     macos_runtime::run();
 

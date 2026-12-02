@@ -130,11 +130,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 impl Cage {
-    fn open() -> Option<Self> {
+    pub(super) fn open() -> Option<Self> {
         let mut cfg = crate::user_config::load().vivarium;
-        cfg.habitat = habitat::Habitat::Pond;
-        cfg.logical_w = habitat::logical_width(120);
         cfg.clamp();
+        let layout = vivarium::library::Library::load_active(&mut cfg).unwrap_or_else(|e| {
+            eprintln!("Cannot load saved cage: {e}");
+            LayoutLoader::load(cfg.habitat)
+        });
         let class = to_wide(CLASS);
         let hwnd = unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -164,15 +166,10 @@ impl Cage {
         if hwnd.is_null() {
             return None;
         }
-        let layout = LayoutLoader::load(cfg.habitat);
-        if let Some(name) = &layout.current.background {
-            cfg.back.image.clone_from(name);
-            cfg.back.kind = if name.is_empty() {
-                vivarium::BackKind::Gradient
-            } else {
-                vivarium::BackKind::Image
-            };
-            cfg.back.opacity = if name.is_empty() { 0. } else { 1. };
+        unsafe {
+            if cfg.enabled {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
         }
         Some(Self {
             transfer: None,
@@ -187,7 +184,9 @@ impl Cage {
     }
 
     pub(super) fn begin_desktop(&mut self, hwnd: HWND, anchor: (f64, f64)) {
-        self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
+        if self.cfg.enabled {
+            self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
+        }
     }
     pub(super) fn carrying(&self, hwnd: HWND) -> bool {
         self.transfer
@@ -239,7 +238,28 @@ impl Cage {
         }
     }
 
+    pub(super) fn visible(&self) -> bool {
+        self.cfg.enabled
+    }
+    pub(super) fn toggle(&mut self, chars: &mut [CharState]) {
+        self.restore(chars);
+        self.cfg.enabled = !self.cfg.enabled;
+        unsafe {
+            ShowWindow(
+                self.hwnd,
+                if self.cfg.enabled {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_HIDE
+                },
+            );
+        }
+        self.last_draw = None;
+    }
     pub(super) fn tick(&mut self, chars: &mut [CharState]) {
+        if !self.cfg.enabled {
+            return;
+        }
         let now = Instant::now();
         let dt = self
             .last_draw
@@ -572,11 +592,46 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     }
 }
 
+pub(super) fn switch(app: &mut AppState, id: u64) -> std::io::Result<()> {
+    let c = app
+        .cage
+        .as_mut()
+        .ok_or_else(|| std::io::Error::other("Cage window unavailable"))?;
+    let residents = app.chars.iter().enumerate().filter_map(|(i, ch)| {
+        ch.occupant.as_ref().map(|o| {
+            (
+                i,
+                ch.species,
+                ch.pet_name.as_deref().unwrap_or(ch.species),
+                o.x,
+            )
+        })
+    });
+    let next = vivarium::library::Switch::prepare(id, &c.cfg, &app.lang, residents)?;
+    c.restore(&mut app.chars);
+    c.residents.cancel();
+    c.cfg = next.config;
+    c.layout = next.layout;
+    c.layers = None;
+    c.last_draw = None;
+    for (i, (x, y)) in next.feet {
+        app.chars[i].occupant = Some(Occupant {
+            x,
+            y,
+            behavior: Default::default(),
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn enter(app: &mut AppState) {
     if app.cage.is_none() {
         app.cage = Cage::open();
     }
     let Some(c) = &mut app.cage else { return };
+    if !c.cfg.enabled {
+        c.toggle(&mut app.chars);
+    }
     c.restore(&mut app.chars);
     let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
     let layout = c.layout.cage(inner);
@@ -587,7 +642,8 @@ pub(super) fn enter(app: &mut AppState) {
         let x = match ch.species {
             "pond_turtle" => 0.30,
             "bearded_dragon" => 0.82,
-            _ => continue,
+            "leopard_gecko" if c.cfg.habitat == habitat::Habitat::Pond => continue,
+            _ => 0.55,
         };
         let fraction = c
             .layout
@@ -617,7 +673,7 @@ pub(super) fn enter(app: &mut AppState) {
 }
 
 pub(super) fn leave(app: &mut AppState) {
-    let Some(mut c) = app.cage.take() else { return };
+    let Some(c) = app.cage.as_mut() else { return };
     c.restore(&mut app.chars);
     // Read the cage bounds in the caller's Free Roam coordinate space.
     let r = c.rect();

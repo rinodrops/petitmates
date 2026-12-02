@@ -1,6 +1,7 @@
 //! Owned glass-cage Vivarium: layout math, rest behavior, and framebuffer compose.
 
 pub(crate) mod backdrops;
+pub(crate) mod library;
 pub mod habitat;
 pub(crate) mod drag;
 pub(crate) mod transfer;

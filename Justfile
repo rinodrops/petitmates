@@ -151,6 +151,7 @@ win-build: _settings-icons
         "dist/windows-x86_64/{{app_name}}.exe"
     cp "{{win_target_dir}}/x86_64-pc-windows-gnu/release/settings.exe" \
         "dist/windows-x86_64/Settings.exe"
+    cp "$(cargo metadata --locked --format-version 1 | python3 -c 'import json, pathlib, sys; print(next(pathlib.Path(p["manifest_path"]).parent / "x64/WebView2Loader.dll" for p in json.load(sys.stdin)["packages"] if p["name"] == "webview2-com-sys"))')" "dist/windows-x86_64/WebView2Loader.dll"
     @echo "Windows build: dist/windows-x86_64"
 
 win-zip: win-build
@@ -158,7 +159,7 @@ win-zip: win-build
     set -euo pipefail
     ZIP="dist/{{pkg_name}}-v{{version}}-windows-x86_64.zip"
     rm -f "${ZIP}"
-    cd "dist/windows-x86_64" && zip "../$(basename "${ZIP}")" "{{app_name}}.exe" "Settings.exe"
+    cd "dist/windows-x86_64" && zip "../$(basename "${ZIP}")" "{{app_name}}.exe" "Settings.exe" "WebView2Loader.dll"
     echo "Package: ${ZIP}"
 
 win-release: win-zip

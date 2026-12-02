@@ -339,38 +339,10 @@ pub fn user_config_path() -> Option<PathBuf> {
 }
 
 /// Engine-written Vivarium geometry. Preserves comments and other keys.
-pub fn write_vivarium_geometry(origin_x: f64, origin_y: f64, logical_w: u32, logical_h: u32) {
+pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
     patch_vivarium(|table| {
         table["origin_x"] = toml_edit::value(origin_x);
         table["origin_y"] = toml_edit::value(origin_y);
-        table["logical_w"] = toml_edit::value(logical_w as i64);
-        table["logical_h"] = toml_edit::value(logical_h as i64);
-    });
-}
-
-pub fn write_habitat(habitat: crate::vivarium::habitat::Habitat) {
-    let name = match habitat {
-        crate::vivarium::habitat::Habitat::Dry => "dry",
-        crate::vivarium::habitat::Habitat::Pond => "pond",
-        crate::vivarium::habitat::Habitat::Shelters => "shelters",
-    };
-    patch_vivarium(|table| table["habitat"] = toml_edit::value(name));
-}
-
-pub fn write_backdrop(back: &crate::vivarium::BackConfig) {
-    patch_vivarium(|table| {
-        let entry = table.entry("back").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
-        if let Some(back_table) = entry.as_table_like_mut() {
-            back_table.insert("kind", toml_edit::value(if back.image.is_empty() { "gradient" } else { "image" }));
-            back_table.insert("image", toml_edit::value(&back.image));
-            back_table.insert("opacity", toml_edit::value(back.opacity));
-        }
-    });
-}
-
-pub fn write_vivarium_z_order(z: crate::vivarium::ZOrder) {
-    patch_vivarium(|table| {
-        table["z_order"] = toml_edit::value(z.as_str());
     });
 }
 

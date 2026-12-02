@@ -102,7 +102,7 @@ Screen Recording permission is **not** required. Characters navigate using publi
 ### Windows
 
 1. Download **`Petit-Mates-vX.X.X-windows-x86_64.zip`** from [Releases](https://github.com/rinodrops/petitmates/releases/latest).
-2. Extract the ZIP and keep **`Settings.exe`** next to **`Petit Mates.exe`**.
+2. Extract the ZIP and keep **`WebView2Loader.dll`** and **`Settings.exe`** next to **`Petit Mates.exe`**.
 3. Run **`Petit Mates.exe`**. A system tray icon appears.
 
 ## Usage
@@ -124,7 +124,8 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 - **Settings…** — Edit display, characters, individual pets, speech, and weather. When Settings closes after saving changes, Petit Mates restarts to apply them. On Windows, choose **OK** to save and close.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
-- **Add / Remove character** — Spawn or dismiss each of the three characters independently.
+- **Pets** — Add pets, remove the last one, or explicitly move pets into or out of the cage.
+- **Cage** — Show or hide the enclosure and open the cage library.
 - **About** — Version info.
 - **Quit** — Exit the app.
 
@@ -142,11 +143,15 @@ Move your cursor over a character and it fades to 25% opacity, letting you inter
 
 Hold **⌘** on macOS or **Ctrl** on Windows and point at a Free Roam pet to see which pet you can pick up. Inside the Vivarium, point at a visible pet to highlight and drag it. Release to place it on the closest foothold its species can use. Drag through the glass to move that pet between Free Roam and the cage. Inside, a marker shows where it will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The empty cage stays open when its last pet leaves. The glass side walls and base glow pale blue when you can move the cage. The highlight grows stronger while you drag and follows the object you picked up.
 
-### Vivarium preview on macOS
+### Cage library
 
-Open **Habitat and width** in the menu bar. **Sand and driftwood** brings the existing bearded dragons and leopard geckos into the dry cage. **Pond and basking bank** places pond turtles in the pool on the left and bearded dragons on the dry bank on the right. In the 120 cm enclosure, turtles climb to the flat stone and return to the pool. Dragons walk from the lamp to the shaded hide along the bank. The turtle can also climb the stone platform at the far left. Its slope faces the pool, leaving open sand between the two banks where the turtle can lie fully underwater. Add a pet from the menu if the selected species is absent. Use **Put in Vivarium** to bring all current pets inside, or **Let out to Desktop** to return them to the desktop.
+Open **Cage → Cage Library…** from the menu bar or tray. Choose **New Cage**, select a starting layout, and enter a name, width and height. To save a variation, select an existing cage and choose **Copy selected layout** in the creation window. Use the width segments to filter the gallery. **Reorder** lets you drag cards or use Earlier and Later. Other sizes keep their places.
 
-Choose **Edit Vivarium…** to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the cage to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** saves the habitat and resumes the animals. **Cancel** or closing the panel restores the previous layout.
+Select a card and choose **Switch to This Cage**. Each resident is placed on a usable foothold in the new layout. Pets in Free Roam stay on the desktop. **Cage → Show Cage** controls visibility for this session. **Settings → Display → Show cage at startup** sets the next launch preference.
+
+### Editing a cage on macOS
+
+Choose **Cage → Edit Vivarium…** to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the cage to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** saves the habitat and resumes the animals. **Cancel** or closing the panel restores the previous layout.
 
 The width presets are 45, 60, 90, and 120 cm. Changing the cage width lays more or less sand across the bottom while props and animals keep their scale. Drag with Command to move the cage, or drag an edge with Option and Command to resize it. Settings → Vivarium adjusts the display zoom.
 
@@ -156,7 +161,7 @@ In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount 
 
 ### Vivarium preview on Windows 11
 
-Right-click the Petit Mates tray icon and choose **Move to 120 cm shoreline** to bring your current pond turtles and bearded dragons into the same enclosure. If either species is missing, add it from the tray first. Turtles can rest on the pool bed or climb either basking platform. Dragons stay on the dry bank. Ctrl-drag the glass to move the enclosure. Choose **Return to Free Roam** to let the residents back onto the desktop.
+Choose the pond in **Cage Library**, then use **Pets → Put in Vivarium** to bring the turtle and dragon inside. Ctrl-drag the glass to move the cage. **Pets → Return to Free Roam** releases its residents.
 
 ### Individual Pets
 
