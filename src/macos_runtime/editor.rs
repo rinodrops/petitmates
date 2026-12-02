@@ -4,7 +4,7 @@ use crate::vivarium::backdrops::ALL as BACKDROPS;
 use crate::vivarium::edit::{self, PX_PER_CM};
 use crate::vivarium::layout;
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSPopUpButton, NSSegmentedControl, NSSlider, NSTextField, NSView,
+    NSBezelStyle, NSButton, NSPopUpButton, NSSegmentedControl, NSSlider, NSSwitch, NSTextField, NSView,
 };
 use std::collections::HashMap;
 
@@ -28,6 +28,7 @@ const TERRAIN: isize = 20;
 const SCALE: isize = 30;
 const ANGLE: isize = 31;
 const REMOVE: isize = 32;
+const FLIP: isize = 33;
 const CANCEL: isize = 40;
 const APPLY: isize = 41;
 const BG: isize = 50;
@@ -417,6 +418,7 @@ impl Editor {
                     let inst = &self.draft.instances[i];
                     let scale = inst.scale;
                     let angle = inst.angle_deg;
+                    let flipped = inst.flip_x;
                     let size = label(
                         &self.view,
                         mt,
@@ -444,13 +446,25 @@ impl Editor {
                         180.,
                         "°",
                     );
+                    let title = jp(ja, "左右反転", "Flip horizontally");
+                    label(&self.view, mt, title, rect(18., 78., 99., 20.));
+                    let flip =
+                        NSSwitch::initWithFrame(NSSwitch::alloc(mt), rect(118., 76., 40., 24.));
+                    flip.setTag(FLIP);
+                    flip.setState(isize::from(flipped));
+                    unsafe {
+                        flip.setTarget(Some(target));
+                        flip.setAction(Some(objc2::sel!(cageEditAction:)));
+                        let _: () = msg_send![&*flip, setAccessibilityLabel: &*ns(title)];
+                    }
+                    self.view.addSubview(&flip);
                     button(
                         &self.view,
                         mt,
                         target,
                         REMOVE,
                         jp(ja, "選択した素材を削除", "Remove selected prop"),
-                        rect(14., 74., 199., 29.),
+                        rect(164., 74., 153., 29.),
                     );
                 }
             }
@@ -1048,6 +1062,14 @@ pub fn action(app: &mut AppState, sender: &AnyObject) {
                 };
                 ed.selected = None;
             }
+        }
+        FLIP => {
+            if let Some(index) = ed.selected {
+                let state: isize = unsafe { msg_send![sender, state] };
+                edit::set_flipped(&mut ed.draft, index, state != 0);
+                v.dirty = true;
+            }
+            return;
         }
         REMOVE => {
             if let Some(i) = ed.selected.take() {

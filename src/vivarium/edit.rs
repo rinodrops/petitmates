@@ -233,6 +233,15 @@ pub fn transform(
     true
 }
 
+pub fn set_flipped(cfg: &mut AssemblyConfig, index: usize, flipped: bool) {
+    let group = cfg.instances[index].group;
+    for (i, inst) in cfg.instances.iter_mut().enumerate() {
+        if i == index || (group.is_some() && inst.group == group) {
+            inst.flip_x = flipped;
+        }
+    }
+}
+
 pub fn walk_changed(a: &AssemblyConfig, b: &AssemblyConfig, parts: &PartCatalog) -> bool {
     let solids = |cfg: &AssemblyConfig| {
         cfg.instances
@@ -437,6 +446,60 @@ mod tests {
         let mut drained = committed.clone();
         drained.waterline = (inner.y + inner.h) as f64;
         assert!(editor_foothold(&drained, "pond_turtle", 390., Habitat::Pond).is_none());
+    }
+
+    #[test]
+    fn flipping_a_placement_mirrors_its_anchors_and_only_invalidates_solid_geometry() {
+        let loader = LayoutLoader::preset(Habitat::Pond);
+        let mut cfg = loader.current.clone();
+        prepare(&mut cfg);
+        let parts = &loader.parts;
+        let inner = inner_rect(1280, 416);
+        let ramp = cfg
+            .instances
+            .iter()
+            .position(|i| i.part == "shore_ramp")
+            .unwrap();
+        let copy = add(&mut cfg, "shore_ramp", parts).unwrap();
+        let original = cfg.clone();
+        let before = assemble(inner, &original, parts, None, None);
+        assert!(cfg.instances[ramp].flip_x);
+        set_flipped(&mut cfg, ramp, false);
+        let after = assemble(inner, &cfg, parts, None, before.bank.as_ref());
+        let axis = instance_pose(inner, &cfg.instances[ramp], &parts["shore_ramp"]);
+        assert!(
+            (before.turtle_landings[0] + after.turtle_landings[0] - (2. * axis.left + axis.sw))
+                .abs()
+                < 1e-6
+        );
+        assert!(walk_changed(&original, &cfg, parts));
+        set_flipped(&mut cfg, ramp, true);
+        assert_eq!(cfg, original);
+        assert!(!cfg.instances[copy].flip_x);
+
+        let hide = add(&mut cfg, "cork_tunnel", parts).unwrap();
+        let other = add(&mut cfg, "cork_tunnel", parts).unwrap();
+        let original = cfg.clone();
+        set_flipped(&mut cfg, hide + 1, true);
+        assert!(cfg.instances[hide].flip_x && cfg.instances[hide + 1].flip_x);
+        assert!(!cfg.instances[other].flip_x && !cfg.instances[other + 1].flip_x);
+        let doors = |config: &AssemblyConfig| {
+            assemble(inner, config, parts, Some(&before), before.bank.as_ref())
+                .placed
+                .iter()
+                .find(|p| p.index == hide + 1 && p.shelter_door().is_some())
+                .unwrap()
+                .shelter_door()
+                .unwrap()
+        };
+        let axis = instance_pose(inner, &cfg.instances[hide], &parts["cork_tunnel"]);
+        let (old_x, old_y) = doors(&original);
+        let (new_x, new_y) = doors(&cfg);
+        assert!((old_x + new_x - (2. * axis.left + axis.sw)).abs() < 1e-6);
+        assert_eq!(old_y, new_y);
+        assert!(!walk_changed(&original, &cfg, parts));
+        let saved: AssemblyConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(saved, cfg);
     }
 
     #[test]
