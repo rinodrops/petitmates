@@ -2,9 +2,8 @@
 
 //! Windows sprite asset loader.
 //!
-//! Loads PNG sprites with the `image` crate, scales them, converts to
-//! pre-multiplied BGRA (required by `UpdateLayeredWindow`), and generates
-//! horizontally-mirrored copies at load time.
+//! Decode source artwork once. Cache premultiplied desktop sprites by pose,
+//! orientation and display DPI when first drawn.
 //!
 //! The `Anchor` type and `compute_anchor` logic are identical to the macOS
 //! `assets.rs` so that `surface_to_screen_pos` in `windows.rs` can use the
@@ -12,10 +11,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::{cell::RefCell, rc::Rc};
 
-use image::GenericImageView;
-
-use crate::manifest::{Attachment, AnimationDef, Manifest, SurfaceConfig};
+use crate::manifest::{AnimationDef, Attachment, Manifest, SurfaceConfig};
 
 /// Upper bound (px) for a scaled sprite edge.  Guards against pathological
 /// `canonical_width` / source-image sizes in untrusted `.pmate` manifests
@@ -57,9 +55,9 @@ pub struct Sprite {
 pub struct SpriteAssets {
     pub cage: crate::vivarium::sprites::CageSprites,
     pub canonical_width: f64,
-    images:   HashMap<String, Sprite>,
-    mirrored: HashMap<String, Sprite>,
-    anchors:  HashMap<String, Anchor>,
+    source_scale: f64,
+    rendered: RefCell<HashMap<(String, bool, u32), Rc<Sprite>>>,
+    anchors: HashMap<String, Anchor>,
     pub animations: HashMap<String, AnimationDef>,
     pub surfaces: SurfaceConfig,
 }
@@ -78,58 +76,18 @@ impl SpriteAssets {
         display_width: f64,
         coat: Option<crate::coat::Coat>,
     ) -> Option<Self> {
-        let scale = display_width / manifest.canonical_width.max(1.0);
-        let sprite_dir = char_dir.join("sprite");
-
-        let mut native = HashMap::new();
-        let mut images   = HashMap::new();
-        let mut mirrored = HashMap::new();
-        let mut anchors  = HashMap::new();
-
-        for (name, info) in &manifest.sprites {
-            // Reject names that could escape the sprite directory (groundwork
-            // for untrusted `.pmate` manifests).
+        Self::from_images(manifest, display_width, |name| {
             if !crate::manifest::is_safe_asset_name(name) {
                 eprintln!("[assets] rejecting unsafe sprite name: {name:?}");
                 return None;
             }
-            let path = sprite_dir.join(format!("{name}.png"));
-            let img = image::open(&path).ok()?;
-            let img = if let Some(coat) = coat {
-                let mut rgba = img.to_rgba8();
+            let mut rgba = image::open(char_dir.join("sprite").join(format!("{name}.png")))
+                .ok()?
+                .into_rgba8();
+            if let Some(coat) = coat {
                 crate::coat::tint_image(&mut rgba, name, coat);
-                image::DynamicImage::ImageRgba8(rgba)
-            } else {
-                img
-            };
-            let (ow, oh) = img.dimensions();
-            let nw = ((ow as f64 * scale).round() as u32).clamp(1, MAX_SPRITE_DIM);
-            let nh = ((oh as f64 * scale).round() as u32).clamp(1, MAX_SPRITE_DIM);
-
-            let scaled = img
-                .resize_exact(nw, nh, image::imageops::FilterType::Triangle)
-                .to_rgba8();
-
-            let anchor = compute_anchor(info.x, info.y, oh as f64, scale, &info.attachment);
-            let bgra   = rgba_to_bgra_premul(&scaled);
-            let mirror = mirror_bgra(&bgra, nw as usize, nh as usize);
-
-            if matches!(name.as_str(), "s-stand" | "s-sit" | "s-lie" | "s-lie-sleep" | "s-breathe" | "s-walk-0" | "s-walk-1" | "s-walk-2") {
-                native.insert(name.clone(), (ow, oh, img.into_rgba8().into_raw()));
             }
-            images.insert(name.clone(),   Sprite { bgra,   w: nw as i32, h: nh as i32 });
-            mirrored.insert(name.clone(), Sprite { bgra: mirror, w: nw as i32, h: nh as i32 });
-            anchors.insert(name.clone(), anchor);
-        }
-
-        Some(SpriteAssets {
-            cage: crate::vivarium::sprites::CageSprites::new(native),
-            canonical_width: manifest.canonical_width,
-            images,
-            mirrored,
-            anchors,
-            animations: manifest.animations.clone(),
-            surfaces: manifest.surfaces.clone(),
+            Some(rgba)
         })
     }
 
@@ -137,7 +95,11 @@ impl SpriteAssets {
     /// `sprites` is the per-character `SPRITES` constant from the generated
     /// `embedded_assets.rs` module.  Used for the standalone exe where no
     /// external asset directory exists.
-    pub fn load_embedded(sprites: &[(&str, &[u8])], manifest: &Manifest, display_width: f64) -> Option<Self> {
+    pub fn load_embedded(
+        sprites: &[(&str, &[u8])],
+        manifest: &Manifest,
+        display_width: f64,
+    ) -> Option<Self> {
         Self::load_embedded_coated(sprites, manifest, display_width, None)
     }
 
@@ -147,73 +109,81 @@ impl SpriteAssets {
         display_width: f64,
         coat: Option<crate::coat::Coat>,
     ) -> Option<Self> {
-        let scale = display_width / manifest.canonical_width.max(1.0);
-
-        let mut native = HashMap::new();
-        let mut images   = HashMap::new();
-        let mut mirrored = HashMap::new();
-        let mut anchors  = HashMap::new();
-
-        for (name, info) in &manifest.sprites {
-            let png_bytes = sprites.iter()
-                .find(|(n, _)| *n == name.as_str())
-                .map(|(_, b)| *b)?;
-
-            let img = image::load_from_memory(png_bytes).ok()?;
-            let img = if let Some(coat) = coat {
-                let mut rgba = img.to_rgba8();
-                crate::coat_mask::tint_builtin(&mut rgba, png_bytes, name, coat);
-                image::DynamicImage::ImageRgba8(rgba)
-            } else {
-                img
-            };
-            let (ow, oh) = img.dimensions();
-            let nw = ((ow as f64 * scale).round() as u32).clamp(1, MAX_SPRITE_DIM);
-            let nh = ((oh as f64 * scale).round() as u32).clamp(1, MAX_SPRITE_DIM);
-
-            let scaled = img
-                .resize_exact(nw, nh, image::imageops::FilterType::Triangle)
-                .to_rgba8();
-
-            let anchor = compute_anchor(info.x, info.y, oh as f64, scale, &info.attachment);
-            let bgra   = rgba_to_bgra_premul(&scaled);
-            let mirror = mirror_bgra(&bgra, nw as usize, nh as usize);
-
-            if matches!(name.as_str(), "s-stand" | "s-sit" | "s-lie" | "s-lie-sleep" | "s-breathe" | "s-walk-0" | "s-walk-1" | "s-walk-2") {
-                native.insert(name.clone(), (ow, oh, img.into_rgba8().into_raw()));
+        Self::from_images(manifest, display_width, |name| {
+            let (_, bytes) = sprites.iter().find(|(id, _)| *id == name)?;
+            let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
+            if let Some(coat) = coat {
+                crate::coat_mask::tint_builtin(&mut rgba, bytes, name, coat);
             }
-            images.insert(name.clone(),   Sprite { bgra,   w: nw as i32, h: nh as i32 });
-            mirrored.insert(name.clone(), Sprite { bgra: mirror, w: nw as i32, h: nh as i32 });
-            anchors.insert(name.clone(), anchor);
-        }
+            Some(rgba)
+        })
+    }
 
-        Some(SpriteAssets {
+    fn from_images(
+        manifest: &Manifest,
+        display_width: f64,
+        mut load: impl FnMut(&str) -> Option<image::RgbaImage>,
+    ) -> Option<Self> {
+        let mut native = HashMap::new();
+        let mut anchors = HashMap::new();
+        for (name, info) in &manifest.sprites {
+            let image = load(name)?;
+            let (w, h) = image.dimensions();
+            anchors.insert(
+                name.clone(),
+                compute_anchor(info.x, info.y, h as f64, 1., &info.attachment),
+            );
+            native.insert(name.clone(), (w, h, image.into_raw()));
+        }
+        Some(Self {
             cage: crate::vivarium::sprites::CageSprites::new(native),
             canonical_width: manifest.canonical_width,
-            images,
-            mirrored,
+            source_scale: display_width / manifest.canonical_width.max(1.),
+            rendered: RefCell::default(),
             anchors,
             animations: manifest.animations.clone(),
             surfaces: manifest.surfaces.clone(),
         })
     }
 
-    /// Returns the (optionally mirrored) sprite for `name`.
-    pub fn sprite(&self, name: &str, mirror: bool) -> Option<&Sprite> {
-        if mirror { self.mirrored.get(name) } else { self.images.get(name) }
+    pub fn size(&self, name: &str, dpi: u32) -> (f64, f64) {
+        let (w, h) = self.cage.native_size(name);
+        let scale = self.source_scale * dpi as f64 / 96.;
+        (
+            (w * scale).round().clamp(1., MAX_SPRITE_DIM as f64),
+            (h * scale).round().clamp(1., MAX_SPRITE_DIM as f64),
+        )
     }
 
-    /// Returns the anchor for `name`, or `None` if not loaded.
-    pub fn anchor(&self, name: &str) -> Option<Anchor> {
-        self.anchors.get(name).copied()
+    pub fn anchor(&self, name: &str, dpi: u32) -> Option<Anchor> {
+        let &(w, h, _) = self.cage.native.get(name)?;
+        let anchor = self.anchors.get(name)?;
+        let (dw, dh) = self.size(name, dpi);
+        Some(Anchor {
+            x: anchor.x * dw / w as f64,
+            y: anchor.y * dh / h as f64,
+        })
     }
 
-    /// Returns the (w, h) of `name` in display pixels, or `(150, 150)` as
-    /// a safe fallback.
-    pub fn size(&self, name: &str, mirror: bool) -> (f64, f64) {
-        self.sprite(name, mirror)
-            .map(|s| (s.w as f64, s.h as f64))
-            .unwrap_or((150.0, 150.0))
+    pub fn sprite(&self, name: &str, mirror: bool, dpi: u32) -> Option<Rc<Sprite>> {
+        let key = (name.to_owned(), mirror, dpi);
+        if let Some(hit) = self.rendered.borrow().get(&key) {
+            return Some(Rc::clone(hit));
+        }
+        let (w, h, rgba) = self.cage.native.get(name)?;
+        let (dw, dh) = self.size(name, dpi);
+        let scaled = crate::vivarium::scale_rgba_triangle(rgba, *w, *h, dw as u32, dh as u32);
+        let mut bgra = crate::vivarium::rgba_to_bgra_premul(&scaled);
+        if mirror {
+            bgra = mirror_bgra(&bgra, dw as usize, dh as usize);
+        }
+        let sprite = Rc::new(Sprite {
+            w: dw as i32,
+            h: dh as i32,
+            bgra,
+        });
+        self.rendered.borrow_mut().insert(key, Rc::clone(&sprite));
+        Some(sprite)
     }
 }
 
@@ -243,21 +213,6 @@ fn compute_anchor(
             Anchor { x, y }
         }
     }
-}
-
-/// Convert RGBA straight-alpha to BGRA pre-multiplied alpha.
-fn rgba_to_bgra_premul(img: &image::RgbaImage) -> Vec<u8> {
-    img.pixels()
-        .flat_map(|p| {
-            let a = p[3] as u32;
-            [
-                (p[2] as u32 * a / 255) as u8, // B
-                (p[1] as u32 * a / 255) as u8, // G
-                (p[0] as u32 * a / 255) as u8, // R
-                p[3],                           // A (unchanged)
-            ]
-        })
-        .collect()
 }
 
 /// Flip a BGRA buffer horizontally (row by row).

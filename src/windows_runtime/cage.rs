@@ -1,30 +1,9 @@
 //! The Win32 cage owns a layered window. Resident physics stays in cage-logical pixels.
 use super::*;
 use crate::vivarium::{self, Framebuffer, LayoutLoader, LookConfig, VivariumConfig, habitat};
-use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
-    GetDpiForWindow, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
-};
-
 pub(super) const ENTER: usize = 8;
 pub(super) const LEAVE: usize = 9;
 const CLASS: &str = "PetitMatesVivarium";
-
-struct CageDpiContext(DPI_AWARENESS_CONTEXT);
-
-impl CageDpiContext {
-    fn enter() -> Self {
-        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
-    }
-}
-
-impl Drop for CageDpiContext {
-    fn drop(&mut self) {
-        unsafe {
-            SetThreadDpiAwarenessContext(self.0);
-        }
-    }
-}
 
 pub(super) struct Occupant {
     x: f64,
@@ -144,24 +123,14 @@ impl Cage {
             return;
         }
         self.last_draw = Some(now);
-        let _dpi_context = CageDpiContext::enter();
-        // A stationary layered window can retain its old HWND DPI until its
-        // bounds change. Sample the display containing the cage as well.
-        let dpi = unsafe {
+        unsafe {
             let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
             let interactive = GetAsyncKeyState(VK_CONTROL as i32) < 0;
             if interactive == (style & WS_EX_TRANSPARENT != 0) {
                 SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style ^ WS_EX_TRANSPARENT) as i32);
             }
-            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
-            let (mut x, mut y) = (0, 0);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) == 0 && x > 0 {
-                x
-            } else {
-                GetDpiForWindow(self.hwnd).max(96)
-            }
-        } as f64
-            / 96.;
+        }
+        let dpi = windows_wm::window_dpi(self.hwnd) as f64 / 96.;
         if self.cfg.backing_scale != dpi {
             self.cfg.backing_scale = dpi;
             self.layers = None;
@@ -281,7 +250,6 @@ impl Cage {
 }
 
 pub(super) fn enter(app: &mut AppState) {
-    let _dpi_context = CageDpiContext::enter();
     if app.cage.is_none() {
         app.cage = Cage::open();
     }

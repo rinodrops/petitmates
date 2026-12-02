@@ -149,6 +149,7 @@ fn next_refresh_interval(chars: &[CharState], wins: &[WinInfo], attract_dist: f6
 }
 
 struct CharState {
+    dpi: u32,
     species: &'static str,
     occupant: Option<cage::Occupant>,
     hwnd: HWND,
@@ -553,7 +554,6 @@ fn surface_to_screen_pos(
     char_pos: (f64, f64),
     (sw, sh): (f64, f64),
     anchor: Anchor,
-    stand_anchor_y: f64,
     wins: &[WinInfo],
     si: &ScreenInfo,
 ) -> (i32, i32) {
@@ -562,11 +562,12 @@ fn surface_to_screen_pos(
         Surface::Airborne => (char_pos.0 as i32, char_pos.1 as i32),
 
         // Floor: foot on the desktop floor, centred on x.
-        // stand_anchor_y adjusts so every sprite sits at the same visual
-        // foot level regardless of sprite height.
         Surface::Desktop { x } => {
             let sx = (x - sw / 2.0) as i32;
-            let sy = (si.floor_y() - sh + anchor.y - stand_anchor_y) as i32;
+            // The taskbar occludes all pixels below the work area. The floor
+            // poses are cropped to the feet; window-edge anchors sit farther
+            // inside the pose so feet can hang in front of a window.
+            let sy = (si.floor_y() - sh).round() as i32;
             (sx, sy)
         }
 
@@ -576,7 +577,7 @@ fn surface_to_screen_pos(
                 return (-4096, -4096);
             };
             let sx = (win.x + x_local - sw / 2.0) as i32;
-            let sy = (win.y - sh + anchor.y) as i32;
+            let sy = (win.y - sh + anchor.y).round() as i32;
             (sx, sy)
         }
 
@@ -603,7 +604,7 @@ fn surface_to_screen_pos(
             let Some(win) = windows_wm::find_win(*win_id, wins) else {
                 return (-4096, -4096);
             };
-            let sy = (win.y - sh + anchor.y) as i32;
+            let sy = (win.y - sh + anchor.y).round() as i32;
             let sx = if anchor.x > 0.0 {
                 match side {
                     Side::Right => (win.right() - anchor.x) as i32,
@@ -709,9 +710,10 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
             ptr::null_mut(), ptr::null_mut(), hinstance, ptr::null(),
         )
     };
-    let stand_size = assets.size("s-stand", false);
+    let dpi = windows_wm::window_dpi(hwnd);
+    let stand_size = assets.size("s-stand", dpi);
     let (sx, sy) = physics::startup_drop(&si.physics_screen(), stand_size.0, -stand_size.1);
-    if let Some(init) = assets.sprite("s-stand", false) {
+    if let Some(init) = assets.sprite("s-stand", false, dpi) {
         unsafe { set_layered_content(hwnd, &init.bgra, init.w, init.h, -4096, -4096, 255) };
     }
     let behavior_engine = {
@@ -726,6 +728,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
     let speech_engine = crate::speech::SpeechEngine::new(crate::speech::load(char_name));
     let effective_config = compute_effective_config(&config, &behavior_engine);
     CharState {
+        dpi,
         species: char_name,
         occupant: None,
         hwnd,
@@ -769,15 +772,30 @@ fn brighten_bgra(bgra: &mut [u8], delta: u8) {
     }
 }
 
+/// Resize the HWND before uploading a new-density bitmap. UpdateLayeredWindow
+/// alone may leave a stationary overlay reporting its previous DPI.
+fn sync_pet_window_size(hwnd: HWND, sprite: &windows_assets::Sprite) {
+    unsafe {
+        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, sprite.w, sprite.h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, wins: &[WinInfo], sprite_size: f64) {
     let assets: &SpriteAssets = &ch.assets;
+    let dpi = windows_wm::window_dpi(ch.hwnd);
+    let density_changed = ch.dpi != dpi;
+    ch.dpi = dpi;
+    let scale = dpi as f64 / 96.;
+    let sprite_size = sprite_size * scale;
     // While being dragged, skip the state machine and just render at the
     // position set by WM_MOUSEMOVE.
     if ch.drag_offset.is_some() {
         ch.last_tick = Instant::now(); // keep dt fresh so release doesn't jump
         let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-        let Some(sprite) = assets.sprite(&sr.name, sr.mirror) else { return };
+        let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
         let (px, py) = (ch.char_pos.0 as i32, ch.char_pos.1 as i32);
+        if density_changed { sync_pet_window_size(ch.hwnd, &sprite); }
         let mut bgra = sprite.bgra.clone();
         if ch.snap_highlight {
             brighten_bgra(&mut bgra, 80);
@@ -888,9 +906,9 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
     let psi = si.physics_screen();
 
     // Sprite sizes needed by physics functions.
-    let stand_size = assets.size("s-stand", false);
-    let jump_size  = assets.size("s-jump", false);
-    let hang_h     = assets.size("s-hang-wall-0", false).1;
+    let stand_size = assets.size("s-stand", dpi);
+    let jump_size  = assets.size("s-jump", dpi);
+    let hang_h     = assets.size("s-hang-wall-0", dpi).1;
 
     physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, dt, wins);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
@@ -914,7 +932,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
             };
             ch.behavior.on_landed(&ctx)
         };
-        let stand_anchor = assets.anchor("s-stand").unwrap_or(Anchor { x: 0.0, y: 0.0 });
+        let stand_anchor = assets.anchor("s-stand", dpi).unwrap_or(Anchor { x: 0.0, y: 0.0 });
         ch.char_pos   = (li.foot_x - jump_size.0 / 2.0, li.surface_y - stand_size.1 + stand_anchor.y);
         ch.surface    = li.new_surface;
         ch.anim_state = new_anim;
@@ -928,7 +946,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         }
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
-    let sprite_sz = assets.size(&sr_for_ctx.name, sr_for_ctx.mirror);
+    let sprite_sz = assets.size(&sr_for_ctx.name, dpi);
     ch.last_sprite_w = sprite_sz.0;
     let (surface_progress, at_edge, jump_target, attract_target) = physics::surface_context(
         &ch.surface, sprite_sz.0, ch.facing,
@@ -961,7 +979,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
             let sz = physics::TerrestrialSizes {
                 hang_h,
                 stand_w:  stand_size.0,
-                walk_w:   assets.size("s-walk-0", false).0,
+                walk_w:   assets.size("s-walk-0", dpi).0,
                 jump_w:   jump_size.0,
                 jump_h:   jump_size.1,
                 sprite_w: sprite_sz.0,
@@ -1002,15 +1020,14 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
 
-    let Some(sprite) = assets.sprite(&sr.name, sr.mirror) else { return };
+    let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
     let (sw, sh) = (sprite.w as f64, sprite.h as f64);
 
-    let anchor         = assets.anchor(&sr.name).unwrap_or(Anchor { x: 0.0, y: 0.0 });
-    let stand_anchor_y = assets.anchor("s-stand").map(|a| a.y).unwrap_or(0.0);
+    let anchor         = assets.anchor(&sr.name, dpi).unwrap_or(Anchor { x: 0.0, y: 0.0 });
     let (px, py) = surface_to_screen_pos(
-        &ch.surface, ch.char_pos, (sw, sh), anchor, stand_anchor_y, wins, si,
+        &ch.surface, ch.char_pos, (sw, sh), anchor, wins, si,
     );
-    let py = py - vertical_offset(&ch.anim_state, &assets.animations) as i32;
+    let py = py - (vertical_offset(&ch.anim_state, &assets.animations) * scale).round() as i32;
 
     // Hover: check whether cursor is over the sprite.
     let alpha: u8 = unsafe {
@@ -1022,9 +1039,9 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         else    { 255 }
     };
 
-    let bgra = sprite.bgra.clone();
+    if density_changed { sync_pet_window_size(ch.hwnd, &sprite); }
     unsafe {
-        set_layered_content(ch.hwnd, &bgra, sprite.w, sprite.h, px, py, alpha);
+        set_layered_content(ch.hwnd, &sprite.bgra, sprite.w, sprite.h, px, py, alpha);
 
         // Z-order: place the character just above its host window so the host
         // is visible underneath the character, but windows in front of the host
@@ -1170,7 +1187,7 @@ fn tick_all() {
 
                         if is_win_i != is_win_j || id_i != id_j { continue; }
 
-                        let half_sprite = app.sprite_size * 0.5;
+                        let half_sprite = app.sprite_size * (app.chars[i].dpi + app.chars[j].dpi) as f64 / (4. * 96.);
                         let dist = (pos_i - pos_j).abs();
                         if dist >= half_sprite { continue; }
 
@@ -1220,10 +1237,8 @@ fn tick_all() {
                         let alpha = (bs.alpha() * 255.0) as u8;
                         let (cx, cy) = ch.last_screen_pos;
                         let (sw, sh) = (si.width as i32, si.height as i32);
-                        let sprite_w = ch.assets.sprite("s-stand", false)
-                            .map(|s| s.w).unwrap_or(150);
-                        let sprite_h = ch.assets.sprite("s-stand", false)
-                            .map(|s| s.h).unwrap_or(150);
+                        let sprite_w = ch.assets.size("s-stand", ch.dpi).0 as i32;
+                        let sprite_h = ch.assets.size("s-stand", ch.dpi).1 as i32;
                         let text = bs.text.clone();
                         unsafe {
                             update_bubble_hwnd(
@@ -1251,10 +1266,8 @@ fn tick_all() {
                         }
                         let (cx, cy) = app.chars[i].last_screen_pos;
                         let (sw, sh) = (si.width as i32, si.height as i32);
-                        let sprite_w = app.chars[i].assets.sprite("s-stand", false)
-                            .map(|s| s.w).unwrap_or(150);
-                        let sprite_h = app.chars[i].assets.sprite("s-stand", false)
-                            .map(|s| s.h).unwrap_or(150);
+                        let sprite_w = app.chars[i].assets.size("s-stand", app.chars[i].dpi).0 as i32;
+                        let sprite_h = app.chars[i].assets.size("s-stand", app.chars[i].dpi).1 as i32;
                         let text = bs.text.clone();
                         unsafe {
                             update_bubble_hwnd(
@@ -1462,7 +1475,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                                 }
                                 // Snap-zone feedback.
                                 let sr = sprite_for_state(&app.chars[i].anim_state, app.chars[i].facing, &app.chars[i].assets.animations);
-                                let (sw, sh) = app.chars[i].assets.size(&sr.name, sr.mirror);
+                                let (sw, sh) = app.chars[i].assets.size(&sr.name, app.chars[i].dpi);
                                 let (cx, cy) = app.chars[i].char_pos;
                                 let foot_x = cx + sw / 2.0;
                                 let foot_y = cy + sh;
@@ -1496,7 +1509,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                                 let si   = windows_wm::screen_info();
                                 let wins = windows_wm::list_windows(&si);
                                 let sr   = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-                                let (sw, sh) = ch.assets.size(&sr.name, sr.mirror);
+                                let (sw, sh) = ch.assets.size(&sr.name, ch.dpi);
                                 let anchor_cx = ch.char_pos.0 + sw / 2.0;
                                 let anchor_cy = ch.char_pos.1 + sh;
                                 let drop_surface = windows_wm::find_surface_for_drop(
@@ -1930,13 +1943,11 @@ unsafe fn wait_for_prior_instance_exit(mutex_name: &[u16]) {
 pub fn run() {
     unsafe {
         use windows_sys::Win32::UI::HiDpi::{
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
-            SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+            SetThreadDpiAwarenessContext,
         };
-        // Preserve the coordinate space of the existing Free Roam windows.
-        let desktop_context = GetThreadDpiAwarenessContext();
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        SetThreadDpiAwarenessContext(desktop_context);
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mutex_name = to_wide("Local\\PetitMatesSingleInstance");
         if crate::user_config::is_restarting_instance() {
             wait_for_prior_instance_exit(&mutex_name);
@@ -2067,5 +2078,35 @@ pub fn run() {
         }
 
         remove_tray_icon(host_hwnd);
+    }
+}
+
+#[cfg(test)]
+mod dpi_tests {
+    use super::*;
+
+    #[test]
+    fn gecko_keeps_its_size_and_footing_across_display_scales() {
+        use windows_assets::embedded::leopard_gecko::{MANIFEST_TOML, SPRITES};
+
+        let manifest = manifest::load_from_bytes(MANIFEST_TOML).unwrap();
+        let assets = SpriteAssets::load_embedded(SPRITES, &manifest, 150.).unwrap();
+        let screen = ScreenInfo { width: 4112., height: 2580., taskbar_height: 96. };
+        let window = WinInfo { id: 1, x: 180., y: 600., w: 800., h: 400. };
+        for (dpi, width, height) in [(96, 165, 87), (144, 248, 130), (192, 330, 173), (96, 165, 87)] {
+            let sprite = assets.sprite("s-stand", false, dpi).unwrap();
+            assert_eq!((sprite.w, sprite.h), (width, height));
+            let size = assets.size("s-stand", dpi);
+            let anchor = assets.anchor("s-stand", dpi).unwrap();
+            let (_, floor_top) = surface_to_screen_pos(
+                &Surface::Desktop { x: 500. }, (0., 0.), size, anchor, &[], &screen,
+            );
+            assert_eq!(floor_top + height, screen.floor_y() as i32);
+            let (_, window_top) = surface_to_screen_pos(
+                &Surface::WindowTop { win_id: 1, x_local: 250. }, (0., 0.), size, anchor, &[window], &screen,
+            );
+            // The manifest marks the perch at source row 225 in a 296 px pose.
+            assert!((window_top as f64 + 225. * size.1 / 296. - window.y).abs() <= 0.5);
+        }
     }
 }
