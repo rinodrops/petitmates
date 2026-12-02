@@ -168,6 +168,8 @@ struct CharState {
     char_pos: (f64, f64),
     last_tick: Instant,
     visible: bool,
+    /// Original Free Roam state to restore when a transfer is cancelled.
+    drag_origin: Option<(State, Surface, (f64, f64))>,
     /// Cursor offset from sprite top-left at drag start (screen coords).
     drag_offset: Option<(f64, f64)>,
     /// Last rendered sprite top-left in screen coords.
@@ -744,6 +746,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         char_pos:        (sx, sy),
         last_tick:       Instant::now(),
         visible:         false,
+        drag_origin: None,
         drag_offset:     None,
         last_screen_pos: (-4096, -4096),
         debug_trigger:   None,
@@ -1139,7 +1142,14 @@ fn tick_all() {
                         compute_effective_config(&app.chars[i].config, &app.chars[i].behavior_engine);
                 }
             }
-            if app.chars[i].occupant.is_some() { continue; }
+            if app.chars[i].occupant.is_some()
+                || app
+                    .cage
+                    .as_ref()
+                    .is_some_and(|c| c.carrying(app.chars[i].hwnd))
+            {
+                continue;
+            }
             let cfg = app.chars[i].effective_config.clone();
             tick_char(&mut app.chars[i], &cfg, &si, &wins, app.sprite_size);
         }
@@ -1338,12 +1348,55 @@ fn update_tray_countdown(hwnd: HWND, remaining: Option<f64>) {
     }
 }
 
+fn release_desktop(ch: &mut CharState) {
+    ch.drag_origin = None;
+    ch.drag_offset = None;
+    ch.snap_highlight = false;
+    let si = windows_wm::screen_info();
+    let wins = windows_wm::list_windows(&si);
+    let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
+    let (sw, sh) = ch.assets.size(&sr.name, ch.dpi);
+    let anchor_cx = ch.char_pos.0 + sw / 2.0;
+    let anchor_cy = ch.char_pos.1 + sh;
+    let drop_surface = windows_wm::find_surface_for_drop(anchor_cx, anchor_cy, &wins, &si);
+    let landed_on_surface = drop_surface.is_some();
+    let new_surface = drop_surface.unwrap_or(Surface::Airborne);
+    let cfg = ch.config.lock().unwrap().current.clone();
+    let new_anim = {
+        let ctx = BehaviorContext {
+            state: &State::Grabbed,
+            surface: &new_surface,
+            elapsed_secs: 0.0,
+            config: &cfg,
+            rng01: 0.0,
+            surface_progress: 0.5,
+            facing: ch.facing,
+            at_edge: false,
+            surface_edge_info: SurfaceEdge::None,
+            jump_target: None,
+            attract_target: None,
+        };
+        ch.behavior.on_landed(&ctx)
+    };
+    ch.anim_state = if landed_on_surface {
+        ch.behavior_engine.state_after_drop(new_anim)
+    } else {
+        State::Falling {
+            vx: 0.,
+            vy: 0.,
+            shocked: 0.,
+        }
+    };
+    ch.surface = new_surface;
+}
+
 // ---- Window procedure ----
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             // Pass-through by default; capture when Ctrl is held.
+            WM_NCHITTEST if cage::ignoring_pet(hwnd) => HTTRANSPARENT as LRESULT,
             WM_NCHITTEST => {
                 let ctrl = GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000 != 0;
                 if ctrl { HTCLIENT as LRESULT } else { HTTRANSPARENT as LRESULT }
@@ -1355,7 +1408,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     if let Some(app) = cell.borrow_mut().as_mut() {
                         let idx = app.chars.iter().position(|c| c.hwnd == hwnd);
                         if let Some(i) = idx {
-                            let (lx, ly) = app.chars[i].last_screen_pos;
+                            let mut r: RECT = mem::zeroed();
+                            GetWindowRect(hwnd, &mut r);
+                            let (lx, ly) = (r.left, r.top);
+                            if let Some(c) = &mut app.cage {
+                                app.chars[i].drag_origin = Some((
+                                    app.chars[i].anim_state.clone(),
+                                    app.chars[i].surface.clone(),
+                                    app.chars[i].char_pos,
+                                ));
+                                c.begin_desktop(
+                                    hwnd,
+                                    (
+                                        (pt.x - r.left) as f64 / (r.right - r.left).max(1) as f64,
+                                        (pt.y - r.top) as f64 / (r.bottom - r.top).max(1) as f64,
+                                    ),
+                                );
+                            }
                             app.chars[i].drag_moved = false;
                             app.chars[i].drag_offset = Some((
                                 pt.x as f64 - lx as f64,
@@ -1456,6 +1525,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if dragging {
                     let mut pt = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut pt);
+                    if APP.with(|cell| {
+                        cell.borrow_mut()
+                            .as_mut()
+                            .is_some_and(|app| cage::drag(app, hwnd, pt, false))
+                    }) {
+                        return 0;
+                    }
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
                             let idx = app.chars.iter().position(|c| c.hwnd == hwnd);
@@ -1492,41 +1568,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         .unwrap_or(false)
                 });
                 if was_dragging {
+                    let mut pt: POINT = mem::zeroed();
+                    GetCursorPos(&mut pt);
+                    if APP.with(|cell| {
+                        cell.borrow_mut()
+                            .as_mut()
+                            .is_some_and(|app| cage::drag(app, hwnd, pt, true))
+                    }) {
+                        ReleaseCapture();
+                        return 0;
+                    }
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
                             if let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd == hwnd) {
-                                ch.drag_offset = None;
-                                ch.snap_highlight = false;
-                                let si   = windows_wm::screen_info();
-                                let wins = windows_wm::list_windows(&si);
-                                let sr   = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-                                let (sw, sh) = ch.assets.size(&sr.name, ch.dpi);
-                                let anchor_cx = ch.char_pos.0 + sw / 2.0;
-                                let anchor_cy = ch.char_pos.1 + sh;
-                                let drop_surface = windows_wm::find_surface_for_drop(
-                                    anchor_cx, anchor_cy, &wins, &si,
-                                );
-                                let landed_on_surface = drop_surface.is_some();
-                                let new_surface = drop_surface.unwrap_or_else(|| {
-                                    Surface::Desktop { x: anchor_cx.clamp(sw / 2.0, si.width - sw / 2.0) }
-                                });
-                                let cfg = ch.config.lock().unwrap().current.clone();
-                                let new_anim = {
-                                    let ctx = BehaviorContext {
-                                        state: &State::Grabbed, surface: &new_surface,
-                                        elapsed_secs: 0.0, config: &cfg, rng01: 0.0,
-                                        surface_progress: 0.5, facing: ch.facing,
-                                        at_edge: false, surface_edge_info: SurfaceEdge::None,
-                                        jump_target: None, attract_target: None,
-                                    };
-                                    ch.behavior.on_landed(&ctx)
-                                };
-                                ch.anim_state = if landed_on_surface {
-                                    ch.behavior_engine.state_after_drop(new_anim)
-                                } else {
-                                    new_anim
-                                };
-                                ch.surface = new_surface;
+                                release_desktop(ch);
                             }
                         }
                     });
@@ -1538,7 +1593,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_CAPTURECHANGED | WM_CANCELMODE => {
                 APP.with(|cell| {
                     if let Ok(mut state) = cell.try_borrow_mut() {
-                        if let Some(ch) = state.as_mut().and_then(|app| app.chars.iter_mut().find(|ch| ch.hwnd == hwnd)) {
+                        if state.as_mut().is_some_and(|app| cage::cancel(app, hwnd)) {
+                            return;
+                        }
+                        if let Some(ch) = state
+                            .as_mut()
+                            .and_then(|app| app.chars.iter_mut().find(|ch| ch.hwnd == hwnd))
+                        {
                             if ch.drag_offset.take().is_some() {
                                 ch.drag_moved = false;
                                 ch.snap_highlight = false;

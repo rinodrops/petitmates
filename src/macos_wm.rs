@@ -30,7 +30,13 @@ const FULLSCREEN_FRAC: f64 = 0.95;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
+    fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
     fn CGWindowListCopyWindowInfo(option: u32, relativeToWindow: u32) -> *mut AnyObject;
+}
+
+/// Escape in the current login session, including while a nonactivating panel is tracking.
+pub fn escape_pressed() -> bool {
+    unsafe { CGEventSourceKeyState(0, 53) }
 }
 
 const OPT_ON_SCREEN: u32 = 1 << 0;

@@ -92,6 +92,31 @@ impl ResidentDrag {
         self.grab.as_ref().map(|g| g.pose.id)
     }
 
+    pub fn grab_anchor(&self) -> Option<(f64, f64)> {
+        let g = self.grab.as_ref()?;
+        Some((
+            (g.start.0 - g.pose.x) as f64 / g.pose.w as f64,
+            (g.start.1 - g.pose.y) as f64 / g.pose.h as f64,
+        ))
+    }
+
+    pub fn light_pose(&mut self, p: &mut ResidentPose, level: DragLight) {
+        if !self
+            .lit
+            .as_ref()
+            .is_some_and(|(src, l, _)| Rc::ptr_eq(src, &p.rgba) && *l == level)
+        {
+            let mut rgba = p.rgba.to_vec();
+            for px in rgba.chunks_exact_mut(4) {
+                for c in &mut px[..3] {
+                    *c = c.saturating_add(level.brightness());
+                }
+            }
+            self.lit = Some((p.rgba.clone(), level, rgba.into()));
+        }
+        p.rgba = self.lit.as_ref().unwrap().2.clone();
+    }
+
     pub fn begin(&mut self, id: usize, start: (i32, i32)) -> bool {
         let Some(pose) = self.poses.iter().find(|p| p.id == id) else {
             return false;
@@ -134,11 +159,10 @@ impl ResidentDrag {
         g.moved |= g.delta != (0, 0);
     }
 
-    pub fn finish(&mut self, sx: f64) -> Option<(usize, f64)> {
+    pub fn held_foot_x(&self, sx: f64) -> Option<f64> {
         self.grab
-            .take()
-            .filter(|g| g.moved)
-            .map(|g| (g.pose.id, g.pose.foot_x + f64::from(g.delta.0) / sx))
+            .as_ref()
+            .map(|g| g.pose.foot_x + f64::from(g.delta.0) / sx)
     }
 
     pub fn cancel(&mut self) {
@@ -178,20 +202,7 @@ impl ResidentDrag {
             } else {
                 DragLight::Hover
             };
-            if !self
-                .lit
-                .as_ref()
-                .is_some_and(|(src, l, _)| Rc::ptr_eq(src, &p.rgba) && *l == level)
-            {
-                let mut rgba = p.rgba.to_vec();
-                for px in rgba.chunks_exact_mut(4) {
-                    for c in &mut px[..3] {
-                        *c = c.saturating_add(level.brightness());
-                    }
-                }
-                self.lit = Some((p.rgba.clone(), level, rgba.into()));
-            }
-            p.rgba = self.lit.as_ref().unwrap().2.clone();
+            self.light_pose(p, level);
         }
         poses
     }
@@ -261,7 +272,8 @@ mod tests {
             &held.rgba,
             &drag.frame(original, None, None, None).last().unwrap().rgba
         ));
-        assert_eq!(drag.finish(2.), Some((1, 7.5)));
+        assert_eq!(drag.held_foot_x(2.), Some(7.5));
+        drag.cancel();
         assert_eq!(drag.captured(), None);
     }
 
@@ -271,7 +283,8 @@ mod tests {
         let original = vec![pose(1, false)];
         drag.frame(original.clone(), None, None, None);
         assert!(drag.begin(1, (4, 5)));
-        assert_eq!(drag.finish(1.5), None);
+        assert_eq!(drag.held_foot_x(1.5), Some(original[0].foot_x));
+        drag.cancel();
         assert!(drag.begin(1, (4, 5)));
         drag.move_to(
             (500, -900),
@@ -289,6 +302,6 @@ mod tests {
         drag.cancel();
         let frame = drag.frame(original, None, None, None);
         assert_eq!((frame[0].x, frame[0].y), (4, 5));
-        assert_eq!(drag.finish(1.), None);
+        assert_eq!(drag.held_foot_x(1.), None);
     }
 }

@@ -4,10 +4,11 @@
 mod editor;
 use crate::drag_light::DragLight;
 use crate::vivarium::drag::{ResidentDrag, ResidentPose};
+use crate::vivarium::habitat::{self, Habitat, Resident};
+use crate::vivarium::transfer::{Destination, Transfer};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
-use crate::vivarium::habitat::{self, Habitat, Resident};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Instant;
@@ -178,6 +179,8 @@ struct CharState {
     /// position use `last_screen_pos`.
     char_pos: (f64, f64),
     last_tick: Instant,
+    /// Original Free Roam state to restore when a transfer is cancelled.
+    drag_origin: Option<(State, Surface, (f64, f64))>,
     /// Mouse offset from panel origin in NS coords when dragging; None otherwise.
     drag_offset: Option<(f64, f64)>,
     /// Pending debug forced transition: (target_state, remaining_countdown_secs).
@@ -216,7 +219,15 @@ struct CharState {
     vivi_y: f64,
 }
 
+impl CharState {
+    /// AppKit may assign a new window number after the panel is hidden.
+    fn resident_id(&self) -> usize {
+        Retained::as_ptr(&self.panel) as usize
+    }
+}
+
 struct VivariumWindow {
+    transfer: Option<Transfer>,
     residents: ResidentDrag,
     resident_dirty: bool,
     resident_pointer: Option<(i32, i32)>,
@@ -425,6 +436,7 @@ fn persist_vivi_geometry(v: &mut VivariumWindow) {
 }
 
 fn clamp_all_vivi_mates(app: &mut AppState) {
+    cancel_transfer(app);
     let Some(v) = &mut app.vivarium else { return };
     v.residents.cancel();
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
@@ -586,7 +598,16 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint, option: bool) -> boo
     for ch in &mut app.chars {
         if ch.light != DragLight::Hover { continue; }
         let frame = unsafe { ch.panel.frame() };
-        ch.drag_offset = Some((mouse.x - frame.origin.x, mouse.y - frame.origin.y));
+        let grab = (mouse.x - frame.origin.x, mouse.y - frame.origin.y);
+        ch.drag_offset = Some(grab);
+        if let Some(v) = app.vivarium.as_mut().filter(|v| v.cfg.enabled) {
+            ch.drag_origin = Some((ch.anim_state.clone(), ch.surface.clone(), ch.char_pos));
+            v.transfer = Some(Transfer::new(
+                ch.resident_id(),
+                Affiliation::Desktop,
+                (grab.0 / frame.size.width, 1. - grab.1 / frame.size.height),
+            ));
+        }
         ch.drag_moved = false;
         ch.landing = false;
         ch.anim_state = State::Grabbed;
@@ -596,7 +617,12 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint, option: bool) -> boo
     if let Some(v) = &mut app.vivarium {
         if let Some(id) = v.residents.hover {
             v.resident_pointer = None;
-            return v.residents.begin(id, v.resident_point(mouse));
+            if v.residents.begin(id, v.resident_point(mouse)) {
+                let anchor = v.residents.grab_anchor().unwrap();
+                v.transfer = Some(Transfer::new(id, Affiliation::Vivarium, anchor));
+                return true;
+            }
+            return false;
         }
     }
     if !app.vivarium.as_ref().is_some_and(|v| v.light == DragLight::Hover) { return false; }
@@ -654,7 +680,12 @@ fn update_cmd_hit_participation(app: &mut AppState) {
     if let Some(v) = &app.vivarium {
         let over = preview && v.cfg.enabled && point_in_ns_rect(unsafe { v.panel.frame() }, mouse);
         candidate |= over;
-        let accept = v.cfg.enabled && (app.editor.is_some() || v.interact.is_some() || v.residents.captured().is_some() || over);
+        let accept = v.cfg.enabled
+            && (app.editor.is_some()
+                || v.interact.is_some()
+                || v.transfer.is_some()
+                || v.residents.captured().is_some()
+                || over);
         unsafe {
             if v.panel.ignoresMouseEvents() == accept {
                 v.panel.setIgnoresMouseEvents(!accept);
@@ -673,6 +704,14 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         -1
     };
     for ch in &mut app.chars {
+        if app
+            .vivarium
+            .as_ref()
+            .and_then(|v| v.transfer)
+            .is_some_and(|t| t.moved && t.id == ch.resident_id())
+        {
+            continue;
+        }
         let level = if ch.drag_offset.is_some() {
             if !ch.drag_moved {
                 DragLight::Hover
@@ -711,18 +750,164 @@ fn update_cmd_hit_participation(app: &mut AppState) {
     }
 }
 
+fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
+    let Some(v) = &mut app.vivarium else {
+        return false;
+    };
+    let Some(mut carry) = v.transfer else {
+        return false;
+    };
+    let Some(ch) = app
+        .chars
+        .iter_mut()
+        .find(|c| c.resident_id() == carry.id)
+    else {
+        v.transfer = None;
+        return false;
+    };
+    let frame = unsafe { v.panel.frame() };
+    let w = v.cfg.logical_w;
+    let h = v.cfg.logical_h;
+    let logical = (
+        (mouse.x - frame.origin.x) * w as f64 / frame.size.width,
+        (frame.origin.y + frame.size.height - mouse.y) * h as f64 / frame.size.height,
+    );
+    let visible = v.cfg.enabled
+        && point_in_ns_rect(frame, mouse)
+        && unsafe {
+            let ignored = v.panel.ignoresMouseEvents();
+            if ignored {
+                v.panel.setIgnoresMouseEvents(false);
+            }
+            let mt = MainThreadMarker::new().unwrap();
+            let at = |below| {
+                objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                    mouse, below, mt,
+                )
+            };
+            let front = at(0);
+            let below = if front == ch.panel.windowNumber() {
+                at(front)
+            } else {
+                front
+            };
+            if ignored {
+                v.panel.setIgnoresMouseEvents(true);
+            }
+            below == v.panel.windowNumber()
+        };
+    let inner = vivarium::inner_rect(w, h);
+    let layout = app.vivi_layout.cage(inner);
+    let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+    let (nw, _) = ch.assets.cage.native_size(&sr.name);
+    let offset = (0.5 - carry.anchor.0)
+        * vivarium::mate_logical_width(
+            nw,
+            habitat::body_size(ch.species),
+            ch.assets.canonical_width,
+        );
+    let sx = v.cage_size.0 as f64 / w as f64;
+    let sy = v.cage_size.1 as f64 / h as f64;
+    v.residents.move_to(v.resident_point(mouse), inner, sx, sy);
+    let preferred = v.residents.held_foot_x(sx).unwrap_or(logical.0 + offset);
+    carry.update(&v.cfg, &layout, ch.species, logical, visible, preferred);
+    v.transfer = Some(carry);
+    v.resident_dirty = true;
+    if carry.inside() {
+        if carry.source == Affiliation::Vivarium {
+            unsafe {
+                if ch.panel.isVisible() {
+                    ch.panel.orderOut(None);
+                }
+            }
+        } else {
+            ch.drag_moved = true;
+            unsafe {
+                ch.panel.setAlphaValue(0.);
+            }
+        }
+    } else {
+        let size = ch.assets.size(&sr.name, sr.mirror);
+        let si = macos_wm::screen_info_raw_full();
+        ch.char_pos = carry.origin_at((mouse.x, si.height - mouse.y), size);
+        swap_sprite(
+            &ch.image_view,
+            &ch.panel,
+            &ch.assets,
+            &sr.name,
+            sr.mirror,
+            &mut ch.last_panel_sz,
+        );
+        ch.last_rendered = None;
+        ch.drag_moved = true;
+        let foot = (ch.char_pos.0 + size.0 / 2., ch.char_pos.1 + size.1);
+        ch.landing =
+            macos_wm::find_drop_surface(foot.0, foot.1, &app.win_cache.wins, &si).is_some();
+        let level = if ch.landing {
+            DragLight::Landing
+        } else {
+            DragLight::Held
+        };
+        if ch.light != level {
+            ch.light = level;
+            set_pet_light(&ch.image_view, level);
+        }
+        unsafe {
+            ch.panel.setFrameOrigin(NSPoint::new(
+                ch.char_pos.0,
+                si.height - ch.char_pos.1 - size.1,
+            ));
+            ch.panel.setAlphaValue(1.);
+            ch.panel.orderFront(None);
+        }
+    }
+    true
+}
+
+fn cancel_transfer(app: &mut AppState) -> bool {
+    let Some(v) = &mut app.vivarium else {
+        return false;
+    };
+    let Some(carry) = v.transfer.take() else {
+        return false;
+    };
+    v.residents.cancel();
+    v.resident_dirty = true;
+    if let Some(ch) = app
+        .chars
+        .iter_mut()
+        .find(|c| c.resident_id() == carry.id)
+    {
+        ch.drag_offset = None;
+        ch.last_rendered = None;
+        ch.drag_moved = false;
+        ch.landing = false;
+        ch.light = DragLight::Off;
+        set_pet_light(&ch.image_view, DragLight::Off);
+        if let Some((state, surface, pos)) = ch.drag_origin.take() {
+            ch.anim_state = state;
+            ch.surface = surface;
+            ch.char_pos = pos;
+            unsafe {
+                ch.panel.setAlphaValue(1.);
+            }
+        } else {
+            unsafe {
+                if ch.panel.isVisible() {
+                    ch.panel.orderOut(None);
+                }
+            }
+        }
+    }
+    true
+}
+
 fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
     if editor::dragged(app, mouse) {
         return true;
     }
-    if let Some(v) = &mut app.vivarium {
-        if v.residents.captured().is_some() {
-            let p = v.resident_point(mouse);
-            let (w, h) = (v.cfg.logical_w, v.cfg.logical_h);
-            v.residents.move_to(p, vivarium::inner_rect(w, h), v.cage_size.0 as f64 / w as f64, v.cage_size.1 as f64 / h as f64);
-            v.resident_dirty = true;
-            return true;
-        }
+    if update_transfer(app, mouse) {
+        return true;
     }
     if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
         if let Some(v) = &mut app.vivarium { v.drag_moved = true; }
@@ -754,21 +939,43 @@ fn handle_left_up(app: &mut AppState) -> bool {
     if editor::up(app) {
         return true;
     }
-    if let Some(v) = &mut app.vivarium {
-        if v.residents.captured().is_some() {
-            if let Some((id, preferred)) = v.residents.finish(v.cage_size.0 as f64 / v.cfg.logical_w as f64) {
-                let cage = app.vivi_layout.cage(vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h));
-                if let Some(ch) = app.chars.iter_mut().find(|ch| ch.affiliation == Affiliation::Vivarium && ch.panel.windowNumber() as usize == id) {
-                    if let Some(foot) = habitat::foothold(&cage, ch.species, preferred) {
-                        (ch.vivi_x, ch.vivi_y) = foot;
-                        ch.resident = Resident::default();
-                    }
-                }
-            }
-            v.resident_dirty = true;
-            update_cmd_hit_participation(app);
-            return true;
+    if let Some(carry) = app.vivarium.as_ref().and_then(|v| v.transfer) {
+        if carry.moved {
+            let point = unsafe { NSEvent::mouseLocation() };
+            update_transfer(app, point);
         }
+        let v = app.vivarium.as_mut().unwrap();
+        let Some(carry) = v.transfer.take() else {
+            return true;
+        };
+        v.residents.cancel();
+        v.resident_dirty = true;
+        let Some(ch) = app
+            .chars
+            .iter_mut()
+            .find(|c| c.resident_id() == carry.id)
+        else {
+            return true;
+        };
+        match carry.destination {
+            Destination::Cage(Some(foot)) if carry.moved => {
+                house_pet(ch, foot);
+                return true;
+            }
+            Destination::Cage(_) => {
+                v.transfer = Some(carry);
+                cancel_transfer(app);
+                return true;
+            }
+            Destination::Desktop if carry.source == Affiliation::Vivarium => {
+                return_to_desktop(ch);
+                ch.anim_state = State::Grabbed;
+                ch.drag_offset = Some((0., 0.));
+            }
+            Destination::Desktop => {}
+        }
+        ch.drag_origin = None;
+        ch.last_rendered = None;
     }
     if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
         end_vivi_interact(app);
@@ -950,6 +1157,14 @@ fn present_vivarium(app: &mut AppState) {
             v.layer_back = None;
         }
     }
+    if app.vivarium.as_ref().is_some_and(|v| {
+        v.transfer.is_some()
+            && (!v.cfg.enabled
+                || (v.cfg.backing_scale - unsafe { v.panel.backingScaleFactor() }.max(1.)).abs()
+                    > 0.01)
+    }) {
+        cancel_transfer(app);
+    }
     if let Some(v) = app.vivarium.as_mut() {
         let backing = unsafe { v.panel.backingScaleFactor() }.max(1.0);
         if (v.cfg.backing_scale - backing).abs() > 0.01 {
@@ -1070,8 +1285,14 @@ fn present_vivarium(app: &mut AppState) {
         let px = (ch.vivi_x * sx - fx).round() as i32;
         let py = (foot_y * sy - fy).round() as i32;
         mate_pix.push(ResidentPose {
-            id: ch.panel.windowNumber() as usize, x: px, y: py, w: sw, h: sh, rgba,
-            behind: ch.resident.behind_shelter(), foot_x: ch.vivi_x,
+            id: ch.resident_id(),
+            x: px,
+            y: py,
+            w: sw,
+            h: sh,
+            rgba,
+            behind: ch.resident.behind_shelter(),
+            foot_x: ch.vivi_x,
         });
     }
     let parts = &app.vivi_layout.parts;
@@ -1091,9 +1312,37 @@ fn present_vivarium(app: &mut AppState) {
             vivi.layers_look = Some(look.clone());
             vivi.layers_layout = Some(layout.clone());
         }
-        let poses = vivi.residents.frame(mate_pix, vivi.resident_pointer, vivi.layer_prop_front.as_ref(), vivi.layer_shelter.as_ref());
+        let mut poses = vivi.residents.frame(
+            mate_pix,
+            vivi.resident_pointer,
+            vivi.layer_prop_front.as_ref(),
+            vivi.layer_shelter.as_ref(),
+        );
         if vivi.resident_pointer.is_some() {
             vivi.light = if vivi.residents.hover.is_some() { DragLight::Off } else { DragLight::Hover };
+        }
+        if let Some(t) = vivi.transfer.filter(|t| t.moved) {
+            if !t.inside() {
+                poses.retain(|p| p.id != t.id);
+            }
+            if let Some(ch) = app
+                .chars
+                .iter()
+                .find(|c| c.resident_id() == t.id)
+            {
+                let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+                if let Some(mut p) = t.incoming(
+                    &cfg,
+                    ch.species,
+                    &ch.assets.cage,
+                    ch.assets.canonical_width,
+                    &sr.name,
+                    sr.mirror,
+                ) {
+                    vivi.residents.light_pose(&mut p, DragLight::Held);
+                    poses.push(p);
+                }
+            }
         }
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
         vivi.resident_dirty = false;
@@ -1109,6 +1358,9 @@ fn present_vivarium(app: &mut AppState) {
             t_sec,
             vivi.light,
         );
+        if let Some(t) = vivi.transfer {
+            t.mark_foothold(&mut fb, &cfg);
+        }
         vivi.drawn_light = vivi.light;
         if let Some(e) = &app.editor {
             e.outline(&mut fb, &cfg, parts);
@@ -1144,6 +1396,7 @@ fn present_vivarium(app: &mut AppState) {
 }
 
 fn put_in_cage(app: &mut AppState, matching_only: bool) {
+    cancel_transfer(app);
     let Some(v) = &app.vivarium else { return };
     let habitat = v.cfg.habitat;
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
@@ -1176,18 +1429,33 @@ fn put_in_cage(app: &mut AppState, matching_only: bool) {
         let Some((x, y)) = habitat::foothold(&cage, ch.species, preferred) else {
             continue;
         };
-        (ch.vivi_x, ch.vivi_y) = (x, y);
-        ch.resident = Resident::default();
-        ch.affiliation = Affiliation::Vivarium;
-        ch.drag_offset = None;
-        ch.aquatic = None;
-        unsafe {
-            ch.panel.orderOut(None);
-            if let Some(bp) = &ch.bubble_panel { bp.orderOut(None); }
-        }
-        ch.bubble_state = None;
+        house_pet(ch, (x, y));
     }
-    if let Some(v) = app.vivarium.as_mut() { v.dirty = true; }
+    if let Some(v) = app.vivarium.as_mut() {
+        v.dirty = true;
+    }
+}
+
+fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
+    ch.drag_origin = None;
+    ch.drag_moved = false;
+    ch.landing = false;
+    ch.last_rendered = None;
+    ch.light = DragLight::Off;
+    set_pet_light(&ch.image_view, DragLight::Off);
+    (ch.vivi_x, ch.vivi_y) = (x, y);
+    ch.resident = Resident::default();
+    ch.affiliation = Affiliation::Vivarium;
+    ch.drag_offset = None;
+    ch.aquatic = None;
+    unsafe {
+        ch.panel.orderOut(None);
+        ch.panel.setAlphaValue(1.);
+        if let Some(bp) = &ch.bubble_panel {
+            bp.orderOut(None);
+        }
+    }
+    ch.bubble_state = None;
 }
 
 fn return_to_desktop(ch: &mut CharState) {
@@ -1203,6 +1471,7 @@ fn return_to_desktop(ch: &mut CharState) {
 }
 
 fn let_all_out(app: &mut AppState, si: &ScreenInfo) {
+    cancel_transfer(app);
     if let Some(v) = &mut app.vivarium { v.residents.cancel(); }
     let drop = app.vivarium.as_ref().map(|v| unsafe { v.panel.frame() });
     for ch in &mut app.chars {
@@ -1228,9 +1497,19 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
     let daylight = (7..18).contains(&chrono::Timelike::hour(&chrono::Local::now()));
     let mut rng = rand::rng();
     for ch in &mut app.chars {
-        if ch.affiliation == Affiliation::Vivarium && v.residents.captured() != Some(ch.panel.windowNumber() as usize) {
-            ch.resident.tick(ch.species, &cage, &mut ch.vivi_x, &mut ch.vivi_y,
-                &mut ch.facing, dt, daylight, &mut rng);
+        if ch.affiliation == Affiliation::Vivarium
+            && v.residents.captured() != Some(ch.resident_id())
+        {
+            ch.resident.tick(
+                ch.species,
+                &cage,
+                &mut ch.vivi_x,
+                &mut ch.vivi_y,
+                &mut ch.facing,
+                dt,
+                daylight,
+                &mut rng,
+            );
         }
     }
 }
@@ -1843,6 +2122,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         surface: Surface::Airborne,
         char_pos: (start_cx, start_cy),
         last_tick: Instant::now(),
+        drag_origin: None,
         drag_offset: None,
         debug_trigger: None,
         speech_engine,
@@ -2293,6 +2573,16 @@ fn set_pet_light(image_view: &NSImageView, level: DragLight) {
 fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     let mut monitors = Vec::new();
     let delete = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        if unsafe { event.as_ref().keyCode() } == 53
+            && APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut a| a.as_mut().map(cancel_transfer))
+                    .unwrap_or(false)
+            })
+        {
+            return std::ptr::null_mut();
+        }
         if matches!(unsafe { event.as_ref().keyCode() }, 51 | 117)
             && APP.with(|cell| {
                 cell.try_borrow_mut()
@@ -3242,7 +3532,13 @@ fn tick() {
                 }
             }
             let cfg = ch.effective_config.clone();
-            if ch.affiliation == Affiliation::Vivarium {
+            if ch.affiliation == Affiliation::Vivarium
+                || app
+                    .vivarium
+                    .as_ref()
+                    .and_then(|v| v.transfer)
+                    .is_some_and(|t| t.moved && t.id == ch.resident_id())
+            {
                 continue;
             }
             tick_char(ch, &cfg, &si, wins, mt, app.sprite_size);
@@ -3435,9 +3731,17 @@ fn tick() {
 
         // A release may be delivered to another app after a tracking session
         // is interrupted. Finish the captured gesture on the next normal tick.
-        let captured = app.chars.iter().any(|ch| ch.drag_offset.is_some()) ||
-            app.vivarium.as_ref().is_some_and(|v| v.interact.is_some() || v.residents.captured().is_some());
-        if captured && unsafe { NSEvent::pressedMouseButtons() } & 1 == 0 {
+        let captured = app.chars.iter().any(|ch| ch.drag_offset.is_some())
+            || app
+                .vivarium
+                .as_ref()
+                .is_some_and(|v| v.interact.is_some() || v.residents.captured().is_some());
+        if captured
+            && app.vivarium.as_ref().is_some_and(|v| v.transfer.is_some())
+            && macos_wm::escape_pressed()
+        {
+            cancel_transfer(app);
+        } else if captured && unsafe { NSEvent::pressedMouseButtons() } & 1 == 0 {
             handle_left_up(app);
         }
         // ⌘ over a mate / cage (or an in-progress ⌘-drag) makes that panel
@@ -3523,6 +3827,7 @@ pub fn run() {
         let (panel, image_view) = make_vivarium_panel(mt, &vivi_cfg, &si);
         unsafe { panel.orderFront(None) };
         Some(VivariumWindow {
+            transfer: None,
             residents: ResidentDrag::default(),
             resident_dirty: false,
             resident_pointer: None,
