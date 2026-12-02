@@ -109,6 +109,20 @@ const GROUPS: &[Category] = &[
     },
 ];
 
+// Popup index zero lists every placeable prop. Later indices follow GROUPS.
+fn picker_ids(
+    category: usize,
+    parts: &vivarium::PartCatalog,
+) -> impl Iterator<Item = &'static str> {
+    GROUPS
+        .iter()
+        .enumerate()
+        .filter(move |(index, _)| category == 0 || category == index + 1)
+        .flat_map(|(_, group)| group.items)
+        .map(|&(id, _)| id)
+        .filter(|id| parts.contains_key(*id))
+}
+
 pub(super) struct Editor {
     panel: Retained<NSPanel>,
     view: Retained<NSView>,
@@ -324,6 +338,7 @@ impl Editor {
                     rect(143., 480., 181., 27.),
                     false,
                 );
+                popup.addItemWithTitle(&ns(jp(ja, "すべて", "All")));
                 for category in GROUPS {
                     popup.addItemWithTitle(&ns(if ja { category.ja } else { category.en }));
                 }
@@ -334,12 +349,7 @@ impl Editor {
                     popup.setAction(Some(objc2::sel!(cageEditAction:)));
                 }
                 self.view.addSubview(&popup);
-                let ids: Vec<_> = GROUPS[self.category]
-                    .items
-                    .iter()
-                    .map(|&(id, _)| id)
-                    .filter(|id| parts.contains_key(*id))
-                    .collect();
+                let ids: Vec<_> = picker_ids(self.category, parts).collect();
                 let pages = ids.len().div_ceil(LIB_PAGE).max(1);
                 self.page = self.page.min(pages - 1);
                 if pages > 1 {
@@ -951,12 +961,8 @@ pub fn action(app: &mut AppState, sender: &AnyObject) {
             ed.page += 1;
         }
         MATERIAL.. => {
-            if let Some(id) = GROUPS[ed.category]
-                .items
-                .iter()
-                .map(|&(id, _)| id)
-                .filter(|id| parts.contains_key(*id))
-                .nth(ed.page * LIB_PAGE + (tag - MATERIAL) as usize)
+            if let Some(id) =
+                picker_ids(ed.category, parts).nth(ed.page * LIB_PAGE + (tag - MATERIAL) as usize)
             {
                 if id == "basking_lamp" && ed.draft.instances.iter().any(|i| i.part == id) {
                     ed.message(jp(
