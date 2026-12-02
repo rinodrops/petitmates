@@ -1,5 +1,6 @@
 //! In-place cage editing. The native utility panel and the cage share one draft.
 use super::*;
+use crate::vivarium::backdrops::ALL as BACKDROPS;
 use crate::vivarium::edit::{self, PX_PER_CM};
 use crate::vivarium::layout;
 use objc2_app_kit::{
@@ -30,6 +31,10 @@ const REMOVE: isize = 32;
 const CANCEL: isize = 40;
 const APPLY: isize = 41;
 const BG: isize = 50;
+const BG_PAGE_SIZE: usize = 4;
+const BG_PREV: isize = 13;
+const BG_NEXT: isize = 14;
+const POOL_SIDE: isize = 24;
 struct Category {
     ja: &'static str,
     en: &'static str,
@@ -140,6 +145,7 @@ pub(super) struct Editor {
     tab: isize,
     category: usize,
     page: usize,
+    bg_page: usize,
     names: HashMap<String, String>,
     icons: HashMap<String, Retained<NSImage>>,
     readouts: Vec<(isize, Retained<NSTextField>)>,
@@ -457,6 +463,7 @@ impl Editor {
                             .and_then(|s| parts.get(s))
                             .map_or(23, |p| p.dest_h)
                     });
+                    let right = b.pool_on_right;
                     let vals = [
                         self.draft.water.depth_px / PX_PER_CM,
                         sand as f64 / PX_PER_CM,
@@ -467,7 +474,7 @@ impl Editor {
                         (jp(ja, "水位", "Water level"), 3., 16.),
                         (jp(ja, "砂の厚さ", "Sand thickness"), 1., 5.),
                         (
-                            jp(ja, "岸の始点", "Start of bank"),
+                            jp(ja, "水場側の端から岸まで", "Bank start from pool end"),
                             0.,
                             inner.w as f64 / PX_PER_CM * 0.80,
                         ),
@@ -497,6 +504,30 @@ impl Editor {
                         ),
                         rect(MARGIN, 195., CONTENT_W, 22.),
                     );
+                    label(
+                        &self.view,
+                        mt,
+                        jp(ja, "水場の位置", "Pool side"),
+                        rect(MARGIN, 150., 145., 22.),
+                    );
+                    let side = NSSegmentedControl::initWithFrame(
+                        NSSegmentedControl::alloc(mt),
+                        rect(155., 145., 180., 30.),
+                    );
+                    side.setSegmentCount(2);
+                    side.setLabel_forSegment(&ns(jp(ja, "左", "Left")), 0);
+                    side.setLabel_forSegment(&ns(jp(ja, "右", "Right")), 1);
+                    side.setWidth_forSegment(78., 0);
+                    side.setWidth_forSegment(78., 1);
+                    side.setSelectedSegment(isize::from(right));
+                    side.setSelectedSegmentBezelColor(Some(&green()));
+                    side.setTag(POOL_SIDE);
+                    unsafe {
+                        side.setTarget(Some(target));
+                        side.setAction(Some(objc2::sel!(cageEditAction:)));
+                        let _: () = msg_send![&*side, setAccessibilityLabel: &*ns(jp(ja, "水場の位置", "Pool side"))];
+                    }
+                    self.view.addSubview(&side);
                 } else {
                     label(
                         &self.view,
@@ -517,14 +548,39 @@ impl Editor {
                     jp(ja, "背景を選ぶ", "Choose a background"),
                     rect(MARGIN, 485., CONTENT_W, 20.),
                 );
-                for (i, name) in [
-                    jp(ja, "透明", "Transparent"),
-                    jp(ja, "砂岩の岩場", "Sandstone wall"),
-                    jp(ja, "木漏れ日の林床", "Forest floor"),
-                ]
-                .iter()
-                .enumerate()
+                let pages = BACKDROPS.len().div_ceil(BG_PAGE_SIZE);
+                button(
+                    &self.view,
+                    mt,
+                    target,
+                    BG_PREV,
+                    "‹",
+                    rect(344., 481., 35., 25.),
+                )
+                .setEnabled(self.bg_page > 0);
+                label(
+                    &self.view,
+                    mt,
+                    &format!("{}/{}", self.bg_page + 1, pages),
+                    rect(388., 484., 37., 18.),
+                );
+                button(
+                    &self.view,
+                    mt,
+                    target,
+                    BG_NEXT,
+                    "›",
+                    rect(429., 481., 35., 25.),
+                )
+                .setEnabled(self.bg_page + 1 < pages);
+                for (slot, backdrop) in BACKDROPS
+                    .iter()
+                    .skip(self.bg_page * BG_PAGE_SIZE)
+                    .take(BG_PAGE_SIZE)
+                    .enumerate()
                 {
+                    let i = self.bg_page * BG_PAGE_SIZE + slot;
+                    let name = if ja { backdrop.ja } else { backdrop.en };
                     let b = button(
                         &self.view,
                         mt,
@@ -532,8 +588,8 @@ impl Editor {
                         BG + i as isize,
                         name,
                         rect(
-                            MARGIN + (i % 2) as f64 * (BG_W + GAP),
-                            304. - (i / 2) as f64 * 176.,
+                            MARGIN + (slot % 2) as f64 * (BG_W + GAP),
+                            304. - (slot / 2) as f64 * 176.,
                             BG_W,
                             168.,
                         ),
@@ -543,8 +599,8 @@ impl Editor {
                         .background
                         .as_deref()
                         .unwrap_or(&self.inherited_bg)
-                        == BGS[i];
-                    style_picker(&b, mt, self.icons.get(BGS[i]), BG_ART_H as f64, active);
+                        == backdrop.id;
+                    style_picker(&b, mt, self.icons.get(backdrop.id), BG_ART_H as f64, active);
                 }
             }
         }
@@ -669,7 +725,6 @@ impl Editor {
         }
     }
 }
-const BGS: [&str; 3] = ["", "sandstone_wall", "forest_floor"];
 fn format_value(v: f64, unit: &str) -> String {
     if unit == "cm" {
         format!("{v:.1} cm")
@@ -785,17 +840,10 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
     });
     let bg_icon =
         |img: &image::RgbaImage| rgba_to_nsimage(img, bg_w, bg_h, BG_ART_W as f64, BG_ART_H as f64);
-    icons.insert(BGS[0].into(), bg_icon(&checker));
-    for (id, bytes) in [
-        (
-            BGS[1],
-            include_bytes!("../../assets/vivarium/backgrounds/sandstone_wall.jpg").as_slice(),
-        ),
-        (
-            BGS[2],
-            include_bytes!("../../assets/vivarium/backgrounds/forest_floor.jpg").as_slice(),
-        ),
-    ] {
+    icons.insert("".into(), bg_icon(&checker));
+    for backdrop in BACKDROPS {
+        let Some(bytes) = backdrop.jpeg else { continue };
+        let id = backdrop.id;
         if let Ok(img) = image::load_from_memory(bytes) {
             let img = img
                 .resize_to_fill(bg_w, bg_h, image::imageops::FilterType::Triangle)
@@ -803,6 +851,12 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
             icons.insert(id.into(), bg_icon(&img));
         }
     }
+    let active_bg = draft.background.as_deref().unwrap_or(&inherited_bg);
+    let bg_page = BACKDROPS
+        .iter()
+        .position(|b| b.id == active_bg)
+        .unwrap_or(0)
+        / BG_PAGE_SIZE;
     let mut ed = Editor {
         panel,
         view,
@@ -820,6 +874,7 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
         tab: if v.cfg.habitat == Habitat::Pond { 1 } else { 0 },
         category: 0,
         page: 0,
+        bg_page,
         names,
         icons,
         readouts: Vec::new(),
@@ -907,8 +962,16 @@ pub fn action(app: &mut AppState, sender: &AnyObject) {
                     doors_changed
                 };
                 if paths_changed || uses_changed_target {
+                    let side = |cfg: &vivarium::LayoutConfig| {
+                        cfg.bank.as_ref().is_some_and(|b| b.pool_on_right)
+                    };
+                    let preferred = if side(&ed.original) != side(&ed.draft) {
+                        (2 * inner.x + inner.w) as f64 - ch.vivi_x
+                    } else {
+                        ch.vivi_x
+                    };
                     if let Some(foot) =
-                        habitat::editor_foothold(&candidate, ch.species, ch.vivi_x, v.cfg.habitat)
+                        habitat::editor_foothold(&candidate, ch.species, preferred, v.cfg.habitat)
                     {
                         feet.push((index, foot));
                     } else {
@@ -954,6 +1017,12 @@ pub fn action(app: &mut AppState, sender: &AnyObject) {
             ed.page = 0;
             ed.armed = None;
         }
+        POOL_SIDE => {
+            let side: isize = unsafe { msg_send![sender, selectedSegment] };
+            edit::set_pool_side(&mut ed.draft, inner, parts, side == 1);
+        }
+        BG_PREV => ed.bg_page = ed.bg_page.saturating_sub(1),
+        BG_NEXT => ed.bg_page = (ed.bg_page + 1).min((BACKDROPS.len() - 1) / BG_PAGE_SIZE),
         PREV => {
             ed.page = ed.page.saturating_sub(1);
         }
@@ -987,8 +1056,11 @@ pub fn action(app: &mut AppState, sender: &AnyObject) {
             }
             ed.drag = None;
         }
-        BG..=52 => {
-            ed.draft.background = Some(BGS[(tag - BG) as usize].into());
+        BG..MATERIAL => {
+            let Some(backdrop) = BACKDROPS.get((tag - BG) as usize) else {
+                return;
+            };
+            ed.draft.background = Some(backdrop.id.into());
             v.layer_back = None;
         }
         TERRAIN..=23 | SCALE | ANGLE => {
@@ -1114,7 +1186,11 @@ pub fn up(app: &mut AppState) -> bool {
 
 pub fn backdrop(app: &mut AppState, tag: isize) {
     if let (Some(ed), Some(v)) = (&mut app.editor, &mut app.vivarium) {
-        ed.draft.background = Some(BGS[tag.clamp(0, 2) as usize].into());
+        let Some(backdrop) = BACKDROPS.get(tag as usize) else {
+            return;
+        };
+        ed.bg_page = tag as usize / BG_PAGE_SIZE;
+        ed.draft.background = Some(backdrop.id.into());
         ed.rebuild(&app._menu_handler, ed.preview.inner, &app.vivi_layout.parts);
         v.layer_back = None;
         v.dirty = true;

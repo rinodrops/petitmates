@@ -258,7 +258,7 @@ pub fn ground(cfg: &AssemblyConfig, inner: InnerRect, parts: &PartCatalog, x: f6
     let Some(bank) = &cfg.bank else {
         return sand as f64;
     };
-    let t = ((x / inner.w as f64 - bank.start_fraction)
+    let t = ((bank.from_pool_side(x / inner.w as f64) - bank.start_fraction)
         / (bank.crest_fraction - bank.start_fraction).max(0.001))
     .clamp(0., 1.);
     bank.sand_px.unwrap_or(sand) as f64 + bank.rise_px as f64 * t * t * (3. - 2. * t)
@@ -290,6 +290,27 @@ pub fn terrain(
         3 => bank.rise_px = (cm * PX_PER_CM).round() as u32,
         _ => return,
     }
+    follow_ground(cfg, &old, inner, parts);
+}
+
+pub fn set_pool_side(cfg: &mut AssemblyConfig, inner: InnerRect, parts: &PartCatalog, right: bool) {
+    let old = cfg.clone();
+    let Some(bank) = cfg.bank.as_mut() else {
+        return;
+    };
+    if bank.pool_on_right == right {
+        return;
+    }
+    bank.pool_on_right = right;
+    follow_ground(cfg, &old, inner, parts);
+}
+
+fn follow_ground(
+    cfg: &mut AssemblyConfig,
+    old: &AssemblyConfig,
+    inner: InnerRect,
+    parts: &PartCatalog,
+) {
     for (i, inst) in old
         .instances
         .iter()
@@ -301,10 +322,11 @@ pub fn terrain(
         };
         let pose = instance_pose(inner, inst, p);
         let center = pose.left + pose.sw / 2. - inner.x as f64;
-        let old_h = ground(&old, inner, parts, center);
+        let old_h = ground(old, inner, parts, center);
         // Preset props can be partly embedded in the bank.
         if (inst.y - old_h).abs() < 30. {
-            cfg.instances[i].y = (inst.y + ground(cfg, inner, parts, center) - old_h).max(0.);
+            let offset = inst.y - old_h;
+            cfg.instances[i].y = ground(cfg, inner, parts, center) + offset;
         }
     }
 }
@@ -318,6 +340,51 @@ mod tests {
         layout::{LayoutLoader, assemble},
     };
     use std::rc::Rc;
+
+    #[test]
+    fn right_pool_round_trip_preserves_placements_and_routes() {
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
+        let inner = inner_rect(habitat::logical_width(120), 416);
+        let left = loader.cage(inner);
+        let parts = &loader.parts;
+        let original = loader.current.clone();
+        let mut draft = original.clone();
+        let count = || super::super::occupancy::WALK_BUILDS.with(|n| n.get());
+        let before = count();
+        set_pool_side(&mut draft, inner, parts, true);
+        let preview = assemble(inner, &draft, parts, Some(&left), None);
+        assert_eq!(count(), before);
+        assert!(Rc::ptr_eq(&preview.occupancy, &left.occupancy));
+        assert_eq!(preview.waterline, left.waterline);
+        assert!(preview.water_bounds.start > left.water_bounds.start);
+        for x in [12., 380., 650., 1100.] {
+            assert!(
+                (ground(&draft, inner, parts, x)
+                    - ground(&original, inner, parts, inner.w as f64 - x))
+                .abs()
+                    < 1e-8
+            );
+        }
+        let right = assemble(inner, &draft, parts, None, preview.bank.as_ref());
+        assert_eq!(count(), before + 1);
+        for (species, fraction) in [("pond_turtle", 0.70), ("bearded_dragon", 0.18)] {
+            assert!(
+                editor_foothold(
+                    &right,
+                    species,
+                    inner.x as f64 + fraction * inner.w as f64,
+                    Habitat::Pond
+                )
+                .is_some(),
+                "{species}"
+            );
+        }
+        let mut saved: AssemblyConfig = toml::from_str(&toml::to_string(&draft).unwrap()).unwrap();
+        saved.clamp();
+        assert_eq!(saved, draft);
+        set_pool_side(&mut saved, inner, parts, false);
+        assert_eq!(saved, original);
+    }
 
     #[test]
     fn preview_keeps_walk_surfaces_and_apply_refreshes_only_geometry() {

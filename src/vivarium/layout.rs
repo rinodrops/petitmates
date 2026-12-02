@@ -183,9 +183,12 @@ fn default_scale() -> f64 {
 }
 
 impl Instance {
-    fn clamp(&mut self) {
+    fn clamp(&mut self, has_bank: bool) {
         self.x = self.x.max(0.0);
-        self.y = self.y.max(0.0);
+        // Bank props may be embedded slightly below the bottom of a shallow bed.
+        if !has_bank || self.mount != Mount::Floor {
+            self.y = self.y.max(0.0);
+        }
         self.scale = self.scale.clamp(0.5, 1.5);
         self.angle_deg = self.angle_deg.clamp(-180.0, 180.0);
     }
@@ -226,6 +229,8 @@ impl WaterSpec {
 /// A cross-section of the substrate, measured from pool bottom to dry crest.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct BankSpec {
+    #[serde(default)]
+    pub pool_on_right: bool,
     pub start_fraction: f64,
     pub crest_fraction: f64,
     pub rise_px: u32,
@@ -234,6 +239,10 @@ pub struct BankSpec {
 }
 
 impl BankSpec {
+    pub fn from_pool_side(&self, fraction: f64) -> f64 {
+        if self.pool_on_right { 1.0 - fraction } else { fraction }
+    }
+
     fn bake(&self, inner: InnerRect, sand: &Part) -> std::rc::Rc<(Part, Pose)> {
         let thickness = self.sand_px.unwrap_or(sand.dest_h).clamp(1, inner.h.max(1));
         let rise = self.rise_px.min(inner.h.saturating_sub(thickness));
@@ -245,7 +254,7 @@ impl BankSpec {
         let start = self.start_fraction.clamp(0.0, 1.0);
         let run = (self.crest_fraction.clamp(start, 1.0) - start).max(1.0 / w as f64);
         for x in 0..iw {
-            let t = (((x as f64 + 0.5) / iw as f64 - start) / run).clamp(0.0, 1.0);
+            let t = ((self.from_pool_side((x as f64 + 0.5) / iw as f64) - start) / run).clamp(0.0, 1.0);
             let height = rise as f64 * t * t * (3.0 - 2.0 * t);
             let first = ((rise as f64 - height) * density as f64).round() as u32;
             for y in first..ih {
@@ -367,10 +376,20 @@ fn hardcoded_assembly() -> AssemblyConfig {
 }
 
 impl AssemblyConfig {
+    pub fn water_bounds(&self, inner: InnerRect) -> std::ops::Range<f64> {
+        let range = self.water.bounds(inner);
+        if self.bank.as_ref().is_some_and(|b| b.pool_on_right) {
+            let sum = (2 * inner.x + inner.w) as f64;
+            sum - range.end..sum - range.start
+        } else {
+            range
+        }
+    }
+
     pub fn clamp(&mut self) {
         self.water.clamp();
         for inst in &mut self.instances {
-            inst.clamp();
+            inst.clamp(self.bank.is_some());
         }
     }
 
@@ -707,7 +726,7 @@ impl LayoutLoader {
         } else if let Some(cage) = &mut self.resolved {
             let cage = std::rc::Rc::make_mut(cage);
             cage.waterline = ((cage.inner.y + cage.inner.h) as f64 - config.water.depth_px).max(cage.inner.y as f64);
-            cage.water_bounds = config.water.bounds(cage.inner);
+            cage.water_bounds = config.water_bounds(cage.inner);
             cage.clip_water_to_ground = config.water.span.is_some();
             cage.water_alpha = config.water.alpha;
             cage.water_fill.clone_from(&config.water.fill);
@@ -847,12 +866,12 @@ pub fn assemble(
         });
     }
     let pool_rest_x = assembly.bank.as_ref().and_then(|profile| {
-        let ramp = placed
-            .iter()
-            .find(|p| p.part_id == "shore_ramp" && p.pose.flip_x)?;
-        let toe = ramp.pose.left + ramp.pose.sw;
-        let shore = inner.x as f64 + inner.w as f64 * profile.start_fraction;
-        (toe < shore).then_some((toe + shore) * 0.5)
+        let shore = inner.x as f64 + inner.w as f64 * profile.from_pool_side(profile.start_fraction);
+        placed.iter().filter(|p| p.part_id == "shore_ramp").find_map(|ramp| {
+            let toe = if ramp.pose.flip_x { ramp.pose.left + ramp.pose.sw } else { ramp.pose.left };
+            let gap = if profile.pool_on_right { toe - shore } else { shore - toe };
+            (ramp.pose.flip_x != profile.pool_on_right && gap > 0.).then_some((toe + shore) * 0.5)
+        })
     });
     let (occ, mut floors) = match walk {
         Some(cage) => (cage.occupancy.clone(), cage.floors.clone()),
@@ -882,7 +901,7 @@ pub fn assemble(
         bank,
         turtle_landings,
         pool_rest_x,
-        water_bounds: assembly.water.bounds(inner),
+        water_bounds: assembly.water_bounds(inner),
         clip_water_to_ground: assembly.water.span.is_some(),
         waterline,
         water_fill: assembly.water.fill.clone(),
