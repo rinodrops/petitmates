@@ -924,7 +924,7 @@ fn present_vivarium(app: &mut AppState) {
     let has_mates = app.chars.iter().any(|c| c.affiliation == Affiliation::Vivarium);
     if !has_mates {
         if let Some(vivi) = app.vivarium.as_ref() {
-            if !vivi.dirty {
+            if !vivi.dirty && vivi.drawn_light == vivi.light {
                 return;
             }
         }
@@ -1060,8 +1060,8 @@ fn present_vivarium(app: &mut AppState) {
             &cage,
             &mates,
             t_sec,
+            vivi.light,
         );
-        vivi.light.paint_rim(&mut fb, cfg.backing_scale);
         vivi.drawn_light = vivi.light;
         if let Some(e) = &app.editor {
             e.outline(&mut fb, &cfg, parts);

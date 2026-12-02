@@ -231,7 +231,14 @@ impl Cage {
                 behind_shelter: *behind,
             })
             .collect::<Vec<_>>();
-        let mut fb = vivarium::composite_layers(
+        let light = unsafe {
+            let mut point = POINT { x: 0, y: 0 };
+            if GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 { DragLight::Held }
+            else if GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
+                && GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.hwnd { DragLight::Hover }
+            else { DragLight::Off }
+        };
+        let fb = vivarium::composite_layers(
             cfg,
             &self.look,
             &layers.back,
@@ -241,15 +248,8 @@ impl Cage {
             &cage,
             &mates,
             time,
+            light,
         );
-        let light = unsafe {
-            let mut point = POINT { x: 0, y: 0 };
-            if GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 { DragLight::Held }
-            else if GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
-                && GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.hwnd { DragLight::Hover }
-            else { DragLight::Off }
-        };
-        light.paint_rim(&mut fb, dpi);
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         let rect = self.rect();
         unsafe {
