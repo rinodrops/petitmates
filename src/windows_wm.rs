@@ -66,6 +66,22 @@ impl ScreenInfo {
 
 // ---- Screen info ----
 
+/// A stationary layered window can keep its old window DPI after a display
+/// scale change. Read the effective DPI from its monitor on the UI thread.
+pub fn window_dpi(hwnd: HWND) -> u32 {
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let (mut x, mut y) = (0, 0);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) == 0 && x > 0 {
+            x
+        } else {
+            GetDpiForWindow(hwnd).max(96)
+        }
+    }
+}
+
 pub fn screen_info() -> ScreenInfo {
     unsafe {
         let w = GetSystemMetrics(SM_CXSCREEN) as f64;

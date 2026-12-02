@@ -480,6 +480,13 @@ pub fn load_part_catalog() -> PartCatalog {
         parts.insert("wood1".into(), p);
     }
     let root = prop_root();
+    #[cfg(windows)]
+    if !root.is_dir() {
+        for &(id, spec, png) in crate::windows_assets::embedded::VIVARIUM_PARTS {
+            if let Some(part) = parse_part(id, spec, png) { parts.insert(id.into(), part); }
+        }
+        return parts;
+    }
     if let Ok(entries) = std::fs::read_dir(&root) {
         for ent in entries.flatten() {
             let path = ent.path();

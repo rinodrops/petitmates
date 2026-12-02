@@ -883,7 +883,7 @@ fn present_vivarium(app: &mut AppState) {
             continue;
         }
         let sr = ch.resident.sprite(ch.facing);
-        let (nsw, nsh) = ch.assets.native_size(&sr.name);
+        let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;
         }
@@ -922,7 +922,7 @@ fn present_vivarium(app: &mut AppState) {
             continue;
         }
         let sr = ch.resident.sprite(ch.facing);
-        let (nsw, nsh) = ch.assets.native_size(&sr.name);
+        let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;
         }
@@ -937,7 +937,7 @@ fn present_vivarium(app: &mut AppState) {
         let foot_y = ch.resident.drawing_foot(&cage, ch.vivi_x, ch.vivi_y, ch.facing, t_sec);
         let angle = ch.resident.walking_angle(&cage, ch.vivi_x);
         let Some((sw, sh, rgba, fx, fy)) =
-            ch.assets.cage_rgba(&sr.name, sr.mirror, dw, dh, angle)
+            ch.assets.cage.cage_rgba(&sr.name, sr.mirror, dw, dh, angle)
         else {
             continue;
         };

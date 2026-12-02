@@ -2,6 +2,7 @@
 
 pub(crate) mod backdrops;
 pub mod habitat;
+pub(crate) mod sprites;
 #[cfg(target_os = "macos")]
 pub mod edit;
 mod compose;
@@ -105,7 +106,7 @@ pub struct VivariumConfig {
     pub origin_y: Option<f64>,
     pub grid: u32,
     pub back: BackConfig,
-    /// Device pixels per point. Runtime-only (macOS backingScaleFactor; Windows 1.0).
+    /// Device pixels per point. Runtime-only (macOS backingScaleFactor; Windows per-window DPI / 96).
     #[serde(skip, default = "default_backing_scale")]
     pub backing_scale: f64,
 }

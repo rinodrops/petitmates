@@ -79,6 +79,17 @@ fn main() {
         code.push_str("}\n\n");
     }
 
+    let prop_root = base.join("vivarium/prop");
+    println!("cargo:rerun-if-changed={}", prop_root.display());
+    let mut dirs: Vec<_> = std::fs::read_dir(prop_root).unwrap().map(|e| e.unwrap().path())
+        .filter(|p| p.join("part.toml").is_file()).collect();
+    dirs.sort();
+    code.push_str("pub const VIVARIUM_PARTS: &[(&str, &str, &[u8])] = &[\n");
+    for dir in dirs {
+        code.push_str(&format!("({:?}, include_str!({:?}), include_bytes!({:?})),\n",
+            dir.file_name().unwrap().to_str().unwrap(), dir.join("part.toml"), dir.join("sprite.png")));
+    }
+    code.push_str("];\n");
     std::fs::write(out_path, code).unwrap();
 
     // ----------------------------------------------------------------
