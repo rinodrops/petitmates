@@ -5,6 +5,8 @@
 //! White is only Fresnel / specular on the lips. Backdrop blur is CGS on the
 //! window (see `LookConfig::blur`), not a CPU frost of this framebuffer.
 
+use crate::drag_light::DragLight;
+
 use super::{
     inner_rect, resolve_layout, BackKind, CageLayout, Layer, LookConfig, PartCatalog,
     VivariumConfig, WALL_GLASS_H, WALL_GLASS_W,
@@ -57,7 +59,7 @@ pub fn compose(
     let cage = resolve_layout(inner, assembly, parts);
     let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts);
     over_layer(&mut back, &prop_back);
-    composite_layers(cfg, look, &back, &glass, shelter.as_ref(), &prop_front, &cage, mates, 0.0)
+    composite_layers(cfg, look, &back, &glass, shelter.as_ref(), &prop_front, &cage, mates, 0.0, DragLight::Off)
 }
 
 /// Wallpaper + back pane, and glass-only. Rebuild when look or size changes.
@@ -207,6 +209,7 @@ pub fn composite_layers(
     cage: &CageLayout,
     mates: &[MateBlit<'_>],
     t_sec: f64,
+    light: DragLight,
 ) -> Framebuffer {
     let sx = back.w as f64 / cfg.logical_w.max(1) as f64;
     let sy = back.h as f64 / cfg.logical_h.max(1) as f64;
@@ -223,6 +226,7 @@ pub fn composite_layers(
     over_layer(&mut fb, prop_front);
     draw_water(&mut fb, cfg, cage, t_sec, sx, sy);
     over_layer(&mut fb, glass);
+    reflect_panes(&mut fb, sx, sy, light);
     let radius = (7.0 * sx.min(sy)).max(3.0);
     apply_round_corners(&mut fb, radius);
     stroke_silhouette(&mut fb, radius, look.outline_width, look.outline);
@@ -413,6 +417,36 @@ pub fn rotate_rgba_about_foot(
     (rw, rh, out, foot_x, foot_y)
 }
 
+fn wall_thickness(sx: f64, sy: f64) -> (f64, f64) {
+    ((WALL_GLASS_W as f64 * sx).max(2.0), (WALL_GLASS_H as f64 * sy).max(2.0))
+}
+
+/// Reflect cool light through the thickness of the glass. Keep the existing
+/// specular lips visible and leave final corner clipping to the compositor.
+fn reflect_panes(fb: &mut Framebuffer, sx: f64, sy: f64, light: DragLight) {
+    let (r, g, b, a) = match light {
+        DragLight::Off => return,
+        DragLight::Hover => (178, 235, 249, 90),
+        DragLight::Held | DragLight::Landing => (216, 247, 255, 169),
+    };
+    let (width, height) = wall_thickness(sx, sy);
+    // draw_glass classifies pixel centers (coordinate + 0.5).
+    let edge = |v: f64| (v - 0.5).ceil() as u32;
+    let left_end = edge(width).min(fb.w);
+    let right_start = edge(fb.w as f64 - width).max(left_end);
+    let bottom_start = edge(fb.h as f64 - height);
+    for y in 0..bottom_start {
+        for x in (0..left_end).chain(right_start..fb.w) {
+            over(fb, x, y, r, g, b, a);
+        }
+    }
+    for y in bottom_start..fb.h {
+        for x in 0..fb.w {
+            over(fb, x, y, r, g, b, a);
+        }
+    }
+}
+
 /// Thin face: ~5% turquoise absorption. Thick walls: deeper teal.
 /// White is lips / specular only, encoded so premul-over-desktop lightens.
 fn draw_glass(fb: &mut Framebuffer, cfg: &VivariumConfig, look: &LookConfig, sx: f64, sy: f64) {
@@ -421,8 +455,7 @@ fn draw_glass(fb: &mut Framebuffer, cfg: &VivariumConfig, look: &LookConfig, sx:
     let iy0 = (inner.y as f64 * sy).floor();
     let ix1 = ((inner.x + inner.w) as f64 * sx).ceil();
     let iy1 = ((inner.y + inner.h) as f64 * sy).ceil();
-    let wall_w = (WALL_GLASS_W as f64 * sx).max(2.0);
-    let wall_h = (WALL_GLASS_H as f64 * sy).max(2.0);
+    let (wall_w, wall_h) = wall_thickness(sx, sy);
     let top_h = (super::TOP_EDGE_H as f64 * sy).max(1.0);
     let face_falloff = (22.0 * sx).max(8.0);
     let spec_x = ix0 + (ix1 - ix0) * look.front.spec_x;
@@ -772,6 +805,35 @@ mod tests {
         let a = fb.rgba[i + 3] as u16;
         let pr = (fb.rgba[i] as u16 * a) / 255;
         (pr + dst as u16 * (255 - a) / 255) as u8
+    }
+
+    #[test]
+    fn reflection_fills_all_three_panes_once_and_preserves_the_front_and_lid() {
+        for scale in [0.75, 0.78125, 1.0, 1.125, 1.5, 2.0] {
+            let w = 161;
+            let h = 79;
+            let base = Framebuffer { w, h, rgba: [25, 84, 95, 255].repeat((w * h) as usize) };
+            let mut hover = base.clone();
+            let mut held = base.clone();
+            reflect_panes(&mut hover, scale, scale, DragLight::Hover);
+            reflect_panes(&mut held, scale, scale, DragLight::Held);
+            let (width, height) = wall_thickness(scale, scale);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = idx(&base, x, y);
+                    let xf = f64::from(x) + 0.5;
+                    let yf = f64::from(y) + 0.5;
+                    if xf < width || xf >= f64::from(w) - width || yf >= f64::from(h) - height {
+                        assert!(hover.rgba[i] > base.rgba[i] && held.rgba[i] > hover.rgba[i]);
+                        assert_eq!(hover.rgba[i..i + 4], hover.rgba[..4]);
+                        assert_eq!(held.rgba[i..i + 4], held.rgba[..4]);
+                    } else {
+                        assert_eq!(base.rgba[i..i + 4], hover.rgba[i..i + 4]);
+                        assert_eq!(base.rgba[i..i + 4], held.rgba[i..i + 4]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

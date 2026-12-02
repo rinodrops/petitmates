@@ -1,5 +1,6 @@
 //! The Win32 cage owns a layered window. Resident physics stays in cage-logical pixels.
 use super::*;
+use crate::vivarium::drag::{ResidentDrag, ResidentPose};
 use crate::vivarium::{self, Framebuffer, LayoutLoader, LookConfig, VivariumConfig, habitat};
 pub(super) const ENTER: usize = 8;
 pub(super) const LEAVE: usize = 9;
@@ -19,6 +20,7 @@ struct Layers {
 }
 
 pub(super) struct Cage {
+    residents: ResidentDrag,
     hwnd: HWND,
     cfg: VivariumConfig,
     layout: LayoutLoader,
@@ -30,8 +32,64 @@ pub(super) struct Cage {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_NCHITTEST if GetAsyncKeyState(VK_CONTROL as i32) < 0 => HTCAPTION as isize,
+            WM_NCHITTEST if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
+                let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+                ScreenToClient(hwnd, &mut pt);
+                let resident = APP.with(|cell| {
+                    let Ok(state) = cell.try_borrow() else { return true };
+                    state.as_ref().and_then(|app| app.cage.as_ref()).is_some_and(|c| c.pick((pt.x, pt.y)).is_some())
+                });
+                if resident { HTCLIENT as isize } else { HTCAPTION as isize }
+            }
+            WM_LBUTTONDOWN if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
+                let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                let started = APP.with(|cell| {
+                    let Ok(mut state) = cell.try_borrow_mut() else { return false };
+                    let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) else { return false };
+                    c.pick(pt).is_some_and(|id| c.residents.begin(id, pt))
+                });
+                if started { SetCapture(hwnd); }
+                else { return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, GetMessagePos() as isize); }
+                0
+            }
+            WM_MOUSEMOVE | WM_LBUTTONUP if GetCapture() == hwnd && GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 => {
+                let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                APP.with(|cell| {
+                    let Ok(mut state) = cell.try_borrow_mut() else { return };
+                    let Some(app) = state.as_mut() else { return };
+                    let Some(c) = &mut app.cage else { return };
+                    let (w, h) = (c.cfg.logical_w, c.cfg.logical_h);
+                    let (pw, ph) = c.cfg.pixel_size();
+                    let sx = pw as f64 / w as f64;
+                    let inner = vivarium::inner_rect(w, h);
+                    c.residents.move_to(pt, inner, sx, ph as f64 / h as f64);
+                    if msg != WM_LBUTTONUP { return; }
+                    let Some((id, preferred)) = c.residents.finish(sx) else { return };
+                    let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd as usize == id) else { return };
+                    let Some(occ) = &mut ch.occupant else { return };
+                    if let Some(foot) = habitat::foothold(&c.layout.cage(inner), ch.species, preferred) {
+                        (occ.x, occ.y) = foot;
+                        occ.behavior = Default::default();
+                    }
+                });
+                if msg == WM_LBUTTONUP { ReleaseCapture(); }
+                0
+            }
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                APP.with(|cell| {
+                    if let Ok(mut state) = cell.try_borrow_mut() {
+                        if let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) {
+                            c.residents.cancel();
+                        }
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_NCHITTEST => HTTRANSPARENT as isize,
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (msg == WM_ENTERSIZEMOVE) as isize);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
             WM_DPICHANGED => {
                 let r = &*(lp as *const RECT);
@@ -97,6 +155,7 @@ impl Cage {
             cfg.back.opacity = if name.is_empty() { 0. } else { 1. };
         }
         Some(Self {
+            residents: ResidentDrag::default(),
             hwnd,
             cfg,
             layout,
@@ -104,6 +163,11 @@ impl Cage {
             layers: None,
             last_draw: None,
         })
+    }
+
+    fn pick(&self, pt: (i32, i32)) -> Option<usize> {
+        let layers = self.layers.as_ref()?;
+        self.residents.pick(pt, Some(&layers.front), layers.shelter.as_ref())
     }
 
     fn rect(&self) -> RECT {
@@ -124,8 +188,11 @@ impl Cage {
         }
         self.last_draw = Some(now);
         unsafe {
+            if self.residents.captured().is_some() && GetCapture() != self.hwnd {
+                self.residents.cancel();
+            }
             let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
-            let interactive = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+            let interactive = GetAsyncKeyState(VK_CONTROL as i32) < 0 || self.residents.captured().is_some() || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0;
             if interactive == (style & WS_EX_TRANSPARENT != 0) {
                 SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style ^ WS_EX_TRANSPARENT) as i32);
             }
@@ -134,6 +201,7 @@ impl Cage {
         if self.cfg.backing_scale != dpi {
             self.cfg.backing_scale = dpi;
             self.layers = None;
+            self.residents.cancel();
             let (width, height) = self.cfg.pixel_size();
             unsafe {
                 SetWindowPos(
@@ -155,6 +223,11 @@ impl Cage {
             let (props, shelter, front) =
                 vivarium::bake_prop_layers(cfg, &cage, &self.layout.parts);
             vivarium::over_layer(&mut back, &props);
+            // Windows hit-tests layered windows by alpha. Keep clear glass
+            // pickable under Ctrl; WS_EX_TRANSPARENT handles ordinary clicks.
+            for pixel in back.rgba.chunks_exact_mut(4) {
+                pixel[3] = pixel[3].max(1);
+            }
             Layers {
                 back,
                 glass,
@@ -175,16 +248,18 @@ impl Cage {
             let Some(occ) = &mut ch.occupant else {
                 continue;
             };
-            occ.behavior.tick(
-                ch.species,
-                &cage,
-                &mut occ.x,
-                &mut occ.y,
-                &mut ch.facing,
-                dt.min(0.3),
-                daylight,
-                &mut rng,
-            );
+            if self.residents.captured() != Some(ch.hwnd as usize) {
+                occ.behavior.tick(
+                    ch.species,
+                    &cage,
+                    &mut occ.x,
+                    &mut occ.y,
+                    &mut ch.facing,
+                    dt.min(0.3),
+                    daylight,
+                    &mut rng,
+                );
+            }
             let sr = occ.behavior.sprite(ch.facing);
             let assets = &ch.assets;
             let (nw, nh) = assets.cage.native_size(&sr.name);
@@ -207,21 +282,28 @@ impl Cage {
                 .drawing_foot(&cage, occ.x, occ.y, ch.facing, time);
             let x = (occ.x * sx - fx).round() as i32;
             let y = (foot * sy - fy).round() as i32;
-            poses.push((x, y, w, h, pixels, occ.behavior.behind_shelter()));
+            poses.push(ResidentPose { id: ch.hwnd as usize, x, y, w, h, rgba: pixels,
+                behind: occ.behavior.behind_shelter(), foot_x: occ.x });
         }
-        let mates = poses
-            .iter()
-            .map(|(x, y, w, h, pixels, behind)| vivarium::MateBlit {
-                x: *x,
-                y: *y,
-                w: *w,
-                h: *h,
-                src_w: *w,
-                src_h: *h,
-                rgba: pixels,
-                behind_shelter: *behind,
-            })
-            .collect::<Vec<_>>();
+        let moving_cage = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 };
+        let mut point = POINT { x: 0, y: 0 };
+        let over = unsafe {
+            !moving_cage && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
+                && GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.hwnd
+        };
+        let pointer = over.then(|| {
+            unsafe { ScreenToClient(self.hwnd, &mut point); }
+            (point.x, point.y)
+        });
+        let poses = self.residents.frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
+        let light = if moving_cage {
+            DragLight::Held
+        } else if over && self.residents.hover.is_none() && self.residents.captured().is_none() {
+            DragLight::Hover
+        } else {
+            DragLight::Off
+        };
+        let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
         let fb = vivarium::composite_layers(
             cfg,
             &self.look,
@@ -232,6 +314,7 @@ impl Cage {
             &cage,
             &mates,
             time,
+            light,
         );
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         let rect = self.rect();

@@ -764,6 +764,8 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
     let Some(v) = app.vivarium.as_mut() else {
         return;
     };
+    v.residents.cancel();
+    v.resident_dirty = true;
     let ja = app.lang == "ja";
     let panel = unsafe {
         NSPanel::initWithContentRect_styleMask_backing_defer(
