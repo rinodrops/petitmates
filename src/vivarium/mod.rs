@@ -3,6 +3,7 @@
 pub(crate) mod backdrops;
 pub mod habitat;
 pub(crate) mod drag;
+pub(crate) mod transfer;
 pub(crate) mod sprites;
 #[cfg(target_os = "macos")]
 pub mod edit;

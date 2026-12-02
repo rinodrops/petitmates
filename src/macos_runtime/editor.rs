@@ -757,6 +757,7 @@ pub fn background(cfg: &mut VivariumConfig, name: &str) {
 }
 
 pub fn open(app: &mut AppState, mt: MainThreadMarker) {
+    cancel_transfer(app);
     if let Some(ed) = &app.editor {
         ed.panel.makeKeyAndOrderFront(None);
         return;

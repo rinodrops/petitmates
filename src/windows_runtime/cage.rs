@@ -1,5 +1,18 @@
 //! The Win32 cage owns a layered window. Resident physics stays in cage-logical pixels.
 use super::*;
+use crate::vivarium::{
+    Affiliation,
+    transfer::{Destination, Transfer},
+};
+// WindowFromPoint sends WM_NCHITTEST synchronously. Ignore the held sprite
+// only while probing the window beneath it, including after Ctrl is released.
+thread_local! {
+    static PICK_THROUGH: std::cell::Cell<HWND> = const { std::cell::Cell::new(ptr::null_mut()) };
+}
+pub(super) fn ignoring_pet(hwnd: HWND) -> bool {
+    PICK_THROUGH.with(|w| w.get() == hwnd)
+}
+
 use crate::vivarium::drag::{ResidentDrag, ResidentPose};
 use crate::vivarium::{self, Framebuffer, LayoutLoader, LookConfig, VivariumConfig, habitat};
 pub(super) const ENTER: usize = 8;
@@ -20,6 +33,7 @@ struct Layers {
 }
 
 pub(super) struct Cage {
+    transfer: Option<Transfer>,
     residents: ResidentDrag,
     hwnd: HWND,
     cfg: VivariumConfig,
@@ -32,6 +46,7 @@ pub(super) struct Cage {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCHITTEST if PICK_THROUGH.with(|w| !w.get().is_null()) => HTCLIENT as LRESULT,
             WM_NCHITTEST if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
                 ScreenToClient(hwnd, &mut pt);
@@ -44,32 +59,37 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_LBUTTONDOWN if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
                 let started = APP.with(|cell| {
-                    let Ok(mut state) = cell.try_borrow_mut() else { return false };
-                    let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) else { return false };
-                    c.pick(pt).is_some_and(|id| c.residents.begin(id, pt))
+                    let Ok(mut state) = cell.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) else {
+                        return false;
+                    };
+                    let Some(id) = c.pick(pt) else { return false };
+                    if !c.residents.begin(id, pt) {
+                        return false;
+                    }
+                    let anchor = c.residents.grab_anchor().unwrap();
+                    c.transfer = Some(Transfer::new(id, Affiliation::Vivarium, anchor));
+                    true
                 });
                 if started { SetCapture(hwnd); }
                 else { return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, GetMessagePos() as isize); }
                 0
             }
-            WM_MOUSEMOVE | WM_LBUTTONUP if GetCapture() == hwnd && GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 => {
-                let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+            WM_MOUSEMOVE | WM_LBUTTONUP
+                if GetCapture() == hwnd && GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 =>
+            {
+                let mut pt = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                ClientToScreen(hwnd, &mut pt);
                 APP.with(|cell| {
-                    let Ok(mut state) = cell.try_borrow_mut() else { return };
-                    let Some(app) = state.as_mut() else { return };
-                    let Some(c) = &mut app.cage else { return };
-                    let (w, h) = (c.cfg.logical_w, c.cfg.logical_h);
-                    let (pw, ph) = c.cfg.pixel_size();
-                    let sx = pw as f64 / w as f64;
-                    let inner = vivarium::inner_rect(w, h);
-                    c.residents.move_to(pt, inner, sx, ph as f64 / h as f64);
-                    if msg != WM_LBUTTONUP { return; }
-                    let Some((id, preferred)) = c.residents.finish(sx) else { return };
-                    let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd as usize == id) else { return };
-                    let Some(occ) = &mut ch.occupant else { return };
-                    if let Some(foot) = habitat::foothold(&c.layout.cage(inner), ch.species, preferred) {
-                        (occ.x, occ.y) = foot;
-                        occ.behavior = Default::default();
+                    if let Ok(mut state) = cell.try_borrow_mut() {
+                        if let Some(app) = state.as_mut() {
+                            drag(app, hwnd, pt, msg == WM_LBUTTONUP);
+                        }
                     }
                 });
                 if msg == WM_LBUTTONUP { ReleaseCapture(); }
@@ -78,8 +98,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_CANCELMODE | WM_CAPTURECHANGED => {
                 APP.with(|cell| {
                     if let Ok(mut state) = cell.try_borrow_mut() {
-                        if let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) {
-                            c.residents.cancel();
+                        if let Some(app) = state.as_mut() {
+                            cancel(app, hwnd);
                         }
                     }
                 });
@@ -155,6 +175,7 @@ impl Cage {
             cfg.back.opacity = if name.is_empty() { 0. } else { 1. };
         }
         Some(Self {
+            transfer: None,
             residents: ResidentDrag::default(),
             hwnd,
             cfg,
@@ -165,11 +186,51 @@ impl Cage {
         })
     }
 
+    pub(super) fn begin_desktop(&mut self, hwnd: HWND, anchor: (f64, f64)) {
+        self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
+    }
+    pub(super) fn carrying(&self, hwnd: HWND) -> bool {
+        self.transfer
+            .is_some_and(|t| t.moved && t.id == hwnd as usize)
+    }
+    fn owner(&self, t: Transfer) -> HWND {
+        if t.source == Affiliation::Desktop {
+            t.id as HWND
+        } else {
+            self.hwnd
+        }
+    }
     fn pick(&self, pt: (i32, i32)) -> Option<usize> {
         let layers = self.layers.as_ref()?;
         self.residents.pick(pt, Some(&layers.front), layers.shelter.as_ref())
     }
 
+    fn restore(&mut self, chars: &mut [CharState]) {
+        let Some(t) = self.transfer.take() else {
+            return;
+        };
+        self.residents.cancel();
+        unsafe {
+            if GetCapture() == self.owner(t) {
+                ReleaseCapture();
+            }
+        }
+        if let Some(ch) = chars.iter_mut().find(|ch| ch.hwnd as usize == t.id) {
+            ch.drag_offset = None;
+            ch.drag_moved = false;
+            ch.snap_highlight = false;
+            if let Some((state, surface, pos)) = ch.drag_origin.take() {
+                ch.anim_state = state;
+                ch.surface = surface;
+                ch.char_pos = pos;
+            } else if ch.occupant.is_some() {
+                unsafe {
+                    ShowWindow(ch.hwnd, SW_HIDE);
+                }
+                ch.visible = false;
+            }
+        }
+    }
     fn rect(&self) -> RECT {
         unsafe {
             let mut r = mem::zeroed();
@@ -188,8 +249,10 @@ impl Cage {
         }
         self.last_draw = Some(now);
         unsafe {
-            if self.residents.captured().is_some() && GetCapture() != self.hwnd {
-                self.residents.cancel();
+            if self.transfer.is_some_and(|t| {
+                GetCapture() != self.owner(t) || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+            }) {
+                self.restore(chars);
             }
             let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
             let interactive = GetAsyncKeyState(VK_CONTROL as i32) < 0 || self.residents.captured().is_some() || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0;
@@ -201,7 +264,7 @@ impl Cage {
         if self.cfg.backing_scale != dpi {
             self.cfg.backing_scale = dpi;
             self.layers = None;
-            self.residents.cancel();
+            self.restore(chars);
             let (width, height) = self.cfg.pixel_size();
             unsafe {
                 SetWindowPos(
@@ -244,7 +307,7 @@ impl Cage {
             .as_secs_f64();
         let mut poses = Vec::new();
         let mut rng = rand::rng();
-        for ch in chars {
+        for ch in chars.iter_mut() {
             let Some(occ) = &mut ch.occupant else {
                 continue;
             };
@@ -295,7 +358,9 @@ impl Cage {
             unsafe { ScreenToClient(self.hwnd, &mut point); }
             (point.x, point.y)
         });
-        let poses = self.residents.frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
+        let mut poses =
+            self.residents
+                .frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
         let light = if moving_cage {
             DragLight::Held
         } else if over && self.residents.hover.is_none() && self.residents.captured().is_none() {
@@ -303,8 +368,27 @@ impl Cage {
         } else {
             DragLight::Off
         };
+        if let Some(t) = self.transfer.filter(|t| t.moved) {
+            if !t.inside() {
+                poses.retain(|p| p.id != t.id);
+            }
+            if let Some(ch) = chars.iter().find(|ch| ch.hwnd as usize == t.id) {
+                let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+                if let Some(mut p) = t.incoming(
+                    cfg,
+                    ch.species,
+                    &ch.assets.cage,
+                    ch.assets.canonical_width,
+                    &sr.name,
+                    sr.mirror,
+                ) {
+                    self.residents.light_pose(&mut p, DragLight::Held);
+                    poses.push(p);
+                }
+            }
+        }
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
-        let fb = vivarium::composite_layers(
+        let mut fb = vivarium::composite_layers(
             cfg,
             &self.look,
             &layers.back,
@@ -316,6 +400,9 @@ impl Cage {
             time,
             light,
         );
+        if let Some(t) = self.transfer {
+            t.mark_foothold(&mut fb, cfg);
+        }
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         let rect = self.rect();
         unsafe {
@@ -332,11 +419,165 @@ impl Cage {
     }
 }
 
+pub(super) fn cancel(app: &mut AppState, hwnd: HWND) -> bool {
+    let Some(c) = &mut app.cage else { return false };
+    if !c.transfer.is_some_and(|t| c.owner(t) == hwnd) {
+        return false;
+    }
+    c.restore(&mut app.chars);
+    true
+}
+
+pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) -> bool {
+    let Some(c) = &mut app.cage else { return false };
+    let Some(mut t) = c.transfer.filter(|t| c.owner(*t) == owner) else {
+        return false;
+    };
+    let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd as usize == t.id) else {
+        c.transfer = None;
+        return false;
+    };
+    if release && !t.moved {
+        c.restore(&mut app.chars);
+        return true;
+    }
+    let r = c.rect();
+    let sx = (r.right - r.left).max(1) as f64 / c.cfg.logical_w as f64;
+    let sy = (r.bottom - r.top).max(1) as f64 / c.cfg.logical_h as f64;
+    let local = (pt.x - r.left, pt.y - r.top);
+    let logical = (local.0 as f64 / sx, local.1 as f64 / sy);
+    let visible = unsafe {
+        PtInRect(&r, pt) != 0 && {
+            let style = GetWindowLongW(c.hwnd, GWL_EXSTYLE);
+            let transparent = WS_EX_TRANSPARENT as i32;
+            if style & transparent != 0 {
+                SetWindowLongW(c.hwnd, GWL_EXSTYLE, style & !transparent);
+            }
+            PICK_THROUGH.with(|w| w.set(ch.hwnd));
+            let hit = WindowFromPoint(pt);
+            PICK_THROUGH.with(|w| w.set(ptr::null_mut()));
+            if style & transparent != 0 {
+                SetWindowLongW(c.hwnd, GWL_EXSTYLE, style);
+            }
+            hit == c.hwnd
+        }
+    };
+    let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
+    let layout = c.layout.cage(inner);
+    let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+    let (nw, _) = ch.assets.cage.native_size(&sr.name);
+    let off = (0.5 - t.anchor.0)
+        * vivarium::mate_logical_width(
+            nw,
+            habitat::body_size(ch.species),
+            ch.assets.canonical_width,
+        );
+    c.residents.move_to(local, inner, sx, sy);
+    let preferred = c.residents.held_foot_x(sx).unwrap_or(logical.0 + off);
+    t.update(&c.cfg, &layout, ch.species, logical, visible, preferred);
+    c.transfer = Some(t);
+    if t.inside() && t.source == Affiliation::Vivarium {
+        if ch.visible {
+            unsafe {
+                ShowWindow(ch.hwnd, SW_HIDE);
+            }
+            ch.visible = false;
+        }
+    } else {
+        let dpi = windows_wm::window_dpi(ch.hwnd);
+        if let Some(sprite) = ch.assets.sprite(&sr.name, sr.mirror, dpi) {
+            ch.dpi = dpi;
+            ch.char_pos = t.origin_at(
+                (pt.x as f64, pt.y as f64),
+                (sprite.w as f64, sprite.h as f64),
+            );
+            let (x, y) = ch.char_pos;
+            let alpha = if t.inside() { 0 } else { 255 };
+            let snap = !t.inside()
+                && windows_wm::find_drop_surface(
+                    x + sprite.w as f64 / 2.,
+                    y + sprite.h as f64,
+                    &app.win_cache.wins,
+                    &windows_wm::screen_info(),
+                )
+                .is_some();
+            let light = if snap {
+                DragLight::Landing
+            } else {
+                DragLight::Held
+            };
+            unsafe {
+                set_layered_content(
+                    ch.hwnd,
+                    sprite.pixels(light),
+                    sprite.w,
+                    sprite.h,
+                    x as i32,
+                    y as i32,
+                    alpha,
+                );
+                SetWindowPos(
+                    ch.hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+            }
+            ch.visible = true;
+        }
+    }
+    if release {
+        match t.destination {
+            Destination::Cage(Some(foot)) => {
+                c.transfer = None;
+                c.residents.cancel();
+                house_pet(ch, foot);
+            }
+            Destination::Cage(None) => c.restore(&mut app.chars),
+            Destination::Desktop => {
+                c.transfer = None;
+                c.residents.cancel();
+                ch.occupant = None;
+                ch.aquatic = None;
+                ch.anim_state = State::Grabbed;
+                release_desktop(ch);
+                ch.last_tick = Instant::now();
+            }
+        }
+    }
+    true
+}
+
+fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
+    ch.drag_origin = None;
+    ch.aquatic = None;
+    ch.snap_highlight = false;
+    ch.drag_moved = false;
+    ch.occupant = Some(Occupant {
+        x,
+        y,
+        behavior: Default::default(),
+    });
+    ch.visible = false;
+    ch.drag_offset = None;
+    ch.bubble_state = None;
+    unsafe {
+        ShowWindow(ch.hwnd, SW_HIDE);
+        if !ch.bubble_hwnd.is_null() {
+            ShowWindow(ch.bubble_hwnd, SW_HIDE);
+        }
+    }
+}
+
 pub(super) fn enter(app: &mut AppState) {
     if app.cage.is_none() {
         app.cage = Cage::open();
     }
     let Some(c) = &mut app.cage else { return };
+    c.restore(&mut app.chars);
     let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
     let layout = c.layout.cage(inner);
     for ch in &mut app.chars {
@@ -358,20 +599,7 @@ pub(super) fn enter(app: &mut AppState) {
         let Some((x, y)) = habitat::foothold(&layout, ch.species, preferred) else {
             continue;
         };
-        ch.occupant = Some(Occupant {
-            x,
-            y,
-            behavior: Default::default(),
-        });
-        ch.visible = false;
-        ch.drag_offset = None;
-        ch.bubble_state = None;
-        unsafe {
-            ShowWindow(ch.hwnd, SW_HIDE);
-            if !ch.bubble_hwnd.is_null() {
-                ShowWindow(ch.bubble_hwnd, SW_HIDE);
-            }
-        }
+        house_pet(ch, (x, y));
     }
     c.last_draw = None;
     c.tick(&mut app.chars);
@@ -389,7 +617,8 @@ pub(super) fn enter(app: &mut AppState) {
 }
 
 pub(super) fn leave(app: &mut AppState) {
-    let Some(c) = app.cage.take() else { return };
+    let Some(mut c) = app.cage.take() else { return };
+    c.restore(&mut app.chars);
     // Read the cage bounds in the caller's Free Roam coordinate space.
     let r = c.rect();
     for ch in &mut app.chars {
