@@ -251,11 +251,7 @@ fn fill_back(fb: &mut Framebuffer, cfg: &VivariumConfig) {
         return;
     }
     if cfg.back.kind == BackKind::Image {
-        let jpeg: &[u8] = match cfg.back.image.as_str() {
-            "sandstone_wall" => include_bytes!("../../assets/vivarium/backgrounds/sandstone_wall.jpg"),
-            "forest_floor" => include_bytes!("../../assets/vivarium/backgrounds/forest_floor.jpg"),
-            _ => return,
-        };
+        let Some(jpeg) = super::backdrops::ALL.iter().find(|b| b.id == cfg.back.image).and_then(|b| b.jpeg) else { return };
         let Ok(image) = image::load_from_memory(jpeg) else { return };
         let inner = inner_rect(cfg.logical_w, cfg.logical_h);
         let sx = fb.w as f64 / cfg.logical_w as f64;
@@ -940,8 +936,8 @@ mod tests {
         cfg.back.opacity = 1.0;
         let inner = inner_rect(cfg.logical_w, cfg.logical_h);
         let mut colors = Vec::new();
-        for name in ["sandstone_wall", "forest_floor"] {
-            cfg.back.image = name.into();
+        for backdrop in super::super::backdrops::ALL.iter().filter(|b| b.jpeg.is_some()) {
+            cfg.back.image = backdrop.id.into();
             let mut fb = Framebuffer { rgba: vec![0; 480*280*4], w: 480, h: 280 };
             fill_back(&mut fb, &cfg);
             assert_eq!(alpha_at(&fb, inner.x - 1, 150), 0);

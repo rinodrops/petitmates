@@ -233,6 +233,15 @@ pub fn transform(
     true
 }
 
+pub fn set_flipped(cfg: &mut AssemblyConfig, index: usize, flipped: bool) {
+    let group = cfg.instances[index].group;
+    for (i, inst) in cfg.instances.iter_mut().enumerate() {
+        if i == index || (group.is_some() && inst.group == group) {
+            inst.flip_x = flipped;
+        }
+    }
+}
+
 pub fn walk_changed(a: &AssemblyConfig, b: &AssemblyConfig, parts: &PartCatalog) -> bool {
     let solids = |cfg: &AssemblyConfig| {
         cfg.instances
@@ -258,7 +267,7 @@ pub fn ground(cfg: &AssemblyConfig, inner: InnerRect, parts: &PartCatalog, x: f6
     let Some(bank) = &cfg.bank else {
         return sand as f64;
     };
-    let t = ((x / inner.w as f64 - bank.start_fraction)
+    let t = ((bank.from_pool_side(x / inner.w as f64) - bank.start_fraction)
         / (bank.crest_fraction - bank.start_fraction).max(0.001))
     .clamp(0., 1.);
     bank.sand_px.unwrap_or(sand) as f64 + bank.rise_px as f64 * t * t * (3. - 2. * t)
@@ -290,6 +299,27 @@ pub fn terrain(
         3 => bank.rise_px = (cm * PX_PER_CM).round() as u32,
         _ => return,
     }
+    follow_ground(cfg, &old, inner, parts);
+}
+
+pub fn set_pool_side(cfg: &mut AssemblyConfig, inner: InnerRect, parts: &PartCatalog, right: bool) {
+    let old = cfg.clone();
+    let Some(bank) = cfg.bank.as_mut() else {
+        return;
+    };
+    if bank.pool_on_right == right {
+        return;
+    }
+    bank.pool_on_right = right;
+    follow_ground(cfg, &old, inner, parts);
+}
+
+fn follow_ground(
+    cfg: &mut AssemblyConfig,
+    old: &AssemblyConfig,
+    inner: InnerRect,
+    parts: &PartCatalog,
+) {
     for (i, inst) in old
         .instances
         .iter()
@@ -301,10 +331,11 @@ pub fn terrain(
         };
         let pose = instance_pose(inner, inst, p);
         let center = pose.left + pose.sw / 2. - inner.x as f64;
-        let old_h = ground(&old, inner, parts, center);
+        let old_h = ground(old, inner, parts, center);
         // Preset props can be partly embedded in the bank.
         if (inst.y - old_h).abs() < 30. {
-            cfg.instances[i].y = (inst.y + ground(cfg, inner, parts, center) - old_h).max(0.);
+            let offset = inst.y - old_h;
+            cfg.instances[i].y = ground(cfg, inner, parts, center) + offset;
         }
     }
 }
@@ -318,6 +349,51 @@ mod tests {
         layout::{LayoutLoader, assemble},
     };
     use std::rc::Rc;
+
+    #[test]
+    fn right_pool_round_trip_preserves_placements_and_routes() {
+        let mut loader = LayoutLoader::preset(Habitat::Pond);
+        let inner = inner_rect(habitat::logical_width(120), 416);
+        let left = loader.cage(inner);
+        let parts = &loader.parts;
+        let original = loader.current.clone();
+        let mut draft = original.clone();
+        let count = || super::super::occupancy::WALK_BUILDS.with(|n| n.get());
+        let before = count();
+        set_pool_side(&mut draft, inner, parts, true);
+        let preview = assemble(inner, &draft, parts, Some(&left), None);
+        assert_eq!(count(), before);
+        assert!(Rc::ptr_eq(&preview.occupancy, &left.occupancy));
+        assert_eq!(preview.waterline, left.waterline);
+        assert!(preview.water_bounds.start > left.water_bounds.start);
+        for x in [12., 380., 650., 1100.] {
+            assert!(
+                (ground(&draft, inner, parts, x)
+                    - ground(&original, inner, parts, inner.w as f64 - x))
+                .abs()
+                    < 1e-8
+            );
+        }
+        let right = assemble(inner, &draft, parts, None, preview.bank.as_ref());
+        assert_eq!(count(), before + 1);
+        for (species, fraction) in [("pond_turtle", 0.70), ("bearded_dragon", 0.18)] {
+            assert!(
+                editor_foothold(
+                    &right,
+                    species,
+                    inner.x as f64 + fraction * inner.w as f64,
+                    Habitat::Pond
+                )
+                .is_some(),
+                "{species}"
+            );
+        }
+        let mut saved: AssemblyConfig = toml::from_str(&toml::to_string(&draft).unwrap()).unwrap();
+        saved.clamp();
+        assert_eq!(saved, draft);
+        set_pool_side(&mut saved, inner, parts, false);
+        assert_eq!(saved, original);
+    }
 
     #[test]
     fn preview_keeps_walk_surfaces_and_apply_refreshes_only_geometry() {
@@ -370,6 +446,60 @@ mod tests {
         let mut drained = committed.clone();
         drained.waterline = (inner.y + inner.h) as f64;
         assert!(editor_foothold(&drained, "pond_turtle", 390., Habitat::Pond).is_none());
+    }
+
+    #[test]
+    fn flipping_a_placement_mirrors_its_anchors_and_only_invalidates_solid_geometry() {
+        let loader = LayoutLoader::preset(Habitat::Pond);
+        let mut cfg = loader.current.clone();
+        prepare(&mut cfg);
+        let parts = &loader.parts;
+        let inner = inner_rect(1280, 416);
+        let ramp = cfg
+            .instances
+            .iter()
+            .position(|i| i.part == "shore_ramp")
+            .unwrap();
+        let copy = add(&mut cfg, "shore_ramp", parts).unwrap();
+        let original = cfg.clone();
+        let before = assemble(inner, &original, parts, None, None);
+        assert!(cfg.instances[ramp].flip_x);
+        set_flipped(&mut cfg, ramp, false);
+        let after = assemble(inner, &cfg, parts, None, before.bank.as_ref());
+        let axis = instance_pose(inner, &cfg.instances[ramp], &parts["shore_ramp"]);
+        assert!(
+            (before.turtle_landings[0] + after.turtle_landings[0] - (2. * axis.left + axis.sw))
+                .abs()
+                < 1e-6
+        );
+        assert!(walk_changed(&original, &cfg, parts));
+        set_flipped(&mut cfg, ramp, true);
+        assert_eq!(cfg, original);
+        assert!(!cfg.instances[copy].flip_x);
+
+        let hide = add(&mut cfg, "cork_tunnel", parts).unwrap();
+        let other = add(&mut cfg, "cork_tunnel", parts).unwrap();
+        let original = cfg.clone();
+        set_flipped(&mut cfg, hide + 1, true);
+        assert!(cfg.instances[hide].flip_x && cfg.instances[hide + 1].flip_x);
+        assert!(!cfg.instances[other].flip_x && !cfg.instances[other + 1].flip_x);
+        let doors = |config: &AssemblyConfig| {
+            assemble(inner, config, parts, Some(&before), before.bank.as_ref())
+                .placed
+                .iter()
+                .find(|p| p.index == hide + 1 && p.shelter_door().is_some())
+                .unwrap()
+                .shelter_door()
+                .unwrap()
+        };
+        let axis = instance_pose(inner, &cfg.instances[hide], &parts["cork_tunnel"]);
+        let (old_x, old_y) = doors(&original);
+        let (new_x, new_y) = doors(&cfg);
+        assert!((old_x + new_x - (2. * axis.left + axis.sw)).abs() < 1e-6);
+        assert_eq!(old_y, new_y);
+        assert!(!walk_changed(&original, &cfg, parts));
+        let saved: AssemblyConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(saved, cfg);
     }
 
     #[test]

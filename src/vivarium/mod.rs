@@ -1,5 +1,6 @@
 //! Owned glass-cage Vivarium: layout math, rest behavior, and framebuffer compose.
 
+pub(crate) mod backdrops;
 pub mod habitat;
 #[cfg(target_os = "macos")]
 pub mod edit;

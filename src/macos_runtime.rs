@@ -1047,6 +1047,7 @@ fn put_in_cage(app: &mut AppState, matching_only: bool) {
         } else {
             0.55
         };
+        let fraction = app.vivi_layout.current.bank.as_ref().map_or(fraction, |bank| bank.from_pool_side(fraction));
         let preferred = inner.x as f64 + inner.w as f64 * fraction;
         let Some((x, y)) = habitat::foothold(&cage, ch.species, preferred) else {
             continue;
@@ -1513,14 +1514,11 @@ fn make_status_item(
             menu.addItem(&choices);
 
             let backdrops = NSMenu::new(mt);
-            for (tag, title) in [
-                (0_isize, if ja { "透明" } else { "Transparent" }),
-                (1, if ja { "砂岩の岩場" } else { "Sandstone cliffs" }),
-                (2, if ja { "木漏れ日の林床" } else { "Forest floor" }),
-            ] {
+            for (tag, backdrop) in vivarium::backdrops::ALL.iter().enumerate() {
+                let title = if ja { backdrop.ja } else { backdrop.en };
                 let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
                     &NSString::from_str(title), Some(objc2::sel!(selectBackdrop:)), &NSString::from_str(""));
-                item.setTag(tag);
+                item.setTag(tag as isize);
                 item.setTarget(Some(handler));
                 backdrops.addItem(&item);
             }
@@ -1944,9 +1942,8 @@ define_class!(
                     return;
                 }
                 let Some(cage) = app.vivarium.as_mut() else { return };
-                let name = match item.tag() {
-                    1 => "sandstone_wall", 2 => "forest_floor", _ => "",
-                };
+                let Some(backdrop) = vivarium::backdrops::ALL.get(item.tag() as usize) else { return };
+                let name = backdrop.id;
                 if app.vivi_layout.current.background.is_some() {
                     let mut layout = app.vivi_layout.current.clone();
                     layout.background = Some(name.into());
