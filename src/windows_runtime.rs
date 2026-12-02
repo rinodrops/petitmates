@@ -13,6 +13,8 @@
 //! to screen top-left directly.
 
 use rand::{Rng, SeedableRng};
+mod cage;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem;
@@ -147,6 +149,8 @@ fn next_refresh_interval(chars: &[CharState], wins: &[WinInfo], attract_dist: f6
 }
 
 struct CharState {
+    species: &'static str,
+    occupant: Option<cage::Occupant>,
     hwnd: HWND,
     assets: Rc<SpriteAssets>,
     config: SharedConfig,
@@ -194,6 +198,7 @@ fn next_pet(app: &AppState, species: &'static str) -> crate::user_config::Spawn 
 }
 
 struct AppState {
+    cage: Option<cage::Cage>,
     chars: Vec<CharState>,
     bd_assets: Rc<SpriteAssets>,
     pt_assets: Rc<SpriteAssets>,
@@ -691,7 +696,7 @@ fn windows_coated(
         .unwrap_or_else(|| Rc::clone(base))
 }
 
-unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: SharedConfig, char_name: &str) -> CharState {
+unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: SharedConfig, char_name: &'static str) -> CharState {
     let hinstance  = unsafe { GetModuleHandleW(ptr::null()) };
     let class_name = to_wide("PetitMatesOverlay");
     let hwnd = unsafe {
@@ -721,6 +726,8 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
     let speech_engine = crate::speech::SpeechEngine::new(crate::speech::load(char_name));
     let effective_config = compute_effective_config(&config, &behavior_engine);
     CharState {
+        species: char_name,
+        occupant: None,
         hwnd,
         assets,
         config,
@@ -1078,6 +1085,8 @@ fn tick_all() {
 
         let si = windows_wm::screen_info();
 
+        if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars); }
+
         // Tiered window-list refresh.
         // Phase 1 — all mutations to win_cache happen here before we borrow wins.
         let full_refresh = app.win_cache.ticks_until_refresh == 0;
@@ -1124,6 +1133,7 @@ fn tick_all() {
                         compute_effective_config(&app.chars[i].config, &app.chars[i].behavior_engine);
                 }
             }
+            if app.chars[i].occupant.is_some() { continue; }
             let cfg = app.chars[i].effective_config.clone();
             tick_char(&mut app.chars[i], &cfg, &si, &wins, app.sprite_size);
         }
@@ -1134,6 +1144,7 @@ fn tick_all() {
             for _ in 0..2 {
                 for i in 0..n {
                     for j in (i + 1)..n {
+                        if app.chars[i].occupant.is_some() || app.chars[j].occupant.is_some() { continue; }
                         let resting_i = matches!(&app.chars[i].anim_state,
                             State::SitIdle { .. } | State::LieIdle { .. } |
                             State::Sleeping { .. } | State::CornerRest { .. }
@@ -1226,6 +1237,7 @@ fn tick_all() {
 
             // Check for new speech lines.
             for i in 0..app.chars.len() {
+                if app.chars[i].occupant.is_some() { continue; }
                 let state = app.chars[i].anim_state.clone();
                 let weather_info = app.weather.get();
                 if let Some(line) = app.chars[i].speech_engine.tick(&state, lock, weather_info.as_ref()) {
@@ -1275,6 +1287,7 @@ fn tick_all() {
         {
             let weather_info = app.weather.get();
             for i in 0..app.chars.len() {
+                if app.chars[i].occupant.is_some() { continue; }
                 let has_bubble = app.chars[i].bubble_state.is_some();
                 let state      = app.chars[i].anim_state.clone();
                 if let Some(anim_name) = app.chars[i].behavior_engine.tick(
@@ -1576,6 +1589,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let remove_flags = if char_count > 1 { MF_STRING } else { MF_STRING | MF_GRAYED };
                     AppendMenuW(menu, remove_flags, IDM_REMOVE_CHAR, remove_str.as_ptr());
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                    AppendMenuW(menu, MF_STRING, cage::ENTER, to_wide(if ja { "120 cmの浅瀬・陸場に入れる" } else { "Move to 120 cm shoreline" }).as_ptr());
+                    AppendMenuW(menu, MF_STRING, cage::LEAVE, to_wide(if ja { "ケージからデスクトップに戻す" } else { "Return to Free Roam" }).as_ptr());
+                    AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                     AppendMenuW(menu, MF_STRING,    IDM_SETTINGS, settings_str.as_ptr());
                     // Non-interactive info items: location + weather.
                     if weather_cfg.enabled {
@@ -1624,6 +1640,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, ptr::null());
                     DestroyMenu(menu);
                 }
+                0
+            }
+            WM_COMMAND if matches!(wp & 0xffff, cage::ENTER | cage::LEAVE) => {
+                APP.with(|cell| { if let Some(app) = cell.borrow_mut().as_mut() {
+                    if wp & 0xffff == cage::ENTER { cage::enter(app); } else { cage::leave(app); }
+                }});
                 0
             }
             WM_COMMAND if (wp & 0xFFFF) == IDM_ADD_BD => {
@@ -1907,6 +1929,14 @@ unsafe fn wait_for_prior_instance_exit(mutex_name: &[u16]) {
 
 pub fn run() {
     unsafe {
+        use windows_sys::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetThreadDpiAwarenessContext,
+            SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
+        };
+        // Preserve the coordinate space of the existing Free Roam windows.
+        let desktop_context = GetThreadDpiAwarenessContext();
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        SetThreadDpiAwarenessContext(desktop_context);
         let mutex_name = to_wide("Local\\PetitMatesSingleInstance");
         if crate::user_config::is_restarting_instance() {
             wait_for_prior_instance_exit(&mutex_name);
@@ -1996,6 +2026,7 @@ pub fn run() {
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
+                cage: None,
                 chars:     initial_chars,
                 bd_assets,
                 pt_assets,

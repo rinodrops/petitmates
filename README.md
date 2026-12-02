@@ -152,6 +152,10 @@ A ceiling-mounted basking lamp lights the warm end. A linear UVB fixture mounts 
 
 In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount = "ceiling"` or `mount = "wall"` for a fixture. For a wall mount, `h_anchor` selects the side. Both mounts measure `y` down from the ceiling.
 
+### Vivarium preview on Windows 11
+
+Right-click the Petit Mates tray icon and choose **Move to 120 cm shoreline** to bring your current pond turtles and bearded dragons into the same enclosure. If either species is missing, add it from the tray first. Turtles can rest on the pool bed or climb either basking platform. Dragons stay on the dry bank. Ctrl-drag the glass to move the enclosure. Choose **Return to Free Roam** to let the residents back onto the desktop.
+
 ### Individual Pets
 
 Open **Settings → Pets** to save named profiles and reorder them for each species. At startup and when you add a character, Petit Mates uses the first profile of that species that is available. Dismissing a pet makes its profile available again. When every named profile is already out, a bearded dragon or pond turtle uses a randomly chosen preset from the same palette.

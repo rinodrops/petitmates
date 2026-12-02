@@ -25,8 +25,6 @@
 //! context horizontally before drawing when `SpriteRef::mirror` is `true`
 //! (see `sprite_map.rs`).
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -61,8 +59,7 @@ pub struct SpriteAssets {
     images: HashMap<String, Retained<NSImage>>,
     mirrored: HashMap<String, Retained<NSImage>>,
     anchors: HashMap<String, Anchor>,
-    native: HashMap<String, (u32, u32, Vec<u8>)>,
-    cage: RefCell<HashMap<(String, bool, u32, u32, i16), (u32, u32, Rc<[u8]>, f64, f64)>>,
+    pub cage: crate::vivarium::sprites::CageSprites,
     pub canonical_width: f64,
     pub animations: HashMap<String, AnimationDef>,
     pub surfaces: SurfaceConfig,
@@ -126,8 +123,7 @@ impl SpriteAssets {
             images,
             mirrored,
             anchors,
-            native,
-            cage: RefCell::new(HashMap::new()),
+            cage: crate::vivarium::sprites::CageSprites::new(native),
             canonical_width: manifest.canonical_width,
             animations: manifest.animations.clone(),
             surfaces: manifest.surfaces.clone(),
@@ -146,42 +142,6 @@ impl SpriteAssets {
     /// Returns the anchor for `name`, or `None` if not loaded.
     pub fn anchor(&self, name: &str) -> Option<Anchor> {
         self.anchors.get(name).copied()
-    }
-
-    /// Native PNG size in source pixels.
-    pub fn native_size(&self, name: &str) -> (f64, f64) {
-        self.native
-            .get(name)
-            .map(|(w, h, _)| (*w as f64, *h as f64))
-            .unwrap_or((512.0, 512.0))
-    }
-
-    /// Cage blit source: native PNG scaled once to `dw×dh`, then rotated by a
-    /// permitted `angle_id` about the foot. Cache key includes the angle.
-    pub fn cage_rgba(
-        &self,
-        name: &str,
-        mirror: bool,
-        dw: u32,
-        dh: u32,
-        angle: crate::vivarium::AngleId,
-    ) -> Option<(u32, u32, Rc<[u8]>, f64, f64)> {
-        let key = (name.to_string(), mirror, dw, dh, angle.deg());
-        {
-            let cache = self.cage.borrow();
-            if let Some(v) = cache.get(&key) {
-                return Some(v.clone());
-            }
-        }
-        let (sw, sh, src) = self.native.get(name)?;
-        let mut scaled = crate::vivarium::scale_rgba_triangle(src, *sw, *sh, dw, dh);
-        if mirror {
-            scaled = crate::vivarium::mirror_rgba(&scaled, dw, dh);
-        }
-        let (w, h, rgba, fx, fy) = crate::vivarium::rotate_rgba_about_foot(&scaled, dw, dh, angle.rad());
-        let out = (w, h, Rc::<[u8]>::from(rgba), fx, fy);
-        self.cage.borrow_mut().insert(key, out.clone());
-        Some(out)
     }
 
     /// Returns `(width, height)` of `name` in display pixels, or `(150, 150)` as a fallback.

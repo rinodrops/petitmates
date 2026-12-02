@@ -55,6 +55,8 @@ pub struct Sprite {
 // ---- SpriteAssets ----
 
 pub struct SpriteAssets {
+    pub cage: crate::vivarium::sprites::CageSprites,
+    pub canonical_width: f64,
     images:   HashMap<String, Sprite>,
     mirrored: HashMap<String, Sprite>,
     anchors:  HashMap<String, Anchor>,
@@ -79,6 +81,7 @@ impl SpriteAssets {
         let scale = display_width / manifest.canonical_width.max(1.0);
         let sprite_dir = char_dir.join("sprite");
 
+        let mut native = HashMap::new();
         let mut images   = HashMap::new();
         let mut mirrored = HashMap::new();
         let mut anchors  = HashMap::new();
@@ -111,12 +114,17 @@ impl SpriteAssets {
             let bgra   = rgba_to_bgra_premul(&scaled);
             let mirror = mirror_bgra(&bgra, nw as usize, nh as usize);
 
+            if matches!(name.as_str(), "s-stand" | "s-sit" | "s-lie" | "s-lie-sleep" | "s-breathe" | "s-walk-0" | "s-walk-1" | "s-walk-2") {
+                native.insert(name.clone(), (ow, oh, img.into_rgba8().into_raw()));
+            }
             images.insert(name.clone(),   Sprite { bgra,   w: nw as i32, h: nh as i32 });
             mirrored.insert(name.clone(), Sprite { bgra: mirror, w: nw as i32, h: nh as i32 });
             anchors.insert(name.clone(), anchor);
         }
 
         Some(SpriteAssets {
+            cage: crate::vivarium::sprites::CageSprites::new(native),
+            canonical_width: manifest.canonical_width,
             images,
             mirrored,
             anchors,
@@ -141,6 +149,7 @@ impl SpriteAssets {
     ) -> Option<Self> {
         let scale = display_width / manifest.canonical_width.max(1.0);
 
+        let mut native = HashMap::new();
         let mut images   = HashMap::new();
         let mut mirrored = HashMap::new();
         let mut anchors  = HashMap::new();
@@ -170,12 +179,17 @@ impl SpriteAssets {
             let bgra   = rgba_to_bgra_premul(&scaled);
             let mirror = mirror_bgra(&bgra, nw as usize, nh as usize);
 
+            if matches!(name.as_str(), "s-stand" | "s-sit" | "s-lie" | "s-lie-sleep" | "s-breathe" | "s-walk-0" | "s-walk-1" | "s-walk-2") {
+                native.insert(name.clone(), (ow, oh, img.into_rgba8().into_raw()));
+            }
             images.insert(name.clone(),   Sprite { bgra,   w: nw as i32, h: nh as i32 });
             mirrored.insert(name.clone(), Sprite { bgra: mirror, w: nw as i32, h: nh as i32 });
             anchors.insert(name.clone(), anchor);
         }
 
         Some(SpriteAssets {
+            cage: crate::vivarium::sprites::CageSprites::new(native),
+            canonical_width: manifest.canonical_width,
             images,
             mirrored,
             anchors,
