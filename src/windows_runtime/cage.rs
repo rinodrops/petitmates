@@ -32,6 +32,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         match msg {
             WM_NCHITTEST if GetAsyncKeyState(VK_CONTROL as i32) < 0 => HTCAPTION as isize,
             WM_NCHITTEST => HTTRANSPARENT as isize,
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (msg == WM_ENTERSIZEMOVE) as isize);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
             WM_DPICHANGED => {
                 let r = &*(lp as *const RECT);
@@ -125,7 +129,7 @@ impl Cage {
         self.last_draw = Some(now);
         unsafe {
             let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
-            let interactive = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+            let interactive = GetAsyncKeyState(VK_CONTROL as i32) < 0 || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0;
             if interactive == (style & WS_EX_TRANSPARENT != 0) {
                 SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style ^ WS_EX_TRANSPARENT) as i32);
             }
@@ -155,6 +159,11 @@ impl Cage {
             let (props, shelter, front) =
                 vivarium::bake_prop_layers(cfg, &cage, &self.layout.parts);
             vivarium::over_layer(&mut back, &props);
+            // Windows hit-tests layered windows by alpha. Keep clear glass
+            // pickable under Ctrl; WS_EX_TRANSPARENT handles ordinary clicks.
+            for pixel in back.rgba.chunks_exact_mut(4) {
+                pixel[3] = pixel[3].max(1);
+            }
             Layers {
                 back,
                 glass,
@@ -222,7 +231,7 @@ impl Cage {
                 behind_shelter: *behind,
             })
             .collect::<Vec<_>>();
-        let fb = vivarium::composite_layers(
+        let mut fb = vivarium::composite_layers(
             cfg,
             &self.look,
             &layers.back,
@@ -233,6 +242,14 @@ impl Cage {
             &mates,
             time,
         );
+        let light = unsafe {
+            let mut point = POINT { x: 0, y: 0 };
+            if GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 { DragLight::Held }
+            else if GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
+                && GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.hwnd { DragLight::Hover }
+            else { DragLight::Off }
+        };
+        light.paint_rim(&mut fb, dpi);
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         let rect = self.rect();
         unsafe {

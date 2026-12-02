@@ -16,6 +16,7 @@ mod speech;
 mod sprite_map;
 mod terrestrial_behavior;
 mod user_config;
+mod drag_light;
 mod vivarium;
 mod weather;
 

@@ -44,10 +44,34 @@ pub struct Anchor {
 
 /// A loaded, scaled, pre-multiplied BGRA sprite ready for `UpdateLayeredWindow`.
 pub struct Sprite {
+    lit: [std::cell::OnceCell<Vec<u8>>; 3],
     /// Row-major BGRA pixels, pre-multiplied alpha.
     pub bgra: Vec<u8>,
     pub w: i32,
     pub h: i32,
+}
+
+impl Sprite {
+    pub fn pixels(&self, level: crate::drag_light::DragLight) -> &[u8] {
+        use crate::drag_light::DragLight;
+        let index = match level {
+            DragLight::Off => return &self.bgra,
+            DragLight::Hover => 0,
+            DragLight::Held => 1,
+            DragLight::Landing => 2,
+        };
+        self.lit[index].get_or_init(|| {
+            let mut pixels = self.bgra.clone();
+            for pixel in pixels.chunks_exact_mut(4) {
+                let alpha = pixel[3];
+                let lift = (u16::from(level.brightness()) * u16::from(alpha) / 255) as u8;
+                for channel in &mut pixel[..3] {
+                    *channel = channel.saturating_add(lift).min(alpha);
+                }
+            }
+            pixels
+        })
+    }
 }
 
 // ---- SpriteAssets ----
@@ -178,6 +202,7 @@ impl SpriteAssets {
             bgra = mirror_bgra(&bgra, dw as usize, dh as usize);
         }
         let sprite = Rc::new(Sprite {
+            lit: Default::default(),
             w: dw as i32,
             h: dh as i32,
             bgra,

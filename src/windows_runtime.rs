@@ -14,6 +14,7 @@
 
 use rand::{Rng, SeedableRng};
 mod cage;
+use crate::drag_light::DragLight;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -184,6 +185,7 @@ struct CharState {
     last_sprite_w: f64,
     /// True while this character is within snap range of a surface during drag.
     snap_highlight: bool,
+    drag_moved: bool,
     /// Water-physics state; `Some` when character is in `Surface::WindowInterior`.
     aquatic: Option<crate::behavior::AquaticState>,
     pet_name: Option<String>,
@@ -751,24 +753,10 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         bubble_hwnd: ptr::null_mut(),
         last_sprite_w: 150.0,
         snap_highlight: false,
+        drag_moved: false,
         aquatic: None,
         pet_name: None,
         pet_profile: None,
-    }
-}
-
-// ---- Snap-zone visual highlight ----
-
-/// Brighten a pre-multiplied BGRA buffer to indicate snap-zone proximity.
-fn brighten_bgra(bgra: &mut [u8], delta: u8) {
-    for chunk in bgra.chunks_mut(4) {
-        let a = chunk[3];
-        if a == 0 { continue; }
-        // Additive brightness scaled to alpha (pre-multiply invariant: channel ≤ alpha).
-        let add = (delta as u32 * a as u32 / 255) as u8;
-        chunk[0] = chunk[0].saturating_add(add).min(a); // B
-        chunk[1] = chunk[1].saturating_add(add).min(a); // G
-        chunk[2] = chunk[2].saturating_add(add).min(a); // R
     }
 }
 
@@ -796,11 +784,8 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
         let (px, py) = (ch.char_pos.0 as i32, ch.char_pos.1 as i32);
         if density_changed { sync_pet_window_size(ch.hwnd, &sprite); }
-        let mut bgra = sprite.bgra.clone();
-        if ch.snap_highlight {
-            brighten_bgra(&mut bgra, 80);
-        }
-        unsafe { set_layered_content(ch.hwnd, &bgra, sprite.w, sprite.h, px, py, 200); }
+        let level = if !ch.drag_moved { DragLight::Hover } else if ch.snap_highlight { DragLight::Landing } else { DragLight::Held };
+        unsafe { set_layered_content(ch.hwnd, sprite.pixels(level), sprite.w, sprite.h, px, py, 255); }
         return;
     }
 
@@ -1030,18 +1015,22 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
     let py = py - (vertical_offset(&ch.anim_state, &assets.animations) * scale).round() as i32;
 
     // Hover: check whether cursor is over the sprite.
-    let alpha: u8 = unsafe {
+    let (alpha, level) = unsafe {
         let mut pt = POINT { x: 0, y: 0 };
         let over = GetCursorPos(&mut pt) != 0
             && pt.x >= px && pt.x < px + sprite.w
             && pt.y >= py && pt.y < py + sprite.h;
-        if over { cfg.display.hover_alpha.clamp(0.0, 1.0).mul_add(254.0, 1.0) as u8 }
-        else    { 255 }
+        if over && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
+            && WindowFromPoint(pt) == ch.hwnd {
+            (255, DragLight::Hover)
+        } else if over {
+            (cfg.display.hover_alpha.clamp(0.0, 1.0).mul_add(254.0, 1.0) as u8, DragLight::Off)
+        } else { (255, DragLight::Off) }
     };
 
     if density_changed { sync_pet_window_size(ch.hwnd, &sprite); }
     unsafe {
-        set_layered_content(ch.hwnd, &sprite.bgra, sprite.w, sprite.h, px, py, alpha);
+        set_layered_content(ch.hwnd, sprite.pixels(level), sprite.w, sprite.h, px, py, alpha);
 
         // Z-order: place the character just above its host window so the host
         // is visible underneath the character, but windows in front of the host
@@ -1367,6 +1356,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         let idx = app.chars.iter().position(|c| c.hwnd == hwnd);
                         if let Some(i) = idx {
                             let (lx, ly) = app.chars[i].last_screen_pos;
+                            app.chars[i].drag_moved = false;
                             app.chars[i].drag_offset = Some((
                                 pt.x as f64 - lx as f64,
                                 pt.y as f64 - ly as f64,
@@ -1471,7 +1461,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                             let idx = app.chars.iter().position(|c| c.hwnd == hwnd);
                             if let Some(i) = idx {
                                 if let Some((ox, oy)) = app.chars[i].drag_offset {
-                                    app.chars[i].char_pos = (pt.x as f64 - ox, pt.y as f64 - oy);
+                                    let pos = (pt.x as f64 - ox, pt.y as f64 - oy);
+                                    app.chars[i].drag_moved |= app.chars[i].char_pos != pos;
+                                    app.chars[i].char_pos = pos;
                                 }
                                 // Snap-zone feedback.
                                 let sr = sprite_for_state(&app.chars[i].anim_state, app.chars[i].facing, &app.chars[i].assets.animations);
@@ -1500,7 +1492,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         .unwrap_or(false)
                 });
                 if was_dragging {
-                    ReleaseCapture();
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
                             if let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd == hwnd) {
@@ -1539,9 +1530,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                             }
                         }
                     });
+                    ReleaseCapture();
                     tick_all();
                 }
                 0
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                APP.with(|cell| {
+                    if let Ok(mut state) = cell.try_borrow_mut() {
+                        if let Some(ch) = state.as_mut().and_then(|app| app.chars.iter_mut().find(|ch| ch.hwnd == hwnd)) {
+                            if ch.drag_offset.take().is_some() {
+                                ch.drag_moved = false;
+                                ch.snap_highlight = false;
+                                ch.anim_state = State::Falling { vx: 0., vy: 0., shocked: 0. };
+                            }
+                        }
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_POWERBROADCAST => {
                 // PBT_APMPOWERSTATUSCHANGE (0xA): AC adapter plugged or unplugged.
