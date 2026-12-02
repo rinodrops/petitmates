@@ -1,0 +1,294 @@
+//! Picking and carrying a single visible resident in cage framebuffer coordinates.
+use super::{Framebuffer, InnerRect, MateBlit};
+use crate::drag_light::DragLight;
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub struct ResidentPose {
+    pub id: usize,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Rc<[u8]>,
+    pub behind: bool,
+    pub foot_x: f64,
+}
+
+impl ResidentPose {
+    pub fn blit(&self) -> MateBlit<'_> {
+        MateBlit {
+            behind_shelter: self.behind,
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            h: self.h,
+            src_w: self.w,
+            src_h: self.h,
+            rgba: &self.rgba,
+        }
+    }
+
+    fn contains(&self, (x, y): (i32, i32)) -> bool {
+        let (x, y) = (x - self.x, y - self.y);
+        x >= 0
+            && y >= 0
+            && x < self.w as i32
+            && y < self.h as i32
+            && self.rgba[((y as u32 * self.w + x as u32) * 4 + 3) as usize] > 8
+    }
+}
+
+struct Grab {
+    pose: ResidentPose,
+    start: (i32, i32),
+    delta: (i32, i32),
+    moved: bool,
+}
+
+#[derive(Default)]
+pub struct ResidentDrag {
+    poses: Vec<ResidentPose>,
+    pub hover: Option<usize>,
+    grab: Option<Grab>,
+    lit: Option<(Rc<[u8]>, DragLight, Rc<[u8]>)>,
+}
+
+impl ResidentDrag {
+    pub fn pick(
+        &self,
+        point: (i32, i32),
+        front: Option<&Framebuffer>,
+        shelter: Option<&Framebuffer>,
+    ) -> Option<usize> {
+        let opaque = |layer: &Framebuffer| {
+            let (x, y) = point;
+            x >= 0
+                && y >= 0
+                && x < layer.w as i32
+                && y < layer.h as i32
+                && layer.rgba[((y as u32 * layer.w + x as u32) * 4 + 3) as usize] >= 250
+        };
+        if front.is_some_and(opaque) {
+            return None;
+        }
+        for behind in [false, true] {
+            if behind && shelter.is_some_and(opaque) {
+                break;
+            }
+            if let Some(pose) = self
+                .poses
+                .iter()
+                .rev()
+                .find(|p| p.behind == behind && p.contains(point))
+            {
+                return Some(pose.id);
+            }
+        }
+        None
+    }
+
+    pub fn captured(&self) -> Option<usize> {
+        self.grab.as_ref().map(|g| g.pose.id)
+    }
+
+    pub fn begin(&mut self, id: usize, start: (i32, i32)) -> bool {
+        let Some(pose) = self.poses.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        self.grab = Some(Grab {
+            pose: pose.clone(),
+            start,
+            delta: (0, 0),
+            moved: false,
+        });
+        self.hover = None;
+        true
+    }
+
+    pub fn move_to(&mut self, point: (i32, i32), inner: InnerRect, sx: f64, sy: f64) {
+        let Some(g) = &mut self.grab else { return };
+        let bounded = |start: i32, size: u32, low: u32, extent: u32, scale: f64, delta: i32| {
+            let lo = (low as f64 * scale).round() as i32 - start;
+            let hi = ((low + extent) as f64 * scale).round() as i32 - size as i32 - start;
+            delta.clamp(lo.min(0), hi.max(0))
+        };
+        g.delta = (
+            bounded(
+                g.pose.x,
+                g.pose.w,
+                inner.x,
+                inner.w,
+                sx,
+                point.0 - g.start.0,
+            ),
+            bounded(
+                g.pose.y,
+                g.pose.h,
+                inner.y,
+                inner.h,
+                sy,
+                point.1 - g.start.1,
+            ),
+        );
+        g.moved |= g.delta != (0, 0);
+    }
+
+    pub fn finish(&mut self, sx: f64) -> Option<(usize, f64)> {
+        self.grab
+            .take()
+            .filter(|g| g.moved)
+            .map(|g| (g.pose.id, g.pose.foot_x + f64::from(g.delta.0) / sx))
+    }
+
+    pub fn cancel(&mut self) {
+        self.grab = None;
+        self.hover = None;
+    }
+
+    /// Retain the visible geometry for the next mouse event and reuse the lit
+    /// pixels while a pose stays the same, even as its position changes.
+    pub fn frame(
+        &mut self,
+        mut poses: Vec<ResidentPose>,
+        pointer: Option<(i32, i32)>,
+        front: Option<&Framebuffer>,
+        shelter: Option<&Framebuffer>,
+    ) -> Vec<ResidentPose> {
+        if let Some(g) = &self.grab {
+            if let Some(idx) = poses.iter().position(|p| p.id == g.pose.id) {
+                poses[idx] = g.pose.clone();
+                if g.moved {
+                    let mut held = poses.remove(idx);
+                    held.x += g.delta.0;
+                    held.y += g.delta.1;
+                    held.behind = false;
+                    poses.push(held);
+                }
+            } else {
+                self.cancel();
+            }
+        }
+        self.poses.clone_from(&poses);
+        self.hover = pointer.and_then(|point| self.pick(point, front, shelter));
+        let target = self.captured().or(self.hover);
+        if let Some(p) = poses.iter_mut().find(|p| Some(p.id) == target) {
+            let level = if self.grab.as_ref().is_some_and(|g| g.moved) {
+                DragLight::Held
+            } else {
+                DragLight::Hover
+            };
+            if !self
+                .lit
+                .as_ref()
+                .is_some_and(|(src, l, _)| Rc::ptr_eq(src, &p.rgba) && *l == level)
+            {
+                let mut rgba = p.rgba.to_vec();
+                for px in rgba.chunks_exact_mut(4) {
+                    for c in &mut px[..3] {
+                        *c = c.saturating_add(level.brightness());
+                    }
+                }
+                self.lit = Some((p.rgba.clone(), level, rgba.into()));
+            }
+            p.rgba = self.lit.as_ref().unwrap().2.clone();
+        }
+        poses
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pose(id: usize, behind: bool) -> ResidentPose {
+        ResidentPose {
+            id,
+            x: 4,
+            y: 5,
+            w: 2,
+            h: 1,
+            rgba: Rc::from([10, 20, 30, 255, 0, 0, 0, 0]),
+            behind,
+            foot_x: 2.5,
+        }
+    }
+
+    #[test]
+    fn pick_respects_visible_pixels_and_the_compositor_order() {
+        let mut drag = ResidentDrag::default();
+        drag.frame(vec![pose(1, false), pose(2, true)], None, None, None);
+        assert_eq!(drag.pick((4, 5), None, None), Some(1));
+        assert_eq!(drag.pick((5, 5), None, None), None);
+        let mut cover = Framebuffer {
+            w: 12,
+            h: 12,
+            rgba: vec![0; 12 * 12 * 4],
+        };
+        cover.rgba[(5 * 12 + 4) * 4 + 3] = 255;
+        assert_eq!(drag.pick((4, 5), Some(&cover), None), None);
+        assert_eq!(drag.pick((4, 5), None, Some(&cover)), Some(1));
+        drag.frame(vec![pose(2, true)], None, None, None);
+        assert_eq!(drag.pick((4, 5), None, Some(&cover)), None);
+    }
+
+    #[test]
+    fn capture_keeps_the_grab_offset_and_brightens_only_the_selected_pose() {
+        let mut drag = ResidentDrag::default();
+        let original = vec![pose(1, false), pose(2, true)];
+        let frame = drag.frame(original.clone(), Some((4, 5)), None, None);
+        assert!(frame[0].rgba[0] > original[0].rgba[0]);
+        assert!(Rc::ptr_eq(&frame[1].rgba, &original[1].rgba));
+        assert!(drag.begin(1, (4, 5)));
+        drag.move_to(
+            (14, 7),
+            InnerRect {
+                x: 0,
+                y: 0,
+                w: 20,
+                h: 20,
+            },
+            2.,
+            2.,
+        );
+        let held = drag
+            .frame(original.clone(), None, None, None)
+            .pop()
+            .unwrap();
+        assert_eq!((held.id, held.x, held.y), (1, 14, 7));
+        assert!(held.rgba[0] > frame[0].rgba[0]);
+        assert_eq!(held.rgba[7], 0);
+        assert!(Rc::ptr_eq(
+            &held.rgba,
+            &drag.frame(original, None, None, None).last().unwrap().rgba
+        ));
+        assert_eq!(drag.finish(2.), Some((1, 7.5)));
+        assert_eq!(drag.captured(), None);
+    }
+
+    #[test]
+    fn cancelling_a_drag_or_clicking_without_moving_keeps_the_original_foot() {
+        let mut drag = ResidentDrag::default();
+        let original = vec![pose(1, false)];
+        drag.frame(original.clone(), None, None, None);
+        assert!(drag.begin(1, (4, 5)));
+        assert_eq!(drag.finish(1.5), None);
+        assert!(drag.begin(1, (4, 5)));
+        drag.move_to(
+            (500, -900),
+            InnerRect {
+                x: 0,
+                y: 0,
+                w: 20,
+                h: 20,
+            },
+            1.,
+            1.,
+        );
+        let held = drag.frame(original.clone(), None, None, None);
+        assert_eq!((held[0].x, held[0].y), (18, 0));
+        drag.cancel();
+        let frame = drag.frame(original, None, None, None);
+        assert_eq!((frame[0].x, frame[0].y), (4, 5));
+        assert_eq!(drag.finish(1.), None);
+    }
+}
