@@ -3,13 +3,21 @@ use super::*;
 use crate::vivarium::edit::{self, PX_PER_CM};
 use crate::vivarium::layout;
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSCellImagePosition, NSPopUpButton, NSSegmentedControl, NSSlider,
-    NSTextField, NSView,
+    NSBezelStyle, NSButton, NSPopUpButton, NSSegmentedControl, NSSlider, NSTextField, NSView,
 };
 use std::collections::HashMap;
 
-const PANEL_W: f64 = 332.;
-const PANEL_H: f64 = 455.;
+const PANEL_W: f64 = 480.;
+const PANEL_H: f64 = 565.;
+const MARGIN: f64 = 16.;
+const CONTENT_W: f64 = PANEL_W - 2. * MARGIN;
+const GAP: f64 = 8.;
+const PROP_W: f64 = (CONTENT_W - 2. * GAP) / 3.;
+const PROP_H: f64 = 123.;
+const PROP_ART_H: u32 = 84;
+const BG_W: f64 = (CONTENT_W - GAP) / 2.;
+const BG_ART_W: u32 = 204;
+const BG_ART_H: u32 = BG_ART_W * 2 / 3;
 const LIB_PAGE: usize = 6;
 const CATEGORY: isize = 10;
 const PREV: isize = 11;
@@ -162,6 +170,65 @@ fn button(
     view.addSubview(&b);
     b
 }
+// AppKit's image-above-title layout scales previews down to make room for the bezel.
+// Lay out the artwork and caption explicitly, leaving the full button clickable.
+define_class!(
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    struct PickerArtwork;
+
+    impl PickerArtwork {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+fn style_picker(
+    b: &NSButton,
+    mt: MainThreadMarker,
+    image: Option<&Retained<NSImage>>,
+    art_height: f64,
+    selected: bool,
+) {
+    let title = b.title();
+    b.setTitle(&ns(""));
+    b.setBezelStyle(NSBezelStyle::FlexiblePush);
+    if selected {
+        b.setBezelColor(Some(&green()));
+    }
+    let bounds = b.bounds();
+    let art: Retained<PickerArtwork> =
+        unsafe { msg_send![PickerArtwork::alloc(mt), initWithFrame: bounds] };
+    unsafe {
+        let _: () = msg_send![b, setAccessibilityLabel: &*title];
+        let _: () = msg_send![b, setAccessibilitySelected: selected];
+        let _: () = msg_send![&*art, setAccessibilityElement: false];
+    }
+    let width = bounds.size.width;
+    let caption_top = bounds.size.height - 4. - art_height;
+    if let Some(image) = image {
+        let preview = NSImageView::initWithFrame(
+            NSImageView::alloc(mt),
+            rect(8., caption_top, width - 16., art_height),
+        );
+        preview.setImage(Some(image));
+        art.addSubview(&preview);
+    }
+    let caption = label(
+        &art,
+        mt,
+        &title.to_string(),
+        rect(8., 2., width - 16., caption_top - 4.),
+    );
+    caption.setFont(Some(&NSFont::systemFontOfSize(12.)));
+    if selected {
+        caption.setTextColor(Some(&NSColor::whiteColor()));
+    }
+    b.addSubview(&art);
+}
+
 fn representative(cfg: &vivarium::LayoutConfig, i: usize) -> usize {
     let g = cfg.instances[i].group;
     cfg.instances
@@ -186,7 +253,7 @@ impl Editor {
             &self.view,
             self.mt,
             &format_value(value, unit),
-            rect(217., y + 22., 95., 18.),
+            rect(PANEL_W - 90., y + 22., 72., 18.),
         );
         self.readouts.push((tag, output));
         let slider = unsafe {
@@ -201,7 +268,7 @@ impl Editor {
         };
         slider.setTrackFillColor(Some(&green()));
         slider.setTag(tag);
-        slider.setFrame(rect(17., y, 298., 21.));
+        slider.setFrame(rect(MARGIN, y, CONTENT_W, 21.));
         slider.setContinuous(true);
         unsafe {
             let _: () = msg_send![&*slider,setAccessibilityLabel:&*ns(title)];
@@ -222,7 +289,7 @@ impl Editor {
         self.readouts.clear();
         let seg = NSSegmentedControl::initWithFrame(
             NSSegmentedControl::alloc(mt),
-            rect(14., 409., 304., 30.),
+            rect(MARGIN, PANEL_H - 46., CONTENT_W, 30.),
         );
         seg.setSegmentCount(3);
         seg.setSelectedSegmentBezelColor(Some(&green()));
@@ -235,7 +302,7 @@ impl Editor {
         .enumerate()
         {
             seg.setLabel_forSegment(&ns(s), i as isize);
-            seg.setWidth_forSegment(96., i as isize);
+            seg.setWidth_forSegment((CONTENT_W - 16.) / 3., i as isize);
         }
         seg.setSelectedSegment(self.tab);
         seg.setTag(1);
@@ -246,9 +313,15 @@ impl Editor {
         self.view.addSubview(&seg);
         match self.tab {
             0 => {
+                label(
+                    &self.view,
+                    mt,
+                    jp(ja, "素材を選ぶ", "Choose a prop"),
+                    rect(MARGIN, 485., 122., 20.),
+                );
                 let popup = NSPopUpButton::initWithFrame_pullsDown(
                     NSPopUpButton::alloc(mt),
-                    rect(14., 375., 179., 27.),
+                    rect(143., 480., 181., 27.),
                     false,
                 );
                 for category in GROUPS {
@@ -276,14 +349,14 @@ impl Editor {
                         target,
                         PREV,
                         "‹",
-                        rect(207., 376., 35., 25.),
+                        rect(344., 481., 35., 25.),
                     )
                     .setEnabled(self.page > 0);
                     label(
                         &self.view,
                         mt,
                         &format!("{}/{}", self.page + 1, pages),
-                        rect(248., 380., 38., 18.),
+                        rect(388., 484., 37., 18.),
                     );
                     button(
                         &self.view,
@@ -291,7 +364,7 @@ impl Editor {
                         target,
                         NEXT,
                         "›",
-                        rect(282., 376., 35., 25.),
+                        rect(429., 481., 35., 25.),
                     )
                     .setEnabled(self.page + 1 < pages);
                 }
@@ -310,22 +383,19 @@ impl Editor {
                         MATERIAL + i as isize,
                         &format!("{}\n{:.1} cm", name, p.dest_w as f64 / PX_PER_CM),
                         rect(
-                            14. + (i % 3) as f64 * 102.,
-                            309. - (i / 3) as f64 * 64.,
-                            99.,
-                            62.,
+                            MARGIN + (i % 3) as f64 * (PROP_W + GAP),
+                            350. - (i / 3) as f64 * (PROP_H + GAP),
+                            PROP_W,
+                            PROP_H,
                         ),
                     );
-                    b.setBezelStyle(NSBezelStyle::FlexiblePush);
-                    b.setBordered(true);
-                    if let Some(icon) = self.icons.get(*id) {
-                        b.setImage(Some(icon));
-                        b.setImagePosition(NSCellImagePosition::ImageAbove);
-                    }
-                    b.setFont(Some(&NSFont::systemFontOfSize(10.)));
-                    if self.armed.as_deref() == Some(*id) {
-                        b.setBezelColor(Some(&NSColor::systemGreenColor()));
-                    }
+                    style_picker(
+                        &b,
+                        mt,
+                        self.icons.get(*id),
+                        PROP_ART_H as f64,
+                        self.armed.as_deref() == Some(*id),
+                    );
                 }
                 if let Some(i) = self.selected {
                     let inst = &self.draft.instances[i];
@@ -335,14 +405,14 @@ impl Editor {
                         &self.view,
                         mt,
                         &self.dimensions(parts),
-                        rect(18., 211., 300., 21.),
+                        rect(MARGIN, 195., CONTENT_W, 21.),
                     );
                     self.readouts.push((-1, size));
                     self.row(
                         target,
                         SCALE,
                         jp(ja, "倍率", "Scale"),
-                        158.,
+                        149.,
                         scale * 100.,
                         50.,
                         150.,
@@ -352,7 +422,7 @@ impl Editor {
                         target,
                         ANGLE,
                         jp(ja, "角度", "Angle"),
-                        111.,
+                        103.,
                         angle,
                         -180.,
                         180.,
@@ -400,7 +470,7 @@ impl Editor {
                             target,
                             TERRAIN + n as isize,
                             title,
-                            344. - n as f64 * 62.,
+                            PANEL_H - 111. - n as f64 * 72.,
                             vals[n],
                             *lo,
                             *hi,
@@ -415,7 +485,7 @@ impl Editor {
                             "水位はガラス底からの高さです。",
                             "Water level is measured from the glass bottom.",
                         ),
-                        rect(18., 122., 300., 22.),
+                        rect(MARGIN, 195., CONTENT_W, 22.),
                     );
                 } else {
                     label(
@@ -426,11 +496,17 @@ impl Editor {
                             "水域と岸は「浅瀬・陸場」で編集できます。",
                             "Water and terrain are available in the pond habitat.",
                         ),
-                        rect(17., 335., 306., 50.),
+                        rect(MARGIN, PANEL_H - 120., CONTENT_W, 50.),
                     );
                 }
             }
             _ => {
+                label(
+                    &self.view,
+                    mt,
+                    jp(ja, "背景を選ぶ", "Choose a background"),
+                    rect(MARGIN, 485., CONTENT_W, 20.),
+                );
                 for (i, name) in [
                     jp(ja, "透明", "Transparent"),
                     jp(ja, "砂岩の岩場", "Sandstone wall"),
@@ -445,21 +521,20 @@ impl Editor {
                         target,
                         BG + i as isize,
                         name,
-                        rect(15., 343. - i as f64 * 71., 301., 62.),
+                        rect(
+                            MARGIN + (i % 2) as f64 * (BG_W + GAP),
+                            304. - (i / 2) as f64 * 176.,
+                            BG_W,
+                            168.,
+                        ),
                     );
-                    if let Some(icon) = self.icons.get(BGS[i]) {
-                        b.setImage(Some(icon));
-                        b.setImagePosition(NSCellImagePosition::ImageLeft);
-                    }
-                    if self
+                    let active = self
                         .draft
                         .background
                         .as_deref()
                         .unwrap_or(&self.inherited_bg)
-                        == BGS[i]
-                    {
-                        b.setBezelColor(Some(&NSColor::systemGreenColor()));
-                    }
+                        == BGS[i];
+                    style_picker(&b, mt, self.icons.get(BGS[i]), BG_ART_H as f64, active);
                 }
             }
         }
@@ -478,14 +553,19 @@ impl Editor {
         } else {
             ""
         };
-        self.status = Some(label(&self.view, mt, hint, rect(16., 39., 300., 33.)));
+        self.status = Some(label(
+            &self.view,
+            mt,
+            hint,
+            rect(MARGIN, 39., CONTENT_W, 33.),
+        ));
         button(
             &self.view,
             mt,
             target,
             CANCEL,
             jp(ja, "キャンセル", "Cancel"),
-            rect(132., 7., 99., 30.),
+            rect(PANEL_W - 200., 7., 99., 30.),
         );
         let apply = button(
             &self.view,
@@ -493,7 +573,7 @@ impl Editor {
             target,
             APPLY,
             jp(ja, "確定", "Apply"),
-            rect(233., 7., 84., 30.),
+            rect(PANEL_W - MARGIN - 84., 7., 84., 30.),
         );
         apply.setBezelColor(Some(&green()));
     }
@@ -664,7 +744,8 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
                     p.name.replace(" Interior", "")
                 },
             );
-            let factor = (74. / p.dest_w as f64).min(27. / p.dest_h as f64);
+            let factor =
+                ((PROP_W - 16.) / p.dest_w as f64).min(PROP_ART_H as f64 / p.dest_h as f64);
             let width = (2. * factor * p.dest_w as f64).round().max(1.) as u32;
             let height = (2. * factor * p.dest_h as f64).round().max(1.) as u32;
             let thumbnail = |p: &layout::Part| {
@@ -686,6 +767,15 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
             );
         }
     }
+    let bg_w = BG_ART_W * 2;
+    let bg_h = BG_ART_H * 2;
+    let checker = image::RgbaImage::from_fn(bg_w, bg_h, |x, y| {
+        let gray = if (x / 16 + y / 16) % 2 == 0 { 221 } else { 240 };
+        image::Rgba([gray, gray, gray, 255])
+    });
+    let bg_icon =
+        |img: &image::RgbaImage| rgba_to_nsimage(img, bg_w, bg_h, BG_ART_W as f64, BG_ART_H as f64);
+    icons.insert(BGS[0].into(), bg_icon(&checker));
     for (id, bytes) in [
         (
             BGS[1],
@@ -697,11 +787,10 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
         ),
     ] {
         if let Ok(img) = image::load_from_memory(bytes) {
-            let img = img.thumbnail(164, 72).to_rgba8();
-            icons.insert(
-                id.into(),
-                rgba_to_nsimage(&img, img.width(), img.height(), 82., 36.),
-            );
+            let img = img
+                .resize_to_fill(bg_w, bg_h, image::imageops::FilterType::Triangle)
+                .to_rgba8();
+            icons.insert(id.into(), bg_icon(&img));
         }
     }
     let mut ed = Editor {
