@@ -114,12 +114,16 @@ fn main() {
     //   1 = window-class / Explorer icon
     //   2 = tray icon (taskbar dark mode – white/light icon)
     //   3 = tray icon (taskbar light mode – coloured icon)
+    let manifest = base.join("windows/app.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
     let rc_src = format!(
         "#pragma code_page(65001)\n\
          1 ICON {0:?}\n\
          2 ICON {0:?}\n\
-         3 ICON {0:?}\n",
+         3 ICON {0:?}\n\
+         1 24 {1:?}\n",
         ico_path.display().to_string(),
+        manifest.display().to_string(),
     );
     std::fs::write(&rc_path, rc_src).unwrap();
 

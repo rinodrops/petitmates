@@ -12,15 +12,6 @@ type   = "bool"
 widget = "toggle"
 
 [[tabs.fields]]
-key       = "vivarium.z_order"
-label     = { en = "Z-order", ja = "重ね順" }
-type      = "string"
-widget    = "segmented_control"
-options   = ["desktop", "normal", "front"]
-max_width = 280
-hint      = { en = "desktop = behind windows, normal = with windows, front = always on top.", ja = "desktop = ウィンドウの後ろ、normal = 通常、front = 最前面。" }
-
-[[tabs.fields]]
 key    = "vivarium.display_scale"
 label  = { en = "Display scale", ja = "表示スケール" }
 type   = "number"

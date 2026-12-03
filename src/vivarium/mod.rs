@@ -30,6 +30,14 @@ pub use look::{LookConfig, LookLoader};
 #[cfg(windows)]
 pub use compose::rgba_to_bgra_premul;
 
+pub(crate) fn group_menu_titles(japanese: bool) -> [&'static str; 2] {
+    if japanese {
+        ["全員をケージへ", "全員を Free Roam へ"]
+    } else {
+        ["Move all pets into the cage", "Return all pets to Free Roam"]
+    }
+}
+
 /// Character belongs to the desktop (Free Roam) or the cage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Affiliation {
