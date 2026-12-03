@@ -627,6 +627,27 @@ impl LayoutLoader {
         let path = user_override.as_ref().filter(|p| p.is_file()).unwrap_or(&builtin_path).clone();
         let current = std::fs::read_to_string(&path).ok().and_then(|text| parse_assembly(&text))
             .unwrap_or_else(|| parse_assembly(habitat.builtin()).expect("invalid bundled habitat"));
+        Self::with_assembly(builtin_path, user_override, path, current)
+    }
+
+    pub(super) fn saved(path: PathBuf, habitat: super::habitat::Habitat) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(&path)?;
+        let current = parse_assembly(&text)
+            .ok_or_else(|| std::io::Error::other("Invalid saved cage layout"))?;
+        Ok(Self::with_assembly(
+            vivarium_dir().join(habitat.filename()),
+            Some(path.clone()),
+            path,
+            current,
+        ))
+    }
+
+    fn with_assembly(
+        builtin_path: PathBuf,
+        user_override: Option<PathBuf>,
+        path: PathBuf,
+        current: AssemblyConfig,
+    ) -> Self {
         Self {
             builtin_path,
             user_override,

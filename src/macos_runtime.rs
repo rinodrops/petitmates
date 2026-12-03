@@ -209,6 +209,7 @@ struct CharState {
     aquatic: Option<crate::behavior::AquaticState>,
     /// Saved name, when this animal is one of the named pets.
     pet_name: Option<String>,
+    startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
     #[allow(dead_code)]
     species: &'static str,
@@ -278,6 +279,7 @@ fn next_pet(app: &AppState, species: &'static str) -> crate::user_config::Spawn 
 }
 
 struct AppState {
+    library: vivarium::library::LibraryWindow,
     chars: Vec<CharState>,
     bd_assets: Rc<SpriteAssets>,
     pt_assets: Rc<SpriteAssets>,
@@ -444,12 +446,10 @@ fn persist_vivi_geometry(v: &mut VivariumWindow) {
     let frame = unsafe { v.panel.frame() };
     v.cfg.origin_x = Some(frame.origin.x);
     v.cfg.origin_y = Some(frame.origin.y);
-    crate::user_config::write_vivarium_geometry(
-        frame.origin.x,
-        frame.origin.y,
-        v.cfg.logical_w,
-        v.cfg.logical_h,
-    );
+    if let Err(e) = vivarium::library::Library::resize(v.cfg.logical_w, v.cfg.logical_h) {
+        eprintln!("Cannot save cage dimensions: {e}");
+    }
+    crate::user_config::write_vivarium_origin(frame.origin.x, frame.origin.y);
 }
 
 fn clamp_all_vivi_mates(app: &mut AppState) {
@@ -462,8 +462,6 @@ fn clamp_all_vivi_mates(app: &mut AppState) {
         if ch.affiliation == Affiliation::Vivarium {
             if let Some((x, y)) = habitat::foothold(&cage, ch.species, ch.vivi_x) {
                 (ch.vivi_x, ch.vivi_y) = (x, y);
-            } else {
-                return_to_desktop(ch);
             }
             ch.resident = Resident::default();
         }
@@ -556,6 +554,13 @@ fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
                 vivarium::MIN_LOGICAL_H,
             );
             if nw == cur.0 && nh == cur.1 && cur.2 == Some(ox) && cur.3 == Some(oy) {
+                return;
+            }
+            let candidate = app.vivi_layout.cage(vivarium::inner_rect(nw, nh));
+            if app.chars.iter().any(|ch| {
+                ch.affiliation == Affiliation::Vivarium
+                    && habitat::foothold(&candidate, ch.species, ch.vivi_x).is_none()
+            }) {
                 return;
             }
             if let Some(v) = app.vivarium.as_mut() {
@@ -1209,7 +1214,55 @@ fn update_nsimage_pixels(img: &NSImage, rgba: &[u8], w: u32, h: u32) -> bool {
     }
 }
 
+fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
+    if app.editor.as_ref().is_some_and(|ed| ed.modified()) {
+        return Err(std::io::Error::other(if app.lang == "ja" {
+            "編集中の配置を確定またはキャンセルしてから切り替えてください。"
+        } else {
+            "Apply or cancel the editor changes before switching."
+        }));
+    }
+    let Some(v) = &app.vivarium else {
+        return Err(std::io::Error::other("Cage window unavailable"));
+    };
+    let residents = app
+        .chars
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| ch.affiliation == Affiliation::Vivarium)
+        .map(|(i, ch)| {
+            (
+                i,
+                ch.species,
+                ch.pet_name.as_deref().unwrap_or(ch.species),
+                ch.vivi_x,
+            )
+        });
+    let next = vivarium::library::Switch::prepare(id, &v.cfg, &app.lang, residents)?;
+    cancel_transfer(app);
+    if app.editor.is_some() {
+        editor::close(app);
+    }
+    let v = app.vivarium.as_mut().unwrap();
+    v.cfg = next.config;
+    v.residents.cancel();
+    v.layer_back = None;
+    v.dirty = true;
+    app.vivi_layout = next.layout;
+    for (i, (x, y)) in next.feet {
+        let ch = &mut app.chars[i];
+        ch.vivi_x = x;
+        ch.vivi_y = y;
+        ch.resident = Resident::default();
+    }
+    Ok(())
+}
+
 fn present_vivarium(app: &mut AppState) {
+    if let Some(id) = app.library.requested() {
+        let result = switch_library_cage(app, id);
+        app.library.reply(result);
+    }
     if editor::closed(app) {
         editor::close(app);
     }
@@ -1465,44 +1518,23 @@ fn present_vivarium(app: &mut AppState) {
     }
 }
 
-fn put_in_cage(app: &mut AppState, matching_only: bool) {
+fn put_in_cage(app: &mut AppState, history: Option<&vivarium::startup::History>) {
     cancel_transfer(app);
     let Some(v) = &app.vivarium else { return };
-    let habitat = v.cfg.habitat;
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
     let cage = app.vivi_layout.cage(inner);
     for ch in &mut app.chars {
-        if !matching_only && ch.affiliation == Affiliation::Vivarium {
+        if ch.affiliation == Affiliation::Vivarium {
             continue;
         }
-        let aquatic = ch.species == "pond_turtle";
-        let shared_bank = habitat == Habitat::Pond && cage.bank.is_some();
-        let matches = if habitat == Habitat::Shelters {
-            ch.species == "leopard_gecko"
-        } else if habitat == Habitat::Pond {
-            aquatic || (shared_bank && ch.species == "bearded_dragon")
-        } else {
-            !aquatic
+        let bank = app.vivi_layout.current.bank.as_ref();
+        let foot = match history {
+            Some(history) => history.startup_foot(ch.startup_key.as_deref(), ch.species, &v.cfg, &cage, bank),
+            None => vivarium::startup::foothold(ch.species, &v.cfg, &cage, bank),
         };
-        if matching_only && !matches {
-            continue;
+        if let Some(foot) = foot {
+            house_pet(ch, foot);
         }
-        let fraction = if aquatic {
-            0.30
-        } else if shared_bank {
-            0.82
-        } else if habitat == Habitat::Shelters {
-            // Start on the open floor between the first two hides.
-            0.34
-        } else {
-            0.55
-        };
-        let fraction = app.vivi_layout.current.bank.as_ref().map_or(fraction, |bank| bank.from_pool_side(fraction));
-        let preferred = inner.x as f64 + inner.w as f64 * fraction;
-        let Some((x, y)) = habitat::foothold(&cage, ch.species, preferred) else {
-            continue;
-        };
-        house_pet(ch, (x, y));
     }
     if let Some(v) = app.vivarium.as_mut() {
         v.dirty = true;
@@ -1518,6 +1550,9 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     set_pet_light(&ch.image_view, DragLight::Off);
     (ch.vivi_x, ch.vivi_y) = (x, y);
     ch.resident = Resident::default();
+    if ch.affiliation != Affiliation::Vivarium {
+        vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Vivarium);
+    }
     ch.affiliation = Affiliation::Vivarium;
     ch.drag_offset = None;
     ch.aquatic = None;
@@ -1532,6 +1567,7 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
 }
 
 fn return_to_desktop(ch: &mut CharState) {
+    vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
     ch.affiliation = Affiliation::Desktop;
     ch.aquatic = None;
     ch.surface = Surface::Airborne;
@@ -1871,7 +1907,6 @@ fn make_status_item(
     mt: MainThreadMarker,
     lang: &str,
     weather_cfg: &crate::user_config::WeatherConfig,
-    show_vivarium: bool,
 ) -> Retained<objc2_app_kit::NSStatusItem> {
     let ja = lang == "ja";
     unsafe {
@@ -1900,6 +1935,19 @@ fn make_status_item(
         // Disable auto-enable so menuWillOpen: has full manual control.
         let (): () = unsafe { objc2::msg_send![&*menu, setAutoenablesItems: false] };
 
+        let submenu = |parent: &NSMenu, title: &str| {
+            let sub = NSMenu::new(mt);
+            sub.setAutoenablesItems(false);
+            let entry = NSMenuItem::new(mt);
+            entry.setTitle(&NSString::from_str(title));
+            entry.setSubmenu(Some(&sub));
+            parent.addItem(&entry);
+            sub
+        };
+        let pets = submenu(&menu, if ja { "ペット" } else { "Pets" });
+        let cage = submenu(&menu, if ja { "ケージ" } else { "Cage" });
+        let _: () = msg_send![&*pets, setDelegate: handler];
+        let _: () = msg_send![&*cage, setDelegate: handler];
         // Character management items.
         let add_bd = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mt),
@@ -1908,7 +1956,7 @@ fn make_status_item(
             &NSString::from_str(""),
         );
         let (): () = unsafe { objc2::msg_send![&*add_bd, setTarget: handler] };
-        menu.addItem(&add_bd);
+        pets.addItem(&add_bd);
 
         let add_pt = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mt),
@@ -1917,7 +1965,7 @@ fn make_status_item(
             &NSString::from_str(""),
         );
         let (): () = unsafe { objc2::msg_send![&*add_pt, setTarget: handler] };
-        menu.addItem(&add_pt);
+        pets.addItem(&add_pt);
 
         let add_lg = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mt),
@@ -1926,7 +1974,7 @@ fn make_status_item(
             &NSString::from_str(""),
         );
         let (): () = unsafe { objc2::msg_send![&*add_lg, setTarget: handler] };
-        menu.addItem(&add_lg);
+        pets.addItem(&add_lg);
 
         let remove_item = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mt),
@@ -1936,7 +1984,8 @@ fn make_status_item(
         );
         let (): () = unsafe { objc2::msg_send![&*remove_item, setTarget: handler] };
         let (): () = unsafe { objc2::msg_send![&*remove_item, setTag: 1_isize] };
-        menu.addItem(&remove_item);
+        pets.addItem(&NSMenuItem::separatorItem(mt));
+        pets.addItem(&remove_item);
         let (): () = unsafe { objc2::msg_send![&*menu, setDelegate: handler] };
 
         menu.addItem(&NSMenuItem::separatorItem(mt));
@@ -1953,7 +2002,37 @@ fn make_status_item(
 
         menu.addItem(&NSMenuItem::separatorItem(mt));
 
-        if show_vivarium {
+        {
+            for (title, action, tag) in [
+                (
+                    if ja {
+                        "ケージを表示"
+                    } else {
+                        "Show Cage"
+                    },
+                    objc2::sel!(toggleCage:),
+                    20,
+                ),
+                (
+                    if ja {
+                        "ケージ一覧…"
+                    } else {
+                        "Cage Library…"
+                    },
+                    objc2::sel!(openCageLibrary:),
+                    21,
+                ),
+            ] {
+                let entry = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mt),
+                    &NSString::from_str(title),
+                    Some(action),
+                    &NSString::from_str(""),
+                );
+                entry.setTarget(Some(handler));
+                entry.setTag(tag);
+                cage.addItem(&entry);
+            }
             let edit = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mt),
                 &NSString::from_str(if ja {
@@ -1965,46 +2044,9 @@ fn make_status_item(
                 &NSString::from_str(""),
             );
             edit.setTarget(Some(handler));
-            menu.addItem(&edit);
-            let habitats = NSMenu::new(mt);
-            for (tag, title) in [
-                (1_isize, if ja { "砂地・流木" } else { "Sand and driftwood" }),
-                (2, if ja { "浅瀬・陸場" } else { "Pond and basking bank" }),
-                (3, if ja { "頭骨とコルク" } else { "Skulls and cork" }),
-            ] {
-                let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
-                    &NSString::from_str(title), Some(objc2::sel!(selectHabitat:)), &NSString::from_str(""));
-                item.setTag(tag);
-                item.setTarget(Some(handler));
-                habitats.addItem(&item);
-            }
-            habitats.addItem(&NSMenuItem::separatorItem(mt));
-            for cm in [45, 60, 90, 120] {
-                let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
-                    &NSString::from_str(&format!("{cm} cm")), Some(objc2::sel!(selectCageWidth:)), &NSString::from_str(""));
-                item.setTag(cm);
-                item.setTarget(Some(handler));
-                habitats.addItem(&item);
-            }
-            let choices = NSMenuItem::new(mt);
-            choices.setTitle(&NSString::from_str(if ja { "ケージの環境・幅" } else { "Habitat and width" }));
-            choices.setSubmenu(Some(&habitats));
-            menu.addItem(&choices);
-
-            let backdrops = NSMenu::new(mt);
-            for (tag, backdrop) in vivarium::backdrops::ALL.iter().enumerate() {
-                let title = if ja { backdrop.ja } else { backdrop.en };
-                let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
-                    &NSString::from_str(title), Some(objc2::sel!(selectBackdrop:)), &NSString::from_str(""));
-                item.setTag(tag as isize);
-                item.setTarget(Some(handler));
-                backdrops.addItem(&item);
-            }
-            let background = NSMenuItem::new(mt);
-            background.setTitle(&NSString::from_str(if ja { "ケージの背景" } else { "Cage background" }));
-            background.setSubmenu(Some(&backdrops));
-            menu.addItem(&background);
-
+            edit.setTag(22);
+            cage.addItem(&edit);
+            pets.addItem(&NSMenuItem::separatorItem(mt));
             let put_in = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mt),
                 &NSString::from_str(if ja { "ケージに入れる" } else { "Put in Vivarium" }),
@@ -2012,7 +2054,7 @@ fn make_status_item(
                 &NSString::from_str(""),
             );
             let (): () = unsafe { objc2::msg_send![&*put_in, setTarget: handler] };
-            menu.addItem(&put_in);
+            pets.addItem(&put_in);
 
             let let_out = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mt),
@@ -2021,39 +2063,15 @@ fn make_status_item(
                 &NSString::from_str(""),
             );
             let (): () = unsafe { objc2::msg_send![&*let_out, setTarget: handler] };
-            menu.addItem(&let_out);
+            pets.addItem(&let_out);
 
-            let z_desk = NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mt),
-                &NSString::from_str(if ja { "ケージ: ウィンドウの後ろ" } else { "Vivarium: Behind Windows" }),
-                Some(objc2::sel!(viviZDesktop:)),
-                &NSString::from_str(""),
-            );
-            let (): () = unsafe { objc2::msg_send![&*z_desk, setTarget: handler] };
-            menu.addItem(&z_desk);
-            let z_norm = NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mt),
-                &NSString::from_str(if ja { "ケージ: 通常" } else { "Vivarium: Normal" }),
-                Some(objc2::sel!(viviZNormal:)),
-                &NSString::from_str(""),
-            );
-            let (): () = unsafe { objc2::msg_send![&*z_norm, setTarget: handler] };
-            menu.addItem(&z_norm);
-            let z_front = NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mt),
-                &NSString::from_str(if ja { "ケージ: 最前面" } else { "Vivarium: Front" }),
-                Some(objc2::sel!(viviZFront:)),
-                &NSString::from_str(""),
-            );
-            let (): () = unsafe { objc2::msg_send![&*z_front, setTarget: handler] };
-            menu.addItem(&z_front);
         }
-
-        menu.addItem(&NSMenuItem::separatorItem(mt));
 
         // Non-interactive info items: location and weather (shown only when
         // weather fetching is enabled). Titles are refreshed in menuWillOpen:.
         if weather_cfg.enabled {
+            let weather_menu = submenu(&menu, if ja { "天気" } else { "Weather" });
+            let _: () = msg_send![&*weather_menu, setDelegate: handler];
             let initial_geo = if weather_cfg.latitude.is_some() && weather_cfg.longitude.is_some() {
                 crate::weather::GeoStatus::Ok
             } else {
@@ -2068,7 +2086,7 @@ fn make_status_item(
             );
             let (): () = unsafe { objc2::msg_send![&*location_item, setEnabled: false] };
             let (): () = unsafe { objc2::msg_send![&*location_item, setTag: 10_isize] };
-            menu.addItem(&location_item);
+            weather_menu.addItem(&location_item);
 
             let weather_item = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mt),
@@ -2078,7 +2096,7 @@ fn make_status_item(
             );
             let (): () = unsafe { objc2::msg_send![&*weather_item, setEnabled: false] };
             let (): () = unsafe { objc2::msg_send![&*weather_item, setTag: 11_isize] };
-            menu.addItem(&weather_item);
+            weather_menu.addItem(&weather_item);
 
             menu.addItem(&NSMenuItem::separatorItem(mt));
         }
@@ -2211,6 +2229,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         landing: false,
         aquatic: None,
         pet_name: None,
+        startup_key: None,
         pet_profile: None,
         species: match char_name {
             "pond_turtle" => "pond_turtle",
@@ -2250,6 +2269,9 @@ define_class!(
                 let enabled = app.chars.len() > 1;
                 let ja = app.lang == "ja";
                 unsafe {
+                    let visible=app.vivarium.as_ref().is_some_and(|v|v.cfg.enabled);
+                    if let Some(item)=menu.itemWithTag(20) { item.setState(visible as isize); }
+                    if let Some(item)=menu.itemWithTag(22) { item.setEnabled(visible); }
                     // Tag 1 is set on the Remove item in make_status_item.
                     let item: Option<&NSMenuItem> = msg_send![menu, itemWithTag: 1_isize];
                     if let Some(item) = item {
@@ -2393,68 +2415,32 @@ define_class!(
             });
         }
 
-        #[unsafe(method(selectHabitat:))]
-        fn select_habitat(&self, item: &NSMenuItem) {
-            let habitat = match item.tag() { 2 => Habitat::Pond, 3 => Habitat::Shelters, _ => Habitat::Dry };
+        #[unsafe(method(openCageLibrary:))]
+        fn open_library(&self, _sender: &AnyObject) {
+            APP.with(|cell| {
+                let mut state = cell.borrow_mut();
+                if let Some(app) = state.as_mut() {
+                    if let Err(e) = app.library.open(&app.lang) {
+                        eprintln!("Cannot open cage library: {e}");
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(toggleCage:))]
+        fn toggle_cage(&self, _sender: &AnyObject) {
             APP.with(|cell| {
                 let mut state = cell.borrow_mut();
                 let Some(app) = state.as_mut() else { return };
-                let Some(si) = macos_wm::screen_info(self.mtm()) else { return };
-                if app.vivarium.is_none() { return; }
-                if app.editor.is_some() { editor::close(app); }
-                let_all_out(app, &si);
-                if let Some(v) = &mut app.vivarium {
-                    v.cfg.habitat = habitat;
-                    v.layer_back = None;
+                cancel_transfer(app);
+                if let Some(v) = app.vivarium.as_mut() {
+                    v.cfg.enabled = !v.cfg.enabled;
+                    unsafe {
+                        if v.cfg.enabled { v.panel.orderFront(None); }
+                        else { v.panel.orderOut(None); }
+                    }
                     v.dirty = true;
                 }
-                app.vivi_layout = vivarium::LayoutLoader::load(habitat);
-                put_in_cage(app, true);
-                crate::user_config::write_habitat(habitat);
-            });
-        }
-
-        #[unsafe(method(selectBackdrop:))]
-        fn select_backdrop(&self, item: &NSMenuItem) {
-            APP.with(|cell| {
-                let mut state = cell.borrow_mut();
-                let Some(app) = state.as_mut() else { return };
-                if app.editor.is_some() {
-                    editor::backdrop(app, item.tag());
-                    return;
-                }
-                let Some(cage) = app.vivarium.as_mut() else { return };
-                let Some(backdrop) = vivarium::backdrops::ALL.get(item.tag() as usize) else { return };
-                let name = backdrop.id;
-                if app.vivi_layout.current.background.is_some() {
-                    let mut layout = app.vivi_layout.current.clone();
-                    layout.background = Some(name.into());
-                    let inner = vivarium::inner_rect(cage.cfg.logical_w, cage.cfg.logical_h);
-                    let resolved = app.vivi_layout.cage(inner);
-                    if let Err(err) = app.vivi_layout.save(&layout, resolved) {
-                        eprintln!("Could not save habitat background: {err}");
-                        return;
-                    }
-                } else {
-                    editor::background(&mut cage.cfg, name);
-                    crate::user_config::write_backdrop(&cage.cfg.back);
-                }
-                cage.layer_back = None;
-                cage.dirty = true;
-            });
-        }
-
-        #[unsafe(method(selectCageWidth:))]
-        fn select_cage_width(&self, item: &NSMenuItem) {
-            APP.with(|cell| {
-                let mut state = cell.borrow_mut();
-                let Some(app) = state.as_mut() else { return };
-                if app.editor.is_some() { editor::close(app); }
-                let Some(v) = &mut app.vivarium else { return };
-                v.cfg.logical_w = habitat::logical_width(item.tag() as u32);
-                v.dirty = true;
-                persist_vivi_geometry(v);
-                clamp_all_vivi_mates(app);
             });
         }
 
@@ -2463,7 +2449,7 @@ define_class!(
             APP.with(|cell| {
                 let mut b = cell.borrow_mut();
                 let Some(app) = b.as_mut() else { return };
-                put_in_cage(app, false);
+                put_in_cage(app, None);
             });
         }
 
@@ -2478,19 +2464,6 @@ define_class!(
                 });
                 let_all_out(app, &si);
             });
-        }
-
-        #[unsafe(method(viviZDesktop:))]
-        fn vivi_z_desktop(&self, _sender: &AnyObject) {
-            set_vivi_z(ZOrder::Desktop);
-        }
-        #[unsafe(method(viviZNormal:))]
-        fn vivi_z_normal(&self, _sender: &AnyObject) {
-            set_vivi_z(ZOrder::Normal);
-        }
-        #[unsafe(method(viviZFront:))]
-        fn vivi_z_front(&self, _sender: &AnyObject) {
-            set_vivi_z(ZOrder::Front);
         }
 
         /// Remove the most recently added character (minimum 1 remains).
@@ -2570,21 +2543,6 @@ impl MenuDelegate {
         // SAFETY: NSObject's `init` signature is correct.
         unsafe { msg_send![this, init] }
     }
-}
-
-fn set_vivi_z(z: ZOrder) {
-    APP.with(|cell| {
-        let mut b = cell.borrow_mut();
-        let Some(app) = b.as_mut() else { return };
-        if let Some(v) = app.vivarium.as_mut() {
-            v.temporary_normal = false;
-            v.cfg.z_order = z;
-            if app.editor.is_none() {
-                apply_vivarium_z(&v.panel, z);
-            }
-            crate::user_config::write_vivarium_z_order(z);
-        }
-    });
 }
 
 // ---- Hover alpha ----
@@ -3872,7 +3830,7 @@ pub fn run() {
     let user_cfg = crate::user_config::load();
     let lang = crate::user_config::resolve_display_language(&user_cfg.display.language);
     let menu_handler = MenuDelegate::new(mt);
-    let status_item = make_status_item(&menu_handler, mt, &lang, &user_cfg.weather, user_cfg.vivarium.enabled);
+    let status_item = make_status_item(&menu_handler, mt, &lang, &user_cfg.weather);
 
     let bd_cdir = char_dir_for("bearded_dragon").expect("bearded_dragon asset directory not found");
     let pt_cdir = char_dir_for("pond_turtle").expect("pond_turtle asset directory not found");
@@ -3899,7 +3857,7 @@ pub fn run() {
         // Demo mode: one bearded dragon with deterministic scripted behavior.
         vec![spawn_char(Rc::clone(&bd_assets), bd_config.clone(), &si, mt, true, "bearded_dragon")]
     } else {
-        user_cfg.startup_spawns().into_iter().map(|spawn| {
+        user_cfg.keyed_startup_spawns().into_iter().map(|(key, spawn)| {
             let (assets, config) = match spawn.species {
                 "pond_turtle" => (
                     assets_for_species("pond_turtle", &pt_assets, pt_display_w, spawn.coat),
@@ -3912,6 +3870,7 @@ pub fn run() {
                 ),
             };
             let mut ch = spawn_char(assets, config, &si, mt, false, spawn.species);
+            ch.startup_key = Some(key);
             ch.pet_name = spawn.name;
             ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
             ch
@@ -3925,9 +3884,15 @@ pub fn run() {
     if let Some(screen) = NSScreen::mainScreen(mt) {
         vivi_cfg.backing_scale = screen.backingScaleFactor().max(1.0);
     }
-    let vivarium = if vivi_cfg.enabled {
+    let vivi_layout = vivarium::library::Library::load_active(&mut vivi_cfg).unwrap_or_else(|e| {
+        eprintln!("Cannot load saved cage: {e}");
+        vivarium::LayoutLoader::load(vivi_cfg.habitat)
+    });
+    let vivarium = {
         let (panel, image_view) = make_vivarium_panel(mt, &vivi_cfg, &si);
-        unsafe { panel.orderFront(None) };
+        if vivi_cfg.enabled {
+            unsafe { panel.orderFront(None) };
+        }
         Some(VivariumWindow {
             temporary_normal: false,
             shell_hit: Default::default(),
@@ -3955,8 +3920,6 @@ pub fn run() {
             drawn_light: DragLight::Off,
             drag_moved: false,
         })
-    } else {
-        None
     };
 
     // Register ⌘+drag event monitors.
@@ -4011,13 +3974,25 @@ pub fn run() {
             vivarium,
             vivi_look: vivarium::LookLoader::load(),
             editor: None,
-            vivi_layout: vivarium::LayoutLoader::load(user_cfg.vivarium.habitat),
+            vivi_layout,
+            library: Default::default(),
         });
     });
 
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
-            put_in_cage(app, true);
+            if user_cfg.vivarium.enabled {
+                put_in_cage(app, Some(&vivarium::startup::History::load()));
+            } else {
+                for ch in &app.chars {
+                    vivarium::startup::fallback(ch.startup_key.as_deref());
+                }
+            }
+            if std::env::args().any(|arg| arg == "--open-cage-library") {
+                if let Err(e) = app.library.open(&app.lang) {
+                    eprintln!("Cannot open cage library: {e}");
+                }
+            }
             if std::env::args().any(|arg| arg == "--edit-vivarium") {
                 editor::open(app, mt);
             }

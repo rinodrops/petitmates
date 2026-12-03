@@ -181,18 +181,20 @@ fn group_menu(hwnd: HWND) {
         let Some(app) = state.as_mut() else { return };
         match choice {
             ENTER => populate(app, true),
-            LEAVE => release_all(app),
+            LEAVE => leave(app),
             _ => {}
         }
     });
 }
 
 impl Cage {
-    fn open() -> Option<Self> {
+    pub(super) fn open() -> Option<Self> {
         let mut cfg = crate::user_config::load().vivarium;
-        cfg.habitat = habitat::Habitat::Pond;
-        cfg.logical_w = habitat::logical_width(120);
         cfg.clamp();
+        let layout = vivarium::library::Library::load_active(&mut cfg).unwrap_or_else(|e| {
+            eprintln!("Cannot load saved cage: {e}");
+            LayoutLoader::load(cfg.habitat)
+        });
         let class = to_wide(CLASS);
         let hwnd = unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -222,7 +224,7 @@ impl Cage {
         if hwnd.is_null() {
             return None;
         }
-        let desktop = if cfg.z_order == ZOrder::Desktop { desktop::Desktop::open() } else { None };
+        let desktop = if cfg.enabled && cfg.z_order == ZOrder::Desktop { desktop::Desktop::open() } else { None };
         unsafe {
             if let Some(d) = &desktop {
                 SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
@@ -235,16 +237,10 @@ impl Cage {
                 };
                 SetWindowPos(hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-        }
-        let layout = LayoutLoader::load(cfg.habitat);
-        if let Some(name) = &layout.current.background {
-            cfg.back.image.clone_from(name);
-            cfg.back.kind = if name.is_empty() {
-                vivarium::BackKind::Gradient
-            } else {
-                vivarium::BackKind::Image
-            };
-            cfg.back.opacity = if name.is_empty() { 0. } else { 1. };
+
+            if cfg.enabled {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
         }
         Some(Self {
             transfer: None,
@@ -261,7 +257,9 @@ impl Cage {
     }
 
     pub(super) fn begin_desktop(&mut self, hwnd: HWND, anchor: (f64, f64)) {
-        self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
+        if self.cfg.enabled {
+            self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
+        }
     }
     pub(super) fn carrying(&self, hwnd: HWND) -> bool {
         self.transfer
@@ -313,7 +311,26 @@ impl Cage {
         }
     }
 
+    pub(super) fn visible(&self) -> bool {
+        self.cfg.enabled
+    }
+    pub(super) fn toggle(&mut self, chars: &mut [CharState]) {
+        self.restore(chars);
+        self.cfg.enabled = !self.cfg.enabled;
+        unsafe {
+            let visibility = if self.cfg.enabled { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | visibility;
+            SetWindowPos(self.hwnd, ptr::null_mut(), 0, 0, 0, 0, flags);
+            if let Some(d) = self.desktop.as_ref().filter(|d| d.attached()) {
+                SetWindowPos(d.visual, ptr::null_mut(), 0, 0, 0, 0, flags);
+            }
+        }
+        self.last_draw = None;
+    }
     pub(super) fn tick(&mut self, chars: &mut [CharState]) {
+        if !self.cfg.enabled {
+            return;
+        }
         let now = Instant::now();
         let dt = self
             .last_draw
@@ -635,7 +652,9 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
             Destination::Desktop => {
                 c.transfer = None;
                 c.residents.cancel();
-                ch.occupant = None;
+                if ch.occupant.take().is_some() {
+                    vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
+                }
                 ch.aquatic = None;
                 ch.anim_state = State::Grabbed;
                 release_desktop(ch);
@@ -651,6 +670,9 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.aquatic = None;
     ch.snap_highlight = false;
     ch.drag_moved = false;
+    if ch.occupant.is_none() {
+        vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Vivarium);
+    }
     ch.occupant = Some(Occupant {
         x,
         y,
@@ -667,6 +689,57 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     }
 }
 
+pub(super) fn switch(app: &mut AppState, id: u64) -> std::io::Result<()> {
+    let c = app
+        .cage
+        .as_mut()
+        .ok_or_else(|| std::io::Error::other("Cage window unavailable"))?;
+    let residents = app.chars.iter().enumerate().filter_map(|(i, ch)| {
+        ch.occupant.as_ref().map(|o| {
+            (
+                i,
+                ch.species,
+                ch.pet_name.as_deref().unwrap_or(ch.species),
+                o.x,
+            )
+        })
+    });
+    let next = vivarium::library::Switch::prepare(id, &c.cfg, &app.lang, residents)?;
+    c.restore(&mut app.chars);
+    c.residents.cancel();
+    c.cfg = next.config;
+    c.layout = next.layout;
+    c.layers = None;
+    c.last_draw = None;
+    for (i, (x, y)) in next.feet {
+        app.chars[i].occupant = Some(Occupant {
+            x,
+            y,
+            behavior: Default::default(),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn place_startup(app: &mut AppState) {
+    let Some(c) = app.cage.as_mut().filter(|c| c.cfg.enabled) else {
+        for ch in &app.chars {
+            vivarium::startup::fallback(ch.startup_key.as_deref());
+        }
+        return;
+    };
+    let history = vivarium::startup::History::load();
+    let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
+    let layout = c.layout.cage(inner);
+    for ch in &mut app.chars {
+        if let Some(foot) = history.startup_foot(
+            ch.startup_key.as_deref(), ch.species, &c.cfg, &layout, c.layout.current.bank.as_ref(),
+        ) {
+            house_pet(ch, foot);
+        }
+    }
+}
+
 pub(super) fn enter(app: &mut AppState) {
     if app.cage.is_none() {
         app.cage = Cage::open();
@@ -676,6 +749,9 @@ pub(super) fn enter(app: &mut AppState) {
 
 fn populate(app: &mut AppState, all: bool) {
     let Some(c) = &mut app.cage else { return };
+    if !c.cfg.enabled {
+        c.toggle(&mut app.chars);
+    }
     c.restore(&mut app.chars);
     let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
     let layout = c.layout.cage(inner);
@@ -686,8 +762,8 @@ fn populate(app: &mut AppState, all: bool) {
         let x = match ch.species {
             "pond_turtle" => 0.30,
             "bearded_dragon" => 0.82,
-            _ if all => 0.6,
-            _ => continue,
+            "leopard_gecko" if !all && c.cfg.habitat == habitat::Habitat::Pond => continue,
+            _ => 0.55,
         };
         let fraction = c
             .layout
@@ -717,17 +793,13 @@ fn populate(app: &mut AppState, all: bool) {
 }
 
 pub(super) fn leave(app: &mut AppState) {
-    release_all(app);
-    app.cage.take();
-}
-
-fn release_all(app: &mut AppState) {
-    let Some(c) = &mut app.cage else { return };
+    let Some(c) = app.cage.as_mut() else { return };
     c.restore(&mut app.chars);
     // Read the cage bounds in the caller's Free Roam coordinate space.
     let r = c.rect();
     for ch in &mut app.chars {
         if let Some(o) = ch.occupant.take() {
+            vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
             let sx = (r.right - r.left) as f64 / c.cfg.logical_w as f64;
             let sy = (r.bottom - r.top) as f64 / c.cfg.logical_h as f64;
             ch.char_pos = (r.left as f64 + o.x * sx, r.top as f64 + o.y * sy);
