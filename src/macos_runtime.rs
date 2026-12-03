@@ -762,11 +762,16 @@ fn update_cmd_hit_participation(app: &mut AppState) {
                 if app.editor.is_none() {
                     apply_vivarium_z(&v.panel, v.cfg.z_order);
                 }
+                let behavior = v.panel.collectionBehavior();
+                v.panel.setCollectionBehavior(behavior & !NSWindowCollectionBehavior::Stationary);
             }
         } else if lift && idle && v.cfg.enabled && v.cfg.z_order == ZOrder::Desktop
             && point_in_ns_rect(unsafe { v.panel.frame() }, mouse)
             && v.desktop_glass_at(mouse, front, true)
         {
+            // Show Desktop otherwise moves the panel aside as soon as it becomes normal.
+            let behavior = v.panel.collectionBehavior();
+            v.panel.setCollectionBehavior(behavior | NSWindowCollectionBehavior::Stationary);
             apply_vivarium_z(&v.panel, ZOrder::Normal);
             unsafe { v.panel.orderFrontRegardless(); }
             v.temporary_normal = true;
