@@ -52,6 +52,9 @@ fn read(root: &Path, path: &Path) -> io::Result<Option<String>> {
 }
 
 impl Files {
+    pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.original.keys()
+    }
     pub fn get(&mut self, root: &Path, path: &Path) -> io::Result<Option<String>> {
         if let Some(data) = self.writes.get(path) {
             return Ok(data.clone());
