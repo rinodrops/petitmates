@@ -504,18 +504,6 @@ pub fn inner_rect(logical_w: u32, logical_h: u32) -> InnerRect {
     InnerRect { x: left, y: top, w, h }
 }
 
-/// macOS `NSWindowLevel` / CG window level for the cage.
-pub fn ns_window_level(z: ZOrder) -> isize {
-    // kCGDesktopWindowLevel = INT32_MIN + 20 (behind desktop icons)
-    // NSNormalWindowLevel = 0
-    // NSFloatingWindowLevel = 3
-    match z {
-        ZOrder::Desktop => (i32::MIN as isize) + 20,
-        ZOrder::Normal => 0,
-        ZOrder::Front => 3,
-    }
-}
-
 /// Rest-bias tick on a floor. Turns only at edges where `turn_min` / `turn_max` are set.
 pub fn tick_rest(
     state: &mut crate::behavior::State,

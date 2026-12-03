@@ -400,7 +400,7 @@ fn make_vivarium_panel(
         // Shadow forces an opaque window backing and can hide the accessory
         // status item; character panels stay shadowless for the same reason.
         p.setHasShadow(false);
-        p.setLevel(vivarium::ns_window_level(cfg.z_order));
+        apply_vivarium_z(&p, cfg.z_order);
         p.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -420,7 +420,22 @@ fn make_vivarium_panel(
 }
 
 fn apply_vivarium_z(panel: &NSPanel, z: ZOrder) {
-    unsafe { panel.setLevel(vivarium::ns_window_level(z)); }
+    use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey as Key};
+
+    let level = match z {
+        ZOrder::Desktop => {
+            let wallpaper = CGWindowLevelForKey(Key::DesktopWindowLevelKey);
+            let icons = CGWindowLevelForKey(Key::DesktopIconWindowLevelKey);
+            (wallpaper + 1).min(icons - 1)
+        }
+        ZOrder::Normal => CGWindowLevelForKey(Key::NormalWindowLevelKey),
+        ZOrder::Front => CGWindowLevelForKey(Key::FloatingWindowLevelKey),
+    } as isize;
+    unsafe {
+        if panel.level() != level {
+            panel.setLevel(level);
+        }
+    }
 }
 
 fn persist_vivi_geometry(v: &mut VivariumWindow) {
@@ -909,8 +924,12 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
     if update_transfer(app, mouse) {
         return true;
     }
-    if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
-        if let Some(v) = &mut app.vivarium { v.drag_moved = true; }
+    if let Some(v) = app.vivarium.as_mut().filter(|v| v.interact.is_some()) {
+        if !v.drag_moved && v.cfg.z_order == ZOrder::Normal {
+            // Raise once within the normal level without activating the accessory.
+            unsafe { v.panel.orderFrontRegardless(); }
+        }
+        v.drag_moved = true;
         tick_vivi_interact(app, mouse);
         update_cmd_hit_participation(app);
         return true;
