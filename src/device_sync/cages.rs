@@ -60,12 +60,27 @@ impl SavedCage {
                 .is_some_and(|id| !assets.contains(id))
             || !((0.0..=1.0).contains(&cage.back.opacity)
                 && (0.0..=4000.).contains(&cfg.water.depth_px))
+            || cfg
+                .water
+                .span
+                .is_some_and(|[a, b]| !(0.0..=1.0).contains(&a) || !(a..=1.0).contains(&b))
+            || cfg.bank.as_ref().is_some_and(|b| {
+                !(0.0..=1.0).contains(&b.start_fraction)
+                    || !(b.start_fraction..=1.0).contains(&b.crest_fraction)
+                    || b.rise_px > 4096
+                    || b.sand_px.is_some_and(|px| px > 4096)
+            })
+            || cfg.basking_offset.is_some_and(|p| p.abs() > 8192.)
             || cfg.instances.len() > 512
             || cfg.instances.iter().any(|i| {
                 !assets.contains(&i.part)
                     || !(0.5..=1.5).contains(&i.scale)
                     || i.x.abs() > 8192.
                     || i.y.abs() > 8192.
+                    || [i.center_fraction, i.turtle_landing]
+                        .into_iter()
+                        .flatten()
+                        .any(|n| !(0.0..=1.0).contains(&n))
                     || i.angle_deg.abs() > 180.
             })
         {

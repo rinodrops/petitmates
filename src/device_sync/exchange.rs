@@ -90,6 +90,7 @@ pub(super) fn history(folder: &Path, library: Uuid) -> io::Result<History> {
     if !dir.try_exists()? {
         return Ok(history);
     }
+    let mut total = 0;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -101,6 +102,10 @@ pub(super) fn history(folder: &Path, library: Uuid) -> io::Result<History> {
         }
         if history.revisions.len() >= 65536 {
             return Err(invalid("Library revision limit reached"));
+        }
+        total += entry.metadata()?.len().min(MAX_FILE + 1);
+        if total > 128 * 1024 * 1024 {
+            return Err(invalid("Library exceeds the supported history size"));
         }
         let r: Revision = read(&path, MAX_FILE)?;
         r.validate(library)?;

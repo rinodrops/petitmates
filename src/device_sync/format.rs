@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use uuid::Uuid;
@@ -41,12 +42,26 @@ pub(super) struct Revision {
 }
 
 impl Revision {
+    fn content_id(
+        library: Uuid,
+        object: &str,
+        parents: &BTreeSet<Uuid>,
+        value: &Option<Value>,
+    ) -> Uuid {
+        // Equal operations on the same parents converge even when two devices
+        // independently reconcile the same concurrent heads.
+        let bytes = serde_json::to_vec(&(VERSION, library, object, parents, value))
+            .expect("JSON revision content");
+        let hash = Sha256::digest(bytes);
+        uuid::Builder::from_custom_bytes(hash[..16].try_into().unwrap()).into_uuid()
+    }
     pub fn new(library: Uuid, object: &str, parents: BTreeSet<Uuid>, value: Option<Value>) -> Self {
+        let id = Self::content_id(library, object, &parents, &value);
         Self {
             version: VERSION,
             library,
             object: object.into(),
-            id: Uuid::new_v4(),
+            id,
             parents,
             value,
         }
@@ -58,6 +73,7 @@ impl Revision {
             || !valid_object(&self.object)
             || self.parents.contains(&self.id)
             || self.parents.len() > 256
+            || self.id != Self::content_id(library, &self.object, &self.parents, &self.value)
         {
             return Err(invalid("Unsupported or invalid revision"));
         }

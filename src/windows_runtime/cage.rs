@@ -696,6 +696,29 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     }
 }
 
+pub(super) fn sync(app: &mut AppState) {
+    let residents = app.chars.iter().filter_map(|ch| {
+        ch.occupant.as_ref().map(|o| {
+            (
+                ch.species,
+                ch.pet_name.as_deref().unwrap_or(ch.species),
+                o.x,
+            )
+        })
+    });
+    let parts = app.cage.as_ref().map(|c| &c.layout.parts);
+    if let Some((active, changed)) = app.sync.tick(&app.lang, parts, false, residents) {
+        if let Some(id) = active {
+            if let Err(e) = switch(app, id) {
+                app.sync.error(&e)
+            }
+        }
+        if changed {
+            app.library.reply(Ok(()));
+        }
+    }
+}
+
 pub(super) fn switch(app: &mut AppState, id: u64) -> std::io::Result<()> {
     let c = app
         .cage

@@ -163,6 +163,12 @@ A ceiling-mounted basking lamp lights the warm end. A linear UVB fixture mounts 
 
 In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount = "ceiling"` or `mount = "wall"` for a fixture. For a wall mount, `h_anchor` selects the side. Both mounts measure `y` down from the ceiling.
 
+### Sync cages and pet profiles between devices
+
+In **Settings → Sync**, enable sync and choose a dedicated local folder on each device. Use a file synchronization service such as Syncthing to replicate those folders. The first device starts with an empty folder. Open **Sync Status…** from the menu bar or tray, review the preview, and confirm. Once the library reaches the second device, connect it the same way. You can match existing pets individually or keep same-name pets separate.
+
+Saved cages, layouts, named profiles, colors, and list order travel between devices. Each device keeps its selected cage, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current cage after its residents’ footholds have been checked. Switch to another cage before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
+
 ### Vivarium preview on Windows 11
 
 Choose the pond in **Cage Library**, then use **Pets → Put in Vivarium** to bring the turtle and dragon inside. Ctrl-drag the glass to move the cage. **Pets → Return to Free Roam** releases its residents.
