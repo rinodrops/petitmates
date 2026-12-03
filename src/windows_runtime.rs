@@ -44,6 +44,7 @@ use crate::windows_wm::{self, ScreenInfo, WinInfo};
 // ---- Constants ----
 
 const WM_TRAY: u32 = WM_APP + 1;
+const IDM_SYNC: usize = 12;
 const IDM_LIBRARY: usize = 10;
 const IDM_SHOW_CAGE: usize = 11;
 const IDM_ABOUT: usize = 1;
@@ -207,6 +208,7 @@ fn next_pet(app: &AppState, species: &'static str) -> crate::user_config::Spawn 
 
 struct AppState {
     library: crate::vivarium::library::LibraryWindow,
+    sync: crate::device_sync::Desktop,
     cage: Option<cage::Cage>,
     chars: Vec<CharState>,
     bd_assets: Rc<SpriteAssets>,
@@ -1094,6 +1096,7 @@ fn tick_all() {
 
         let si = windows_wm::screen_info();
 
+        cage::sync(app);
         if let Some(id) = app.library.requested() {
             let result = cage::switch(app, id);
             app.library.reply(result);
@@ -1710,7 +1713,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         .as_ptr(),
                     );
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                    AppendMenuW(menu, MF_STRING,    IDM_SETTINGS, settings_str.as_ptr());
+                    AppendMenuW(menu, MF_STRING, IDM_SETTINGS, settings_str.as_ptr());
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        IDM_SYNC,
+                        to_wide(if ja {
+                            "同期状況…"
+                        } else {
+                            "Sync Status…"
+                        })
+                        .as_ptr(),
+                    );
                     // Non-interactive info items: location + weather.
                     if weather_cfg.enabled {
                         use crate::weather::GeoStatus;
@@ -1761,10 +1775,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 0
             }
-            WM_COMMAND if matches!(wp & 0xffff, IDM_LIBRARY | IDM_SHOW_CAGE) => {
+            WM_COMMAND if matches!(wp & 0xffff, IDM_LIBRARY | IDM_SHOW_CAGE | IDM_SYNC) => {
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {
-                        if wp & 0xffff == IDM_LIBRARY {
+                        if wp & 0xffff == IDM_SYNC {
+                            if let Err(e) = app.sync.open(&app.lang) {
+                                eprintln!("Cannot open Sync Status: {e}");
+                            }
+                        } else if wp & 0xffff == IDM_LIBRARY {
                             if let Err(e) = app.library.open(&app.lang) {
                                 eprintln!("Cannot open cage library: {e}");
                             }
@@ -2160,6 +2178,7 @@ pub fn run() {
             *cell.borrow_mut() = Some(AppState {
                 cage: cage::Cage::open(),
                 library: Default::default(),
+                sync: Default::default(),
                 chars:     initial_chars,
                 bd_assets,
                 pt_assets,
@@ -2191,6 +2210,11 @@ pub fn run() {
 
         APP.with(|cell| {
             if let Some(app) = cell.borrow_mut().as_mut() {
+                if std::env::args().any(|arg| arg == "--open-sync-status") {
+                    if let Err(e) = app.sync.open(&app.lang) {
+                        eprintln!("Cannot open Sync Status: {e}");
+                    }
+                }
                 cage::place_startup(app);
             }
         });

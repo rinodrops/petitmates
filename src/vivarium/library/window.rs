@@ -19,17 +19,20 @@ use tao::{
 #[derive(Default)]
 pub struct LibraryWindow {
     child: Option<Child>,
-    requests: Option<mpsc::Receiver<u64>>,
+    requests: Option<mpsc::Receiver<String>>,
 }
 impl LibraryWindow {
     pub fn open(&mut self, lang: &str) -> Result<()> {
+        self.open_panel(lang, "--cage-library")
+    }
+    pub(crate) fn open_panel(&mut self, lang: &str, flag: &str) -> Result<()> {
         if let Some(child) = &mut self.child {
             if child.try_wait()?.is_none() {
                 return self.send(&json!({"focus":true}));
             }
         }
         let mut child = Command::new(std::env::current_exe()?)
-            .arg("--cage-library")
+            .arg(flag)
             .arg(lang)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -41,10 +44,8 @@ impl LibraryWindow {
                 .lines()
                 .map_while(std::result::Result::ok)
             {
-                if let Ok(id) = line.parse() {
-                    if tx.send(id).is_err() {
-                        break;
-                    }
+                if tx.send(line).is_err() {
+                    break;
                 }
             }
         });
@@ -53,6 +54,9 @@ impl LibraryWindow {
         Ok(())
     }
     pub fn requested(&self) -> Option<u64> {
+        self.request_line()?.parse().ok()
+    }
+    pub(crate) fn request_line(&self) -> Option<String> {
         self.requests.as_ref()?.try_recv().ok()
     }
     pub fn reply(&mut self, result: Result<()>) {
@@ -61,7 +65,7 @@ impl LibraryWindow {
             Err(e) => json!({"error":e.to_string()}),
         });
     }
-    fn send(&mut self, value: &Value) -> Result<()> {
+    pub(crate) fn send(&mut self, value: &Value) -> Result<()> {
         let pipe = self
             .child
             .as_mut()
@@ -171,11 +175,13 @@ impl Cards {
         }
     }
 }
-pub fn run(lang: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
+pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let ja = lang == "ja";
     let builder = WindowBuilder::new()
-        .with_title(if ja {
+        .with_title(if sync {
+            if ja { "同期状況" } else { "Sync Status" }
+        } else if ja {
             "ケージ一覧"
         } else {
             "Cage Library"
@@ -193,7 +199,11 @@ pub fn run(lang: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let window = builder.build(&events)?;
     let proxy = events.create_proxy();
-    let mut context = wry::WebContext::new(Some(super::directory()?.join("webview")));
+    let mut context = wry::WebContext::new(Some(super::directory()?.join(if sync {
+        "sync-webview"
+    } else {
+        "webview"
+    })));
     // WebView2 may give NavigateToString an encoded data URI. Only the initial
     // navigation, supplied directly by this executable, is needed.
     let initial_navigation = std::cell::Cell::new(true);
@@ -203,7 +213,11 @@ pub fn run(lang: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
         } else {
             "window.japanese=false"
         })
-        .with_html(include_str!("window.html"))
+        .with_html(if sync {
+            include_str!("../../device_sync/status.html")
+        } else {
+            include_str!("window.html")
+        })
         .with_navigation_handler(move |_| initial_navigation.replace(false))
         .with_ipc_handler(move |message| {
             let _ = proxy.send_event(Message::Ui(message.body().clone()));
@@ -225,7 +239,11 @@ pub fn run(lang: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
         let _ = proxy.send_event(Message::Close);
     });
     let mut cards = Cards {
-        parts: super::super::load_part_catalog(),
+        parts: if sync {
+            Default::default()
+        } else {
+            super::super::load_part_catalog()
+        },
         images: HashMap::new(),
     };
     events.run(move |event, _, flow| {
@@ -242,10 +260,17 @@ pub fn run(lang: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
             Event::UserEvent(Message::Parent(v)) if v["focus"] == true => {
                 window.set_minimized(false);
                 window.set_focus();
-                cards.snapshot()
+                if sync {
+                    Ok(Value::Null)
+                } else {
+                    cards.snapshot()
+                }
             }
             Event::UserEvent(Message::Parent(v)) if v["switched"] == true => cards.snapshot(),
             Event::UserEvent(Message::Parent(v)) => Ok(v),
+            Event::UserEvent(Message::Ui(s)) if sync => {
+                writeln!(io::stdout().lock(), "{s}").map(|_| Value::Null)
+            }
             Event::UserEvent(Message::Ui(s)) => serde_json::from_str(&s)
                 .map_err(io::Error::other)
                 .and_then(|r| cards.handle(r)),

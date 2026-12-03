@@ -1,0 +1,18 @@
+//! Versioned records exchanged through a user-selected, externally replicated folder.
+mod cages;
+mod desktop;
+mod exchange;
+mod format;
+mod local;
+mod profiles;
+mod reconcile;
+#[cfg(test)]
+mod tests;
+pub(crate) use desktop::Desktop;
+
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(crate) struct Config {
+    pub enabled: bool,
+    pub folder: std::path::PathBuf,
+}

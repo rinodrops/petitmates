@@ -278,3 +278,23 @@ label  = { en = "City", ja = "都市" }
 type   = "string"
 widget = "text_input"
 hint   = { en = "Used for weather reactions. Leave empty to disable location lookup.", ja = "天気反応に使用します。空欄の場合は位置情報を取得しません。" }
+
+[[tabs]]
+id = "sync"
+label = { en = "Sync", ja = "同期" }
+icon = "folder"
+
+[[tabs.fields]]
+key = "sync.enabled"
+label = { en = "Sync saved cages and named pets", ja = "保存したケージと名前付き個体を同期する" }
+type = "bool"
+widget = "toggle"
+default = false
+
+[[tabs.fields]]
+key = "sync.folder"
+label = { en = "Shared library folder", ja = "共有ライブラリのフォルダー" }
+type = "string"
+widget = "file_path"
+is_directory = true
+hint = { en = "Choose a dedicated folder replicated between devices, then open Sync Status from the app menu to review and connect.", ja = "端末間で転送される専用フォルダーを選び、アプリのメニューの「同期状況」で内容を確認して接続します。" }

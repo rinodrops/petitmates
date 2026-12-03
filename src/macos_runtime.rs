@@ -280,6 +280,7 @@ fn next_pet(app: &AppState, species: &'static str) -> crate::user_config::Spawn 
 
 struct AppState {
     library: vivarium::library::LibraryWindow,
+    sync: crate::device_sync::Desktop,
     chars: Vec<CharState>,
     bd_assets: Rc<SpriteAssets>,
     pt_assets: Rc<SpriteAssets>,
@@ -1264,6 +1265,32 @@ fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
 }
 
 fn present_vivarium(app: &mut AppState) {
+    let residents = app
+        .chars
+        .iter()
+        .filter(|ch| ch.affiliation == Affiliation::Vivarium)
+        .map(|ch| {
+            (
+                ch.species,
+                ch.pet_name.as_deref().unwrap_or(ch.species),
+                ch.vivi_x,
+            )
+        });
+    if let Some((active, changed)) = app.sync.tick(
+        &app.lang,
+        app.vivarium.as_ref().map(|_|&app.vivi_layout.parts),
+        app.editor.as_ref().is_some_and(|e| e.modified()),
+        residents,
+    ) {
+        if let Some(id) = active {
+            if let Err(e) = switch_library_cage(app, id) {
+                app.sync.error(&e)
+            }
+        }
+        if changed {
+            app.library.reply(Ok(()));
+        }
+    }
     if let Some(id) = app.library.requested() {
         let result = switch_library_cage(app, id);
         app.library.reply(result);
@@ -2004,6 +2031,18 @@ fn make_status_item(
         let (): () = unsafe { objc2::msg_send![&*settings, setTarget: handler] };
         let (): () = unsafe { objc2::msg_send![&*settings, setTag: 2_isize] };
         menu.addItem(&settings);
+        let sync = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mt),
+            &NSString::from_str(if ja {
+                "同期状況…"
+            } else {
+                "Sync Status…"
+            }),
+            Some(objc2::sel!(openSyncStatus:)),
+            &NSString::from_str(""),
+        );
+        sync.setTarget(Some(handler));
+        menu.addItem(&sync);
 
         menu.addItem(&NSMenuItem::separatorItem(mt));
 
@@ -2416,6 +2455,17 @@ define_class!(
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     editor::action(app, sender);
+                }
+            });
+        }
+
+        #[unsafe(method(openSyncStatus:))]
+        fn open_sync_status(&self, _sender: &AnyObject) {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    if let Err(e) = app.sync.open(&app.lang) {
+                        eprintln!("Cannot open Sync Status: {e}");
+                    }
                 }
             });
         }
@@ -3981,6 +4031,7 @@ pub fn run() {
             editor: None,
             vivi_layout,
             library: Default::default(),
+            sync: Default::default(),
         });
     });
 
@@ -3991,6 +4042,11 @@ pub fn run() {
             } else {
                 for ch in &app.chars {
                     vivarium::startup::fallback(ch.startup_key.as_deref());
+                }
+            }
+            if std::env::args().any(|arg| arg == "--open-sync-status") {
+                if let Err(e) = app.sync.open(&app.lang) {
+                    eprintln!("Cannot open Sync Status: {e}");
                 }
             }
             if std::env::args().any(|arg| arg == "--open-cage-library") {
