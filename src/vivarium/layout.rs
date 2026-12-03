@@ -703,6 +703,11 @@ impl LayoutLoader {
         Ok(())
     }
 
+    pub fn menu_foot(&mut self, cfg: &super::VivariumConfig, species: &str) -> Option<(f64, f64)> {
+        let layout = self.cage(super::inner_rect(cfg.logical_w, cfg.logical_h));
+        super::startup::foothold(species, cfg, &layout, self.current.bank.as_ref())
+    }
+
     pub fn cage(&mut self, inner: InnerRect) -> std::rc::Rc<super::CageLayout> {
         if let Some(cage) = &self.resolved {
             if cage.inner == inner {

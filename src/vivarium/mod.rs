@@ -3,6 +3,7 @@
 pub(crate) mod backdrops;
 pub(crate) mod library;
 pub(crate) mod startup;
+pub(crate) mod pet_menu;
 pub mod habitat;
 pub(crate) mod drag;
 pub(crate) mod transfer;
@@ -34,7 +35,7 @@ pub use compose::rgba_to_bgra_premul;
 
 pub(crate) fn group_menu_titles(japanese: bool) -> [&'static str; 2] {
     if japanese {
-        ["全員をケージへ", "全員を Free Roam へ"]
+        ["全員をケージへ", "全員をデスクトップへ"]
     } else {
         ["Move all pets into the cage", "Return all pets to Free Roam"]
     }

@@ -67,8 +67,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 });
                 target as isize
             }
-            WM_NCRBUTTONDOWN if wp == HTCAPTION as usize && GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
-                group_menu(hwnd);
+            WM_RBUTTONDOWN | WM_NCRBUTTONDOWN
+                if GetAsyncKeyState(VK_CONTROL as i32) < 0
+                    && (msg == WM_RBUTTONDOWN || wp == HTCAPTION as usize) =>
+            {
+                let mut point = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+                if msg == WM_NCRBUTTONDOWN {
+                    ScreenToClient(hwnd, &mut point);
+                }
+                let target = APP.with(|cell| cell.borrow().as_ref()?.cage.as_ref()?.pick((point.x, point.y)));
+                if let Some(id) = target {
+                    super::pet_menu::individual(hwnd, id as HWND, true);
+                } else {
+                    super::pet_menu::glass(hwnd);
+                }
                 0
             }
             WM_LBUTTONDOWN if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
@@ -165,33 +177,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
-}
-
-fn group_menu(hwnd: HWND) {
-    let Some(japanese) = APP.with(|cell| {
-        Some(cell.try_borrow().ok()?.as_ref()?.lang == "ja")
-    }) else { return };
-    let choice = unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() { return; }
-        for (title, id) in vivarium::group_menu_titles(japanese).into_iter().zip([ENTER, LEAVE]) {
-            AppendMenuW(menu, MF_STRING, id, to_wide(title).as_ptr());
-        }
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        let choice = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, ptr::null());
-        DestroyMenu(menu);
-        choice as usize
-    };
-    APP.with(|cell| {
-        let mut state = cell.borrow_mut();
-        let Some(app) = state.as_mut() else { return };
-        match choice {
-            ENTER => populate(app, true),
-            LEAVE => leave(app),
-            _ => {}
-        }
-    });
 }
 
 impl Cage {
@@ -318,6 +303,9 @@ impl Cage {
         }
     }
 
+    pub(super) fn foot(&mut self, species: &str) -> Option<(f64, f64)> {
+        self.layout.menu_foot(&self.cfg, species)
+    }
     pub(super) fn visible(&self) -> bool {
         self.cfg.enabled
     }
@@ -672,7 +660,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
     true
 }
 
-fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
+pub(super) fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.drag_origin = None;
     ch.aquatic = None;
     ch.snap_highlight = false;
@@ -747,69 +735,38 @@ pub(super) fn place_startup(app: &mut AppState) {
     }
 }
 
-pub(super) fn enter(app: &mut AppState) {
-    if app.cage.is_none() {
-        app.cage = Cage::open();
-    }
-    populate(app, false);
-}
-
-fn populate(app: &mut AppState, all: bool) {
+pub(super) fn enter(app: &mut AppState, id: Option<usize>) {
+    if app.cage.is_none() { app.cage = Cage::open(); }
     let Some(c) = &mut app.cage else { return };
-    if !c.cfg.enabled {
-        c.toggle(&mut app.chars);
-    }
     c.restore(&mut app.chars);
-    let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
-    let layout = c.layout.cage(inner);
+    let mut entered = false;
     for ch in &mut app.chars {
-        if ch.occupant.is_some() {
-            continue;
+        if ch.occupant.is_none() && id.is_none_or(|id| ch.menu_id == id) {
+            if let Some(point) = c.foot(ch.species) {
+                house_pet(ch, point);
+                entered = true;
+            }
         }
-        let x = match ch.species {
-            "pond_turtle" => 0.30,
-            "bearded_dragon" => 0.82,
-            "leopard_gecko" if !all && c.cfg.habitat == habitat::Habitat::Pond => continue,
-            _ => 0.55,
-        };
-        let fraction = c
-            .layout
-            .current
-            .bank
-            .as_ref()
-            .map_or(x, |b| b.from_pool_side(x));
-        let preferred = inner.x as f64 + inner.w as f64 * fraction;
-        let Some((x, y)) = habitat::foothold(&layout, ch.species, preferred) else {
-            continue;
-        };
-        house_pet(ch, (x, y));
     }
-    c.last_draw = None;
-    c.tick(&mut app.chars);
-    unsafe {
-        SetWindowPos(
-            c.hwnd,
-            ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+    if entered {
+        if !c.visible() { c.toggle(&mut app.chars); }
+        c.last_draw = None;
+        c.tick(&mut app.chars);
     }
 }
 
-pub(super) fn leave(app: &mut AppState) {
+pub(super) fn leave(app: &mut AppState, id: Option<usize>) {
     let Some(c) = app.cage.as_mut() else { return };
     c.restore(&mut app.chars);
     // Read the cage bounds in the caller's Free Roam coordinate space.
     let r = c.rect();
-    for ch in &mut app.chars {
+    for ch in app.chars.iter_mut().filter(|ch| id.is_none_or(|id| ch.menu_id == id)) {
         if let Some(o) = ch.occupant.take() {
             vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
             let sx = (r.right - r.left) as f64 / c.cfg.logical_w as f64;
             let sy = (r.bottom - r.top) as f64 / c.cfg.logical_h as f64;
-            ch.char_pos = (r.left as f64 + o.x * sx, r.top as f64 + o.y * sy);
+            let (w, h) = ch.assets.size("s-stand", ch.dpi);
+            ch.char_pos = (r.left as f64 + o.x * sx - w / 2., r.top as f64 + o.y * sy - h);
             ch.anim_state = State::Falling {
                 vx: 0.,
                 vy: 0.,

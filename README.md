@@ -124,7 +124,7 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 - **Settings…** — Edit display, characters, individual pets, speech, and weather. When Settings closes after saving changes, Petit Mates restarts to apply them. On Windows, choose **OK** to save and close.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
-- **Pets** — Add pets, remove the last one, or explicitly move pets into or out of the cage.
+- **Pets** — Add a pet or move all pets into the cage or back to Free Roam.
 - **Cage** — Show or hide the enclosure and open the cage library.
 - **About** — Version info.
 - **Quit** — Exit the app.
@@ -143,7 +143,11 @@ Move your cursor over a character and it fades to 25% opacity, letting you inter
 
 Hold **⌘** on macOS or **Ctrl** on Windows and point at a Free Roam pet to see which pet you can pick up. Inside the Vivarium, point at a visible pet to highlight and drag it. Release to place it on the closest foothold its species can use. Drag through the glass to move that pet between Free Roam and the cage. Inside, a marker shows where it will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The empty cage stays open when its last pet leaves. The glass side walls and base glow pale blue when you can move the cage. The highlight grows stronger while you drag and follows the object you picked up.
 
-On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level cage to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse. For group moves, **⌘ + right-click** the glass (**Ctrl + right-click** on Windows), then choose **Move all pets into the cage** or **Return all pets to Free Roam**. The empty cage stays visible.
+On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level cage to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse.
+
+**⌘ + right-click** a pet (**Ctrl + right-click** on Windows) to see its name and move it into the cage or back to Free Roam. Entering shows a hidden cage if the pet can stand in it. **Remove This Character…** asks for confirmation and keeps the startup pet settings. The last running pet stays.
+
+The same gesture on exposed glass opens **Pets** and **Cage**. Adding a pet from the glass places it inside. Adding one from the menu bar or system tray starts it in Free Roam. Both menus offer **Move all pets into the cage** and **Return all pets to Free Roam**. Each pet needs a suitable foothold to enter. An empty cage stays visible.
 
 ### Cage library
 
@@ -184,7 +188,7 @@ Open **Settings…** from the menu bar / system tray. The settings window edits 
 
 You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. **Close the settings window to restart Petit Mates** — settings load on the next launch.
 
-The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Menu **Add / Remove character** is runtime-only and does not change these startup counts (restart restores the saved values).
+The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Adding a pet or choosing **Remove This Character…** affects the current session. The next launch uses the saved startup counts.
 
 If you edit `user.toml` in a text editor (Option/Alt + menu), restart the app yourself to apply changes. Counts above 5 are clamped to 5 on load.
 

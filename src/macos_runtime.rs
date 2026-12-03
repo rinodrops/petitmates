@@ -2,6 +2,7 @@
 #![allow(non_snake_case, unused_unsafe, deprecated)]
 
 mod editor;
+mod pet_menu;
 use crate::drag_light::DragLight;
 use crate::vivarium::drag::{ResidentDrag, ResidentPose};
 use crate::vivarium::habitat::{self, Habitat, Resident};
@@ -159,6 +160,7 @@ struct RenderedState {
 }
 
 struct CharState {
+    menu_id: usize,
     panel: Retained<NSPanel>,
     /// NSImageView reused for all sprite swaps — only `setImage:` is called per
     /// frame change; `setContentSize` + `setFrameSize` fire only on size change
@@ -1523,6 +1525,7 @@ fn put_in_cage(app: &mut AppState, history: Option<&vivarium::startup::History>)
     let Some(v) = &app.vivarium else { return };
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
     let cage = app.vivi_layout.cage(inner);
+    let mut entered = false;
     for ch in &mut app.chars {
         if ch.affiliation == Affiliation::Vivarium {
             continue;
@@ -1533,9 +1536,11 @@ fn put_in_cage(app: &mut AppState, history: Option<&vivarium::startup::History>)
             None => vivarium::startup::foothold(ch.species, &v.cfg, &cage, bank),
         };
         if let Some(foot) = foot {
+            entered = true;
             house_pet(ch, foot);
         }
     }
+    if entered && history.is_none() { pet_menu::show_cage(app); }
     if let Some(v) = app.vivarium.as_mut() {
         v.dirty = true;
     }
@@ -1582,17 +1587,12 @@ fn return_to_desktop(ch: &mut CharState) {
 fn let_all_out(app: &mut AppState, si: &ScreenInfo) {
     cancel_transfer(app);
     if let Some(v) = &mut app.vivarium { v.residents.cancel(); }
-    let drop = app.vivarium.as_ref().map(|v| unsafe { v.panel.frame() });
-    for ch in &mut app.chars {
-        if ch.affiliation != Affiliation::Vivarium {
-            continue;
+    if let Some(v) = &app.vivarium {
+        for ch in &mut app.chars {
+            if ch.affiliation == Affiliation::Vivarium {
+                pet_menu::release_at(ch, v, si);
+            }
         }
-        if let Some(frame) = drop {
-            let cx = frame.origin.x + frame.size.width * 0.5 - 40.0;
-            let cy = si.height - (frame.origin.y + frame.size.height);
-            ch.char_pos = (cx, cy);
-        }
-        return_to_desktop(ch);
     }
     if let Some(v) = app.vivarium.as_mut() {
         v.dirty = true;
@@ -1944,52 +1944,9 @@ fn make_status_item(
             parent.addItem(&entry);
             sub
         };
-        let pets = submenu(&menu, if ja { "ペット" } else { "Pets" });
-        let cage = submenu(&menu, if ja { "ケージ" } else { "Cage" });
-        let _: () = msg_send![&*pets, setDelegate: handler];
-        let _: () = msg_send![&*cage, setDelegate: handler];
-        // Character management items.
-        let add_bd = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "フトアゴを追加" } else { "Add Bearded Dragon" }),
-            Some(objc2::sel!(addBeardedDragon:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*add_bd, setTarget: handler] };
-        pets.addItem(&add_bd);
-
-        let add_pt = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "クサガメを追加" } else { "Add Pond Turtle" }),
-            Some(objc2::sel!(addPondTurtle:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*add_pt, setTarget: handler] };
-        pets.addItem(&add_pt);
-
-        let add_lg = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "レオパを追加" } else { "Add Leopard Gecko" }),
-            Some(objc2::sel!(addLeopardGecko:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*add_lg, setTarget: handler] };
-        pets.addItem(&add_lg);
-
-        let remove_item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "最後のキャラクターを削除" } else { "Remove Last" }),
-            Some(objc2::sel!(removeCharacter:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*remove_item, setTarget: handler] };
-        let (): () = unsafe { objc2::msg_send![&*remove_item, setTag: 1_isize] };
-        pets.addItem(&NSMenuItem::separatorItem(mt));
-        pets.addItem(&remove_item);
-        let (): () = unsafe { objc2::msg_send![&*menu, setDelegate: handler] };
-
+        pet_menu::sections(&menu, handler, ja, false, [true; 3]);
+        let _: () = msg_send![&*menu, setDelegate: handler];
         menu.addItem(&NSMenuItem::separatorItem(mt));
-
         let settings = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mt),
             &NSString::from_str(if ja { "設定…" } else { "Settings…" }),
@@ -2001,71 +1958,6 @@ fn make_status_item(
         menu.addItem(&settings);
 
         menu.addItem(&NSMenuItem::separatorItem(mt));
-
-        {
-            for (title, action, tag) in [
-                (
-                    if ja {
-                        "ケージを表示"
-                    } else {
-                        "Show Cage"
-                    },
-                    objc2::sel!(toggleCage:),
-                    20,
-                ),
-                (
-                    if ja {
-                        "ケージ一覧…"
-                    } else {
-                        "Cage Library…"
-                    },
-                    objc2::sel!(openCageLibrary:),
-                    21,
-                ),
-            ] {
-                let entry = NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mt),
-                    &NSString::from_str(title),
-                    Some(action),
-                    &NSString::from_str(""),
-                );
-                entry.setTarget(Some(handler));
-                entry.setTag(tag);
-                cage.addItem(&entry);
-            }
-            let edit = NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mt),
-                &NSString::from_str(if ja {
-                    "ケージを編集…"
-                } else {
-                    "Edit Vivarium…"
-                }),
-                Some(objc2::sel!(editVivarium:)),
-                &NSString::from_str(""),
-            );
-            edit.setTarget(Some(handler));
-            edit.setTag(22);
-            cage.addItem(&edit);
-            pets.addItem(&NSMenuItem::separatorItem(mt));
-            let put_in = NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mt),
-                &NSString::from_str(if ja { "ケージに入れる" } else { "Put in Vivarium" }),
-                Some(objc2::sel!(putInVivarium:)),
-                &NSString::from_str(""),
-            );
-            let (): () = unsafe { objc2::msg_send![&*put_in, setTarget: handler] };
-            pets.addItem(&put_in);
-
-            let let_out = NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mt),
-                &NSString::from_str(if ja { "デスクトップに出す" } else { "Let out to Desktop" }),
-                Some(objc2::sel!(letOutVivarium:)),
-                &NSString::from_str(""),
-            );
-            let (): () = unsafe { objc2::msg_send![&*let_out, setTarget: handler] };
-            pets.addItem(&let_out);
-
-        }
 
         // Non-interactive info items: location and weather (shown only when
         // weather fetching is enabled). Titles are refreshed in menuWillOpen:.
@@ -2186,8 +2078,8 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
     let (panel, image_view) = make_char_panel(init_img, mt);
     let init_sz = unsafe { init_img.size() };
     unsafe {
+        // The first desktop render orders the panel after affiliation is resolved.
         panel.setFrameOrigin(NSPoint::new(start_cx, si.height - start_cy - init_sz.height));
-        panel.orderFront(None);
     }
     let behavior_engine = {
         let behavior_data = crate::anim_trigger::load(char_name);
@@ -2228,6 +2120,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         drag_moved: false,
         landing: false,
         aquatic: None,
+        menu_id: crate::vivarium::pet_menu::new_id(),
         pet_name: None,
         startup_key: None,
         pet_profile: None,
@@ -2259,25 +2152,17 @@ define_class!(
     unsafe impl NSMenuDelegate for MenuDelegate {}
 
     impl MenuDelegate {
-        /// Gray out "Remove" when only one character remains, and refresh
-        /// the location / weather info items with the latest data.
+        /// Refresh cage visibility, preferences, and weather when the menu opens.
         #[unsafe(method(menuWillOpen:))]
         fn menu_will_open(&self, menu: &NSMenu) {
             APP.with(|cell| {
                 let b = cell.borrow();
                 let Some(app) = b.as_ref() else { return };
-                let enabled = app.chars.len() > 1;
                 let ja = app.lang == "ja";
                 unsafe {
                     let visible=app.vivarium.as_ref().is_some_and(|v|v.cfg.enabled);
                     if let Some(item)=menu.itemWithTag(20) { item.setState(visible as isize); }
                     if let Some(item)=menu.itemWithTag(22) { item.setEnabled(visible); }
-                    // Tag 1 is set on the Remove item in make_status_item.
-                    let item: Option<&NSMenuItem> = msg_send![menu, itemWithTag: 1_isize];
-                    if let Some(item) = item {
-                        let (): () = msg_send![item, setEnabled: enabled];
-                    }
-
                     // Tags 10 (location) and 11 (weather) are the info items.
                     let loc_item: Option<&NSMenuItem> = msg_send![menu, itemWithTag: 10_isize];
                     if let Some(item) = loc_item {
@@ -2325,63 +2210,12 @@ define_class!(
             });
         }
 
-        /// Spawn one additional bearded dragon.
-        #[unsafe(method(addBeardedDragon:))]
-        fn add_bearded_dragon(&self, _sender: &AnyObject) {
-            let mt = self.mtm();
+        #[unsafe(method(addMenuPet:))]
+        fn add_menu_pet(&self, sender: &NSMenuItem) {
             APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
-                    width: 1280.0, height: 800.0, dock_height: 0.0, menu_bar_height: 24.0,
-                });
-                let spawn = next_pet(app, "bearded_dragon");
-                let assets = assets_for_species("bearded_dragon", &app.bd_assets, app.sprite_size, spawn.coat);
-                let config = app.bd_config.clone();
-                let mut ch = spawn_char(assets, config, &si, mt, false, "bearded_dragon");
-                ch.pet_name = spawn.name;
-                ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                app.chars.push(ch);
-            });
-        }
-
-        /// Spawn one additional pond turtle.
-        #[unsafe(method(addPondTurtle:))]
-        fn add_pond_turtle(&self, _sender: &AnyObject) {
-            let mt = self.mtm();
-            APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
-                    width: 1280.0, height: 800.0, dock_height: 0.0, menu_bar_height: 24.0,
-                });
-                let spawn = next_pet(app, "pond_turtle");
-                let assets = assets_for_species("pond_turtle", &app.pt_assets, app.sprite_size, spawn.coat);
-                let config = app.pt_config.clone();
-                let mut ch = spawn_char(assets, config, &si, mt, false, "pond_turtle");
-                ch.pet_name = spawn.name;
-                ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                app.chars.push(ch);
-            });
-        }
-
-        /// Spawn one additional leopard gecko.
-        #[unsafe(method(addLeopardGecko:))]
-        fn add_leopard_gecko(&self, _sender: &AnyObject) {
-            let mt = self.mtm();
-            APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
-                    width: 1280.0, height: 800.0, dock_height: 0.0, menu_bar_height: 24.0,
-                });
-                let assets = Rc::clone(&app.lg_assets);
-                let config = app.lg_config.clone();
-                let spawn = next_pet(app, "leopard_gecko");
-                let mut ch = spawn_char(assets, config, &si, mt, false, spawn.species);
-                ch.pet_name = spawn.name;
-                ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                app.chars.push(ch);
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    pet_menu::add(app, sender.tag(), self.mtm());
+                }
             });
         }
 
@@ -2466,54 +2300,27 @@ define_class!(
             });
         }
 
-        /// Remove the most recently added character (minimum 1 remains).
-        #[unsafe(method(removeCharacter:))]
-        fn remove_character(&self, _sender: &AnyObject) {
+        #[unsafe(method(enterMenuPet:))]
+        fn enter_menu_pet(&self, sender: &NSMenuItem) {
             APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                if app.chars.len() > 1 {
-                    unsafe { app.chars.last().unwrap().panel.orderOut(None) };
-                    app.chars.pop();
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    pet_menu::move_one(app, sender.tag() as usize, false, self.mtm());
                 }
             });
         }
 
-        /// Called by "Remove This Character…" debug menu item.
-        /// Shows an NSAlert for confirmation before removing the specific character.
-        #[unsafe(method(debugRemoveSelect:))]
-        fn debug_remove_select(&self, _sender: &NSMenuItem) {
-            let char_idx = APP.with(|cell| {
-                cell.borrow().as_ref().map(|a| a.debug_menu_char)
+        #[unsafe(method(releaseMenuPet:))]
+        fn release_menu_pet(&self, sender: &NSMenuItem) {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    pet_menu::move_one(app, sender.tag() as usize, true, self.mtm());
+                }
             });
-            let Some(idx) = char_idx else { return };
+        }
 
-            let mt = unsafe { MainThreadMarker::new_unchecked() };
-            let confirmed = unsafe {
-                let alert = NSAlert::init(NSAlert::alloc(mt));
-                let ja = APP.with(|cell| cell.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                let (): () = msg_send![&*alert, setMessageText:
-                    &*NSString::from_str(if ja { "このキャラクターを削除しますか？" } else { "Remove this character?" })];
-                let (): () = msg_send![&*alert, setInformativeText:
-                    &*NSString::from_str(if ja { "デスクトップから削除されます。" } else { "The character will be removed from the desktop." })];
-                let (): () = msg_send![&*alert,
-                    addButtonWithTitle: &*NSString::from_str(if ja { "削除" } else { "Remove" })];
-                let (): () = msg_send![&*alert,
-                    addButtonWithTitle: &*NSString::from_str(if ja { "キャンセル" } else { "Cancel" })];
-                let response: isize = msg_send![&*alert, runModal];
-                response == 1000 // NSAlertFirstButtonReturn
-            };
-
-            if confirmed {
-                APP.with(|cell| {
-                    let mut b = cell.borrow_mut();
-                    let Some(app) = b.as_mut() else { return };
-                    if app.chars.len() > 1 && idx < app.chars.len() {
-                        unsafe { app.chars[idx].panel.orderOut(None) };
-                        app.chars.remove(idx);
-                    }
-                });
-            }
+        #[unsafe(method(removeMenuPet:))]
+        fn remove_menu_pet(&self, sender: &NSMenuItem) {
+            pet_menu::remove(sender.tag() as usize, self.mtm());
         }
 
         /// Called by debug context-menu items; `sender.tag()` indexes into
@@ -2525,9 +2332,9 @@ define_class!(
                 let Some(app) = b.as_mut() else { return };
                 let tag: isize = unsafe { msg_send![sender, tag] };
                 let idx = tag as usize;
-                let char_idx = app.debug_menu_char;
+                let id = app.debug_menu_char;
                 if let Some(target) = app.debug_menu_targets.get(idx) {
-                    if let Some(ch) = app.chars.get_mut(char_idx) {
+                    if let Some(ch) = app.chars.iter_mut().find(|ch| ch.menu_id == id) {
                         ch.debug_trigger =
                             Some((target.clone(), crate::debug_menu::COUNTDOWN_SECS));
                     }
@@ -2763,22 +2570,7 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
                 let mut state = cell.try_borrow_mut().ok()?;
                 let app = state.as_mut()?;
                 update_cmd_hit_participation(app);
-                let v = app.vivarium.as_ref()?;
-                if v.light != DragLight::Hover || event.windowNumber() != v.panel.windowNumber() {
-                    return None;
-                }
-                let mt = app._menu_handler.mtm();
-                let menu = NSMenu::new(mt);
-                let actions = [objc2::sel!(putInVivarium:), objc2::sel!(letOutVivarium:)];
-                for (title, action) in vivarium::group_menu_titles(app.lang == "ja").into_iter().zip(actions) {
-                    unsafe {
-                        let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
-                            &NSString::from_str(title), Some(action), &NSString::from_str(""));
-                        item.setTarget(Some(&*app._menu_handler));
-                        menu.addItem(&item);
-                    }
-                }
-                Some((menu, v.image_view.clone()))
+                pet_menu::context(app, event.windowNumber())
             });
             if let Some((menu, view)) = menu {
                 unsafe { NSMenu::popUpContextMenu_withEvent_forView(&menu, event, &view); }
@@ -2797,19 +2589,14 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
             header: String,
             outing_str: String,
             target_labels: Vec<String>,
-            can_remove: bool,
         }
         let result = APP.with(|cell| -> Option<(usize, MenuInfo)> {
             let mut b = cell.borrow_mut();
             let app = b.as_mut()?;
 
-            // Hit-test all character panels.
+            let window = unsafe { _ev.as_ref().windowNumber() };
             let idx = app.chars.iter().position(|ch| {
-                let frame = unsafe { ch.panel.frame() };
-                mouse_ns.x >= frame.origin.x
-                    && mouse_ns.x < frame.origin.x + frame.size.width
-                    && mouse_ns.y >= frame.origin.y
-                    && mouse_ns.y < frame.origin.y + frame.size.height
+                ch.panel.windowNumber() == window && pet_pixel_at(ch, mouse_ns)
             })?;
 
             let ch = &app.chars[idx];
@@ -2838,10 +2625,10 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
 
             let labels: Vec<String> = targets.iter().map(|t| t.label.clone()).collect();
             // Store target states for dispatching via debugTriggerSelect:.
-            app.debug_menu_char    = idx;
+            app.debug_menu_char = ch.menu_id;
             app.debug_menu_targets = targets.into_iter().map(|t| t.state).collect();
 
-            Some((idx, MenuInfo { header, outing_str, target_labels: labels, can_remove: app.chars.len() > 1 }))
+            Some((idx, MenuInfo { header, outing_str, target_labels: labels }))
         });
 
         let Some((_idx, info)) = result else {
@@ -2896,22 +2683,6 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
                 let (): () = msg_send![&*item, setTag: i as isize];
                 let (): () = msg_send![&*item, setTarget: handler];
                 menu.addItem(&item);
-            }
-
-            // Separator + destructive Remove item (only when more than one character).
-            if info.can_remove {
-                menu.addItem(&NSMenuItem::separatorItem(mt));
-                let rm = NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mt),
-                    &NSString::from_str({
-                        let ja = APP.with(|c| c.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                        if ja { "このキャラクターを削除…" } else { "Remove This Character\u{2026}" }
-                    }),
-                    Some(objc2::sel!(debugRemoveSelect:)),
-                    &NSString::from_str(""),
-                );
-                let (): () = msg_send![&*rm, setTarget: handler];
-                menu.addItem(&rm);
             }
 
             // Show at NS screen coordinates (nil inView → screen coords).
