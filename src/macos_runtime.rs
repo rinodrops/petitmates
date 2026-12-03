@@ -228,6 +228,8 @@ impl CharState {
 }
 
 struct VivariumWindow {
+    temporary_normal: bool,
+    shell_hit: std::cell::Cell<Option<(isize, Instant, macos_wm::DesktopSurface)>>,
     transfer: Option<Transfer>,
     residents: ResidentDrag,
     resident_dirty: bool,
@@ -402,7 +404,7 @@ fn make_vivarium_panel(
         // Shadow forces an opaque window backing and can hide the accessory
         // status item; character panels stay shadowless for the same reason.
         p.setHasShadow(false);
-        p.setLevel(vivarium::ns_window_level(cfg.z_order));
+        apply_vivarium_z(&p, cfg.z_order);
         p.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -422,7 +424,22 @@ fn make_vivarium_panel(
 }
 
 fn apply_vivarium_z(panel: &NSPanel, z: ZOrder) {
-    unsafe { panel.setLevel(vivarium::ns_window_level(z)); }
+    use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey as Key};
+
+    let level = match z {
+        ZOrder::Desktop => {
+            let wallpaper = CGWindowLevelForKey(Key::DesktopWindowLevelKey);
+            let icons = CGWindowLevelForKey(Key::DesktopIconWindowLevelKey);
+            (wallpaper + 1).min(icons - 1)
+        }
+        ZOrder::Normal => CGWindowLevelForKey(Key::NormalWindowLevelKey),
+        ZOrder::Front => CGWindowLevelForKey(Key::FloatingWindowLevelKey),
+    } as isize;
+    unsafe {
+        if panel.level() != level {
+            panel.setLevel(level);
+        }
+    }
 }
 
 fn persist_vivi_geometry(v: &mut VivariumWindow) {
@@ -582,6 +599,35 @@ fn point_in_ns_rect(frame: NSRect, p: NSPoint) -> bool {
 }
 
 impl VivariumWindow {
+    /// Finder can cover the whole desktop with a single icon window. Only the
+    /// explicit lift gesture may look through that window.
+    fn desktop_glass_at(&self, mouse: NSPoint, mut front: isize, lift: bool) -> bool {
+        use macos_wm::DesktopSurface;
+        let cage = self.panel.windowNumber();
+        let mt = MainThreadMarker::new().unwrap();
+        while front > 0 {
+            if front == cage {
+                return true;
+            }
+            if self.cfg.z_order != ZOrder::Desktop || self.temporary_normal {
+                break;
+            }
+            let surface = match self.shell_hit.get() {
+                Some((id, at, kind)) if id == front && at.elapsed().as_millis() < 500 => kind,
+                _ => {
+                    let kind = macos_wm::desktop_surface(front);
+                    self.shell_hit.set(Some((front, Instant::now(), kind)));
+                    kind
+                }
+            };
+            if surface != DesktopSurface::Shield && !(lift && surface == DesktopSurface::Icons) {
+                break;
+            }
+            front = objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(mouse, front, mt);
+        }
+        false
+    }
+
     fn resident_point(&self, mouse: NSPoint) -> (i32, i32) {
         let frame = unsafe { self.panel.frame() };
         let x = (mouse.x - frame.origin.x) / frame.size.width;
@@ -697,7 +743,7 @@ fn update_cmd_hit_participation(app: &mut AppState) {
             }
         }
     }
-    let front = if candidate {
+    let mut front = if candidate {
         unsafe {
             objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
                 mouse,
@@ -708,6 +754,25 @@ fn update_cmd_hit_participation(app: &mut AppState) {
     } else {
         -1
     };
+    if let Some(v) = &mut app.vivarium {
+        let lift = command && flags.contains(NSEventModifierFlags::Shift);
+        if v.temporary_normal {
+            if (!lift && v.interact.is_none() && v.transfer.is_none()) || !v.cfg.enabled || app.editor.is_some() {
+                v.temporary_normal = false;
+                if app.editor.is_none() {
+                    apply_vivarium_z(&v.panel, v.cfg.z_order);
+                }
+            }
+        } else if lift && idle && v.cfg.enabled && v.cfg.z_order == ZOrder::Desktop
+            && point_in_ns_rect(unsafe { v.panel.frame() }, mouse)
+            && v.desktop_glass_at(mouse, front, true)
+        {
+            apply_vivarium_z(&v.panel, ZOrder::Normal);
+            unsafe { v.panel.orderFrontRegardless(); }
+            v.temporary_normal = true;
+            front = v.panel.windowNumber();
+        }
+    }
     for ch in &mut app.chars {
         if app
             .vivarium
@@ -740,7 +805,7 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         }
     }
     if let Some(v) = &mut app.vivarium {
-        let over_cage = preview && v.panel.windowNumber() == front;
+        let over_cage = preview && point_in_ns_rect(unsafe { v.panel.frame() }, mouse) && v.desktop_glass_at(mouse, front, false);
         v.resident_pointer = over_cage.then(|| v.resident_point(mouse));
         let hover = v.resident_pointer.and_then(|p| v.residents.pick(p, v.layer_prop_front.as_ref(), v.layer_shelter.as_ref()));
         v.resident_dirty |= v.residents.hover != hover;
@@ -796,10 +861,11 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
             } else {
                 front
             };
+            let visible = v.desktop_glass_at(mouse, below, false);
             if ignored {
                 v.panel.setIgnoresMouseEvents(true);
             }
-            below == v.panel.windowNumber()
+            visible
         };
     let inner = vivarium::inner_rect(w, h);
     let layout = app.vivi_layout.cage(inner);
@@ -914,8 +980,12 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
     if update_transfer(app, mouse) {
         return true;
     }
-    if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
-        if let Some(v) = &mut app.vivarium { v.drag_moved = true; }
+    if let Some(v) = app.vivarium.as_mut().filter(|v| v.interact.is_some()) {
+        if !v.drag_moved && v.cfg.z_order == ZOrder::Normal {
+            // Raise once within the normal level without activating the accessory.
+            unsafe { v.panel.orderFrontRegardless(); }
+        }
+        v.drag_moved = true;
         tick_vivi_interact(app, mouse);
         update_cmd_hit_participation(app);
         return true;
@@ -1438,7 +1508,7 @@ fn present_vivarium(app: &mut AppState) {
                 vivi.panel.setContentSize(sz);
                 let _: () = msg_send![&*vivi.image_view, setFrameSize: sz];
             }
-            if vivi.dirty && app.editor.is_none() {
+            if vivi.dirty && app.editor.is_none() && !vivi.temporary_normal {
                 apply_vivarium_z(&vivi.panel, cfg.z_order);
             }
         }
@@ -2687,6 +2757,34 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     let mask_rdown = NSEventMask::RightMouseDown;
     let blk_rdown = block2::RcBlock::new(move |_ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let flags = unsafe { _ev.as_ref().modifierFlags() };
+        if flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Option) {
+            let event = unsafe { _ev.as_ref() };
+            let menu = APP.with(|cell| {
+                let mut state = cell.try_borrow_mut().ok()?;
+                let app = state.as_mut()?;
+                update_cmd_hit_participation(app);
+                let v = app.vivarium.as_ref()?;
+                if v.light != DragLight::Hover || event.windowNumber() != v.panel.windowNumber() {
+                    return None;
+                }
+                let mt = app._menu_handler.mtm();
+                let menu = NSMenu::new(mt);
+                let actions = [objc2::sel!(putInVivarium:), objc2::sel!(letOutVivarium:)];
+                for (title, action) in vivarium::group_menu_titles(app.lang == "ja").into_iter().zip(actions) {
+                    unsafe {
+                        let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mt),
+                            &NSString::from_str(title), Some(action), &NSString::from_str(""));
+                        item.setTarget(Some(&*app._menu_handler));
+                        menu.addItem(&item);
+                    }
+                }
+                Some((menu, v.image_view.clone()))
+            });
+            if let Some((menu, view)) = menu {
+                unsafe { NSMenu::popUpContextMenu_withEvent_forView(&menu, event, &view); }
+                return std::ptr::null_mut();
+            }
+        }
         if !flags.contains(NSEventModifierFlags::Option)
             || !flags.contains(NSEventModifierFlags::Command)
         {
@@ -3796,6 +3894,8 @@ pub fn run() {
             unsafe { panel.orderFront(None) };
         }
         Some(VivariumWindow {
+            temporary_normal: false,
+            shell_hit: Default::default(),
             transfer: None,
             residents: ResidentDrag::default(),
             resident_dirty: false,

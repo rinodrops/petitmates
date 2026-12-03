@@ -1,5 +1,7 @@
 //! The Win32 cage owns a layered window. Resident physics stays in cage-logical pixels.
 use super::*;
+mod desktop;
+use vivarium::ZOrder;
 use crate::vivarium::{
     Affiliation,
     transfer::{Destination, Transfer},
@@ -18,6 +20,8 @@ use crate::vivarium::{self, Framebuffer, LayoutLoader, LookConfig, VivariumConfi
 pub(super) const ENTER: usize = 8;
 pub(super) const LEAVE: usize = 9;
 const CLASS: &str = "PetitMatesVivarium";
+// Nonzero window user data distinguishes a native glass drag from a resident drag.
+const GLASS_MOVED: isize = 2;
 
 pub(super) struct Occupant {
     x: f64,
@@ -36,6 +40,8 @@ pub(super) struct Cage {
     transfer: Option<Transfer>,
     residents: ResidentDrag,
     hwnd: HWND,
+    desktop: Option<desktop::Desktop>,
+    next_shell_check: Instant,
     cfg: VivariumConfig,
     layout: LayoutLoader,
     look: LookConfig,
@@ -49,12 +55,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_NCHITTEST if PICK_THROUGH.with(|w| !w.get().is_null()) => HTCLIENT as LRESULT,
             WM_NCHITTEST if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+                let screen = pt;
                 ScreenToClient(hwnd, &mut pt);
-                let resident = APP.with(|cell| {
-                    let Ok(state) = cell.try_borrow() else { return true };
-                    state.as_ref().and_then(|app| app.cage.as_ref()).is_some_and(|c| c.pick((pt.x, pt.y)).is_some())
+                let target = APP.with(|cell| {
+                    let Ok(state) = cell.try_borrow() else { return HTCLIENT as i32 };
+                    let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return HTTRANSPARENT };
+                    if c.desktop.as_ref().is_some_and(|d| !d.empty_at(screen)) {
+                        return HTTRANSPARENT;
+                    }
+                    if c.pick((pt.x, pt.y)).is_some() { HTCLIENT as i32 } else { HTCAPTION as i32 }
                 });
-                if resident { HTCLIENT as isize } else { HTCAPTION as isize }
+                target as isize
+            }
+            WM_NCRBUTTONDOWN if wp == HTCAPTION as usize && GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
+                group_menu(hwnd);
+                0
             }
             WM_LBUTTONDOWN if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
@@ -106,8 +121,31 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_NCHITTEST => HTTRANSPARENT as isize,
+            WM_MOVING => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, GLASS_MOVED);
+                APP.with(|cell| {
+                    let Ok(state) = cell.try_borrow() else { return };
+                    if let Some(d) = state.as_ref().and_then(|app| app.cage.as_ref()?.desktop.as_ref()) {
+                        d.move_to(&*(lp as *const RECT));
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (msg == WM_ENTERSIZEMOVE) as isize);
+                let entered = (msg == WM_ENTERSIZEMOVE) as isize;
+                let did_move = SetWindowLongPtrW(hwnd, GWLP_USERDATA, entered) == GLASS_MOVED;
+                APP.with(|cell| {
+                    let Ok(state) = cell.try_borrow() else { return };
+                    let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return };
+                    if c.cfg.z_order == ZOrder::Normal && msg == WM_ENTERSIZEMOVE {
+                        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                    } else if c.cfg.z_order == ZOrder::Normal && msg == WM_EXITSIZEMOVE && did_move {
+                        // Activating during the native move loop can cancel the drag.
+                        SetForegroundWindow(hwnd);
+                    } else if let Some(d) = &c.desktop {
+                        d.order_input(hwnd);
+                    }
+                });
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
@@ -127,6 +165,33 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
+}
+
+fn group_menu(hwnd: HWND) {
+    let Some(japanese) = APP.with(|cell| {
+        Some(cell.try_borrow().ok()?.as_ref()?.lang == "ja")
+    }) else { return };
+    let choice = unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() { return; }
+        for (title, id) in vivarium::group_menu_titles(japanese).into_iter().zip([ENTER, LEAVE]) {
+            AppendMenuW(menu, MF_STRING, id, to_wide(title).as_ptr());
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        let choice = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, ptr::null());
+        DestroyMenu(menu);
+        choice as usize
+    };
+    APP.with(|cell| {
+        let mut state = cell.borrow_mut();
+        let Some(app) = state.as_mut() else { return };
+        match choice {
+            ENTER => populate(app, true),
+            LEAVE => leave(app),
+            _ => {}
+        }
+    });
 }
 
 impl Cage {
@@ -166,7 +231,20 @@ impl Cage {
         if hwnd.is_null() {
             return None;
         }
+        let desktop = if cfg.enabled && cfg.z_order == ZOrder::Desktop { desktop::Desktop::open() } else { None };
         unsafe {
+            if let Some(d) = &desktop {
+                SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+                d.order_input(hwnd);
+            } else {
+                let z = match cfg.z_order {
+                    ZOrder::Front => HWND_TOPMOST,
+                    ZOrder::Normal => HWND_TOP,
+                    ZOrder::Desktop => HWND_BOTTOM,
+                };
+                SetWindowPos(hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+
             if cfg.enabled {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
@@ -175,6 +253,8 @@ impl Cage {
             transfer: None,
             residents: ResidentDrag::default(),
             hwnd,
+            desktop,
+            next_shell_check: Instant::now(),
             cfg,
             layout,
             look: vivarium::LookLoader::load().current,
@@ -245,14 +325,12 @@ impl Cage {
         self.restore(chars);
         self.cfg.enabled = !self.cfg.enabled;
         unsafe {
-            ShowWindow(
-                self.hwnd,
-                if self.cfg.enabled {
-                    SW_SHOWNOACTIVATE
-                } else {
-                    SW_HIDE
-                },
-            );
+            let visibility = if self.cfg.enabled { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | visibility;
+            SetWindowPos(self.hwnd, ptr::null_mut(), 0, 0, 0, 0, flags);
+            if let Some(d) = self.desktop.as_ref().filter(|d| d.attached()) {
+                SetWindowPos(d.visual, ptr::null_mut(), 0, 0, 0, 0, flags);
+            }
         }
         self.last_draw = None;
     }
@@ -274,14 +352,35 @@ impl Cage {
             }) {
                 self.restore(chars);
             }
+            if self.cfg.z_order == ZOrder::Desktop && now >= self.next_shell_check {
+                self.next_shell_check = now + std::time::Duration::from_secs(1);
+                if self.desktop.as_ref().is_none_or(|d| !d.attached()) {
+                    // Explorer may have restarted. Reset layered attributes so the
+                    // fallback popup can draw its own pixels until the shell returns.
+                    self.desktop = None;
+                    let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+                    SetWindowLongW(self.hwnd, GWL_EXSTYLE, style & !(WS_EX_LAYERED as i32));
+                    SetWindowLongW(self.hwnd, GWL_EXSTYLE, style);
+                    self.desktop = desktop::Desktop::open();
+                    if self.desktop.is_some() {
+                        SetLayeredWindowAttributes(self.hwnd, 0, 1, LWA_ALPHA);
+                    } else {
+                        SetWindowPos(self.hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+                    }
+                }
+            }
             let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
-            let interactive = GetAsyncKeyState(VK_CONTROL as i32) < 0 || self.residents.captured().is_some() || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0;
+            if let Some(d) = &self.desktop { d.order_input(self.hwnd); }
+            let mut cursor = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut cursor);
+            let ctrl = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+            let interactive = (ctrl && self.desktop.as_ref().is_none_or(|d| PtInRect(&self.rect(), cursor) != 0 && d.empty_at(cursor))) || self.residents.captured().is_some() || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0;
             if interactive == (style & WS_EX_TRANSPARENT != 0) {
                 SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style ^ WS_EX_TRANSPARENT) as i32);
             }
         }
         let dpi = windows_wm::window_dpi(self.hwnd) as f64 / 96.;
-        if self.cfg.backing_scale != dpi {
+        if self.cfg.backing_scale != dpi || self.layers.is_none() {
             self.cfg.backing_scale = dpi;
             self.layers = None;
             self.restore(chars);
@@ -427,7 +526,7 @@ impl Cage {
         let rect = self.rect();
         unsafe {
             set_layered_content(
-                self.hwnd,
+                self.desktop.as_ref().map_or(self.hwnd, |d| d.visual),
                 &bgra,
                 fb.w as i32,
                 fb.h as i32,
@@ -479,7 +578,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
             if style & transparent != 0 {
                 SetWindowLongW(c.hwnd, GWL_EXSTYLE, style);
             }
-            hit == c.hwnd
+            hit == c.hwnd && c.desktop.as_ref().is_none_or(|d| d.empty_at(pt))
         }
     };
     let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
@@ -652,6 +751,10 @@ pub(super) fn enter(app: &mut AppState) {
     if app.cage.is_none() {
         app.cage = Cage::open();
     }
+    populate(app, false);
+}
+
+fn populate(app: &mut AppState, all: bool) {
     let Some(c) = &mut app.cage else { return };
     if !c.cfg.enabled {
         c.toggle(&mut app.chars);
@@ -666,7 +769,7 @@ pub(super) fn enter(app: &mut AppState) {
         let x = match ch.species {
             "pond_turtle" => 0.30,
             "bearded_dragon" => 0.82,
-            "leopard_gecko" if c.cfg.habitat == habitat::Habitat::Pond => continue,
+            "leopard_gecko" if !all && c.cfg.habitat == habitat::Habitat::Pond => continue,
             _ => 0.55,
         };
         let fraction = c
@@ -686,12 +789,12 @@ pub(super) fn enter(app: &mut AppState) {
     unsafe {
         SetWindowPos(
             c.hwnd,
-            HWND_TOP,
+            ptr::null_mut(),
             0,
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
 }

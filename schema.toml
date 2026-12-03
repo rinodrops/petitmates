@@ -31,6 +31,15 @@ sublabel = { en = "Restore last placement", ja = "終了時の状態を再現" }
 hint     = { en = "When off, match pets to the active cage.", ja = "オフのときはケージに合わせて自動で選択します。" }
 
 [[tabs.fields]]
+key       = "vivarium.z_order"
+label     = { en = "Z-order", ja = "重ね順" }
+type      = "string"
+widget    = "segmented_control"
+options   = ["desktop", "normal", "front"]
+max_width = 280
+hint      = { en = "desktop = behind windows, normal = with windows, front = always on top.", ja = "desktop = ウィンドウの後ろ、normal = 通常、front = 最前面。" }
+
+[[tabs.fields]]
 key    = "display.sprite_size"
 label  = { en = "Character size", ja = "キャラクターサイズ" }
 type   = "number"

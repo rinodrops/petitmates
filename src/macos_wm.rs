@@ -390,3 +390,38 @@ fn dict_str(d: &NSDictionary<NSString, AnyObject>, key: &NSString) -> Option<Str
         Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
     }
 }
+
+/// The desktop receives mouse events through a screen-sized Finder or WindowManager window.
+#[derive(Clone, Copy, PartialEq)]
+pub enum DesktopSurface {
+    Shield,
+    Icons,
+    Other,
+}
+
+pub fn desktop_surface(window: isize) -> DesktopSurface {
+    use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
+    let raw = unsafe { CGWindowListCopyWindowInfo(OPT_INCLUDING_WINDOW, window as u32) };
+    let Some(arr) = (unsafe { Retained::from_raw(raw.cast::<NSArray<AnyObject>>()) }) else {
+        return DesktopSurface::Other;
+    };
+    if arr.count() == 0 { return DesktopSurface::Other; }
+    let entry = arr.objectAtIndex(0);
+    let info: &NSDictionary<NSString, AnyObject> = unsafe { &*Retained::as_ptr(&entry).cast() };
+    let number = |key| info.objectForKey(&NSString::from_str(key)).and_then(|n| num_i32(&n));
+    let icons = CGWindowLevelForKey(CGWindowLevelKey::DesktopIconWindowLevelKey);
+    if number("kCGWindowLayer") != Some(icons) { return DesktopSurface::Other; }
+    let Some(bounds) = info.objectForKey(&NSString::from_str("kCGWindowBounds")) else { return DesktopSurface::Other };
+    let r: &NSDictionary<NSString, AnyObject> = unsafe { &*Retained::as_ptr(&bounds).cast() };
+    let screens = NSScreen::screens(MainThreadMarker::new().unwrap());
+    let full_display = screens.iter().any(|s| {
+        let size = s.frame().size;
+        dict_f64(r, "Width") == Some(size.width) && dict_f64(r, "Height") == Some(size.height)
+    });
+    if !full_display { return DesktopSurface::Other; }
+    match dict_str(info, &NSString::from_str("kCGWindowOwnerName")).as_deref() {
+        Some("WindowManager") => DesktopSurface::Shield,
+        Some("Finder") => DesktopSurface::Icons,
+        _ => DesktopSurface::Other,
+    }
+}

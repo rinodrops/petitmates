@@ -143,6 +143,8 @@ Move your cursor over a character and it fades to 25% opacity, letting you inter
 
 Hold **⌘** on macOS or **Ctrl** on Windows and point at a Free Roam pet to see which pet you can pick up. Inside the Vivarium, point at a visible pet to highlight and drag it. Release to place it on the closest foothold its species can use. Drag through the glass to move that pet between Free Roam and the cage. Inside, a marker shows where it will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The empty cage stays open when its last pet leaves. The glass side walls and base glow pale blue when you can move the cage. The highlight grows stronger while you drag and follows the object you picked up.
 
+On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level cage to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse. For group moves, **⌘ + right-click** the glass (**Ctrl + right-click** on Windows), then choose **Move all pets into the cage** or **Return all pets to Free Roam**. The empty cage stays visible.
+
 ### Cage library
 
 Open **Cage → Cage Library…** from the menu bar or tray. Choose **New Cage**, select a starting layout, and enter a name, width and height. To save a variation, select an existing cage and choose **Copy selected layout** in the creation window. Use the width segments to filter the gallery. **Reorder** lets you drag cards or use Earlier and Later. Other sizes keep their places.

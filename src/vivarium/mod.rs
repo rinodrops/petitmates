@@ -32,6 +32,14 @@ pub use look::{LookConfig, LookLoader};
 #[cfg(windows)]
 pub use compose::rgba_to_bgra_premul;
 
+pub(crate) fn group_menu_titles(japanese: bool) -> [&'static str; 2] {
+    if japanese {
+        ["全員をケージへ", "全員を Free Roam へ"]
+    } else {
+        ["Move all pets into the cage", "Return all pets to Free Roam"]
+    }
+}
+
 /// Character belongs to the desktop (Free Roam) or the cage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -507,18 +515,6 @@ pub fn inner_rect(logical_w: u32, logical_h: u32) -> InnerRect {
     let w = logical_w.saturating_sub(left + right).max(1);
     let h = logical_h.saturating_sub(top + bottom).max(1);
     InnerRect { x: left, y: top, w, h }
-}
-
-/// macOS `NSWindowLevel` / CG window level for the cage.
-pub fn ns_window_level(z: ZOrder) -> isize {
-    // kCGDesktopWindowLevel = INT32_MIN + 20 (behind desktop icons)
-    // NSNormalWindowLevel = 0
-    // NSFloatingWindowLevel = 3
-    match z {
-        ZOrder::Desktop => (i32::MIN as isize) + 20,
-        ZOrder::Normal => 0,
-        ZOrder::Front => 3,
-    }
 }
 
 /// Rest-bias tick on a floor. Turns only at edges where `turn_min` / `turn_max` are set.
