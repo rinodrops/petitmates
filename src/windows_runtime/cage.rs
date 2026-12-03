@@ -20,6 +20,8 @@ use crate::vivarium::{self, Framebuffer, LayoutLoader, LookConfig, VivariumConfi
 pub(super) const ENTER: usize = 8;
 pub(super) const LEAVE: usize = 9;
 const CLASS: &str = "PetitMatesVivarium";
+// Nonzero window user data distinguishes a native glass drag from a resident drag.
+const GLASS_MOVED: isize = 2;
 
 pub(super) struct Occupant {
     x: f64,
@@ -120,6 +122,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_NCHITTEST => HTTRANSPARENT as isize,
             WM_MOVING => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, GLASS_MOVED);
                 APP.with(|cell| {
                     let Ok(state) = cell.try_borrow() else { return };
                     if let Some(d) = state.as_ref().and_then(|app| app.cage.as_ref()?.desktop.as_ref()) {
@@ -129,12 +132,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (msg == WM_ENTERSIZEMOVE) as isize);
+                let entered = (msg == WM_ENTERSIZEMOVE) as isize;
+                let did_move = SetWindowLongPtrW(hwnd, GWLP_USERDATA, entered) == GLASS_MOVED;
                 APP.with(|cell| {
                     let Ok(state) = cell.try_borrow() else { return };
                     let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return };
                     if c.cfg.z_order == ZOrder::Normal && msg == WM_ENTERSIZEMOVE {
                         SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                    } else if c.cfg.z_order == ZOrder::Normal && msg == WM_EXITSIZEMOVE && did_move {
+                        // Activating during the native move loop can cancel the drag.
+                        SetForegroundWindow(hwnd);
                     } else if let Some(d) = &c.desktop {
                         d.order_input(hwnd);
                     }
