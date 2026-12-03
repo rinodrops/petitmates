@@ -7,6 +7,7 @@ mod coat_mask;
 mod coat_palette;
 mod config;
 mod debug_menu;
+mod device_sync;
 mod demo_behavior;
 mod engine;
 mod manifest;

@@ -4,6 +4,7 @@ version = "1.2.0"
 edition = "2024"
 
 [dependencies]
+uuid = { version = "1", features = ["v4", "serde"] }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 toml_edit = "0.22"
