@@ -471,3 +471,83 @@ fn matching_an_existing_pet_keeps_its_id_and_edit_delete_is_explicit() {
     }
     fs::remove_dir_all(t).unwrap();
 }
+
+#[test]
+fn active_cage_waits_for_saved_edits_and_a_foothold_for_every_resident() {
+    use super::{exchange, format::Revision};
+    let t = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let (root, folder) = (t.join("data"), t.join("exchange"));
+    fixture(&root, 2);
+    fs::create_dir(&folder).unwrap();
+    let mut engine = Engine::default();
+    connect(&mut engine, &root, &folder);
+    let parts = vivarium::load_part_catalog();
+    let assets = parts.keys().cloned().collect();
+    let lib = exchange::marker(&folder).unwrap().unwrap();
+    let graph = exchange::history(&folder, lib).unwrap();
+    let pond = graph
+        .revisions
+        .values()
+        .find(|r| r.object.starts_with("cage/") && r.value.as_ref().unwrap()["habitat"] == "pond")
+        .unwrap();
+    let mut wet = pond.value.clone().unwrap();
+    wet["layout"]["bank"] = Value::Null;
+    wet["layout"]["instances"] = json!([]);
+    wet["layout"]["water"]["span"] = json!([0., 1.]);
+    wet["layout"]["water"]["depth_px"] = json!(240.);
+    let r = Revision::new(lib, &pond.object, [pond.id].into(), Some(wet));
+    exchange::save(&folder.join("revisions").join(format!("{}.json", r.id)), &r).unwrap();
+    let path = root.join("vivarium/cages/2.toml");
+    let before = fs::read(&path).unwrap();
+    let view = run(&mut engine, &root, &folder, json!({})).view;
+    let update = &view["pending"][0];
+    let req = serde_json::from_value(
+        json!({"action":"apply","key":update["key"],"heads":update["heads"]}),
+    )
+    .unwrap();
+    for draft in [true, false] {
+        let outcome = engine
+            .run(&root, &folder, &req, &assets, false, |c| {
+                if draft {
+                    return Err(std::io::Error::other("Unsaved layout"));
+                }
+                let layout = vivarium::resolve_layout(
+                    vivarium::inner_rect(c.width, c.height),
+                    &c.layout,
+                    &parts,
+                );
+                assert!(vivarium::habitat::foothold(&layout, "pond_turtle", 150.).is_some());
+                vivarium::habitat::foothold(&layout, "bearded_dragon", 700.)
+                    .map(|_| ())
+                    .ok_or_else(|| std::io::Error::other("No dry foothold"))
+            })
+            .unwrap();
+        assert!(outcome.active.is_none());
+        assert_eq!(
+            outcome.view["pending"][0]["reason"],
+            if draft {
+                "Unsaved layout"
+            } else {
+                "No dry foothold"
+            }
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let delete = Revision::new(lib, &r.object, [r.id].into(), None);
+    exchange::save(
+        &folder.join("revisions").join(format!("{}.json", delete.id)),
+        &delete,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut engine, &root, &folder, json!({})).view["pending"][0]["kind"],
+        "switch"
+    );
+    let index = root.join("vivarium/cages/library.json");
+    let mut local: Library = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    local.active = 1;
+    fs::write(&index, serde_json::to_vec(&local).unwrap()).unwrap();
+    run(&mut engine, &root, &folder, json!({}));
+    assert!(!path.exists());
+    fs::remove_dir_all(t).unwrap();
+}
