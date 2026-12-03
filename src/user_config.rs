@@ -646,7 +646,7 @@ pub fn settings_exe_path() -> Option<PathBuf> {
 }
 
 /// Launches the settings window for `user.toml`.
-pub fn launch_settings_ui() {
+pub fn launch_settings_ui(host_dir: Option<&std::path::Path>) {
     let Some(settings) = settings_exe_path() else {
         show_settings_error(
             "Settings Unavailable",
@@ -688,7 +688,12 @@ pub fn launch_settings_ui() {
     };
 
     let before = std::fs::read(&path).ok();
-    let mut child = match Command::new(&settings).arg(&path).spawn() {
+    let mut command = Command::new(&settings);
+    command.arg(&path);
+    if let Some(dir) = host_dir {
+        command.arg("--host-dir").arg(dir);
+    }
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
             if start_watcher {

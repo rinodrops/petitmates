@@ -2437,7 +2437,11 @@ define_class!(
             if flags.contains(NSEventModifierFlags::Option) {
                 crate::user_config::open_in_editor();
             } else {
-                crate::user_config::launch_settings_ui();
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        app.sync.open_settings(&app.lang);
+                    }
+                });
             }
         }
 

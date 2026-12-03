@@ -231,6 +231,10 @@
             t("Choose a version to keep.", "採用する版を選んでください。"),
             a,
           );
+          if (r.editing) {
+            el("p", t("Close Settings to resolve this profile conflict.", "設定を閉じると個体の競合を解決できます。"), a);
+            return;
+          }
           for (const x of r.versions) {
             const d = el("details", null, a);
             el(
@@ -270,6 +274,8 @@
                 d,
               );
           }
+        } else if (r.kind === "settings") {
+          el("p", t("This profile update will be processed after Settings closes.", "設定を閉じると個体の更新を処理します。"), a);
         } else if (r.kind === "active") {
           el(
             "p",
@@ -339,10 +345,6 @@
           folder: t(
             "Choose a shared folder in Settings → Sync.",
             "「設定」→「同期」で共有フォルダーを選んでください。",
-          ),
-          settings: t(
-            "Close Settings to resume synchronization.",
-            "設定を閉じると同期を再開します。",
           ),
           error: t("Sync paused", "同期を保留しています"),
         };

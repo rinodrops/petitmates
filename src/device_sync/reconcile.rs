@@ -29,6 +29,9 @@ struct State {
 #[serde(default)]
 pub(crate) struct Request {
     pub action: String,
+    // The running application owns this flag. A panel cannot clear the edit guard.
+    #[serde(skip)]
+    pub settings_open: bool,
     pub token: String,
     pub key: String,
     pub heads: BTreeSet<Uuid>,
@@ -173,6 +176,13 @@ impl Engine {
         lock.lock()?;
         let mut active = None;
         if let Some(j) = exchange::optional::<Journal>(&journal_path, LOCAL_LIMIT)? {
+            if req.settings_open && j.changes.iter().any(|c| c.path == Path::new("user.toml")) {
+                return Err(io::Error::other(if ja {
+                    "設定を閉じると、中断された個体の同期を再開します。"
+                } else {
+                    "Close Settings to resume an interrupted profile import."
+                }));
+            }
             active = j.active;
             j.replay(root, &folder, &journal_path)?;
         }
@@ -286,6 +296,8 @@ impl Engine {
         let mut pending = vec![];
         let mut updated = false;
         for key in keys.into_iter().chain(order) {
+            let editing_profiles =
+                req.settings_open && !key.starts_with("cage/") && key != "order/cages";
             let mut local = snap.records.get(&key).cloned();
             if let Some(extra) = copies.remove(&key) {
                 if let Some(list) = local.as_mut().and_then(Value::as_array_mut) {
@@ -370,12 +382,13 @@ impl Engine {
                 };
                 if !same && combined.is_none() {
                     let alternatives:Vec<_>=tips.iter().map(|id|json!({"id":id,"value":graph.revisions[id].value,"local":graph.revisions[id].value==local})).collect();
-                    if req.action != "resolve"
+                    if editing_profiles
+                        || req.action != "resolve"
                         || req.key != key
                         || req.heads != tips
                         || req.choice.is_none_or(|id| !tips.contains(&id))
                     {
-                        pending.push(json!({"kind":"conflict","key":key,"name":label(&key,local.as_ref()),"heads":tips,"versions":alternatives}));
+                        pending.push(json!({"kind":"conflict","key":key,"name":label(&key,local.as_ref()),"heads":tips,"versions":alternatives,"editing":editing_profiles}));
                         continue;
                     }
                     chosen = req.choice.unwrap();
@@ -428,6 +441,10 @@ impl Engine {
             }
             let v = graph.revisions[&chosen].value.as_ref();
             if local.as_ref() != v {
+                if editing_profiles {
+                    pending.push(json!({"kind":"settings","key":key,"name":label(&key,v.or(local.as_ref()))}));
+                    continue;
+                }
                 if key == snap.active {
                     let reason = if v.is_none() {
                         Some("switch")

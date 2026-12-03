@@ -2,6 +2,7 @@ use super::{
     Config,
     cages::SavedCage,
     reconcile::{Engine, Request},
+    settings::{Action, Host},
 };
 use crate::{
     user_config,
@@ -86,9 +87,24 @@ pub(crate) struct Desktop {
     window: LibraryWindow,
     engine: Engine,
     events: Option<mpsc::Receiver<()>>,
-    deferred: bool,
+    host: Option<Host>,
+    view: serde_json::Value,
+    folder: PathBuf,
+    settings_was_open: bool,
 }
 impl Desktop {
+    pub fn open_settings(&mut self, lang: &str) {
+        if !user_config::settings_open() {
+            self.host = Host::new()
+                .and_then(|mut host| {
+                    host.publish(&self.view, lang == "ja", true)?;
+                    Ok(host)
+                })
+                .map_err(|e| eprintln!("[device_sync] Settings connection unavailable: {e}"))
+                .ok();
+        }
+        user_config::launch_settings_ui(self.host.as_ref().map(|h| h.dir.as_path()));
+    }
     pub fn open(&mut self, lang: &str) -> io::Result<()> {
         self.window.open_panel(lang, "--sync-status")
     }
@@ -102,28 +118,50 @@ impl Desktop {
         if self.root.is_none() {
             self.root = user_config::app_support_dir();
         }
+        let settings_open = user_config::settings_open();
+        let closed = self.settings_was_open && !settings_open;
+        self.settings_was_open = settings_open;
+        if !settings_open {
+            self.host = None;
+        }
+        let mut request = self.window.request_line();
+        let mut refresh_id = None;
+        if let Some(host) = &mut self.host {
+            if let Err(e) = host.publish(&self.view, lang == "ja", false) {
+                eprintln!("[device_sync] Cannot publish Settings status: {e}");
+            }
+            if request.is_none() {
+                match host.next(&self.view) {
+                    Ok(Some((id, Action::Open))) => {
+                        host.finish(id, self.window.open_panel(lang, "--sync-status"))
+                    }
+                    Ok(Some((id, Action::Sync))) => {
+                        refresh_id = Some(id);
+                        request = Some(json!({"action":"refresh"}).to_string());
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("[device_sync] Cannot read Settings request: {e}"),
+                }
+            }
+        }
         let root = self.root.as_ref()?;
         let rx = self.events.get_or_insert_with(|| monitor(root.clone()));
         let change = rx.try_recv().is_ok();
-        let request = self.window.request_line();
-        if !change && request.is_none() && !self.deferred {
+        if !change && request.is_none() && !closed {
             return None;
         }
-        if user_config::settings_open() {
-            self.deferred = true;
-            if request.is_some() {
-                let _ = self.window.send(&json!({"mode":"settings"}));
-            }
-            return None;
-        }
-        self.deferred = false;
         let result = (|| {
-            let req: Request = request
+            let mut req: Request = request
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()?
                 .unwrap_or_default();
-            let cfg = config(&root)?;
+            req.settings_open = settings_open;
+            let cfg = config(root)?;
+            if self.folder != cfg.folder {
+                self.view = serde_json::Value::Null;
+                self.folder.clone_from(&cfg.folder);
+            }
             if !cfg.enabled || cfg.folder.as_os_str().is_empty() {
                 self.engine = Engine::default();
                 return Ok((
@@ -184,18 +222,33 @@ impl Desktop {
         })();
         match result {
             Ok((view, active, changed)) => {
+                if let (Some(host), Some(id)) = (&mut self.host, refresh_id) {
+                    let sync_result = if view["mode"] == "connected" {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other(if lang == "ja" {
+                            "接続状態を確認してください。"
+                        } else {
+                            "Check the saved sync connection."
+                        }))
+                    };
+                    host.finish(id, sync_result);
+                }
                 let _ = self.window.send(&view);
+                self.view = view;
                 Some((active, changed))
             }
             Err(e) => {
+                if let (Some(host), Some(id)) = (&mut self.host, refresh_id) {
+                    host.finish(id, Err(io::Error::other(e.to_string())));
+                }
                 self.error(&e);
                 None
             }
         }
     }
     pub fn error(&mut self, e: &io::Error) {
-        let _ = self
-            .window
-            .send(&json!({"mode":"error","error":e.to_string()}));
+        self.view = json!({"mode":"error","error":e.to_string(),"last":self.view["last"]});
+        let _ = self.window.send(&self.view);
     }
 }

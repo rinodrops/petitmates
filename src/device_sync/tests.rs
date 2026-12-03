@@ -42,21 +42,23 @@ fn fixture(root: &Path, active: u64) {
     fs::write(root.join("startup-pets.json"), format!("local-{active}")).unwrap();
 }
 fn run(e: &mut Engine, root: &Path, folder: &Path, req: Value) -> Outcome {
+    let req = serde_json::from_value(req).unwrap();
+    run_request(e, root, folder, &req)
+}
+
+fn run_request(
+    e: &mut Engine,
+    root: &Path,
+    folder: &Path,
+    req: &super::reconcile::Request,
+) -> Outcome {
     let mut ids = BTreeSet::new();
     for h in [Habitat::Dry, Habitat::Pond, Habitat::Shelters] {
         let cfg: vivarium::AssemblyConfig = toml::from_str(h.builtin()).unwrap();
         ids.extend(cfg.substrate);
         ids.extend(cfg.instances.into_iter().map(|i| i.part));
     }
-    e.run(
-        root,
-        folder,
-        &serde_json::from_value(req).unwrap(),
-        &ids,
-        false,
-        |_| Ok(()),
-    )
-    .unwrap()
+    e.run(root, folder, req, &ids, false, |_| Ok(())).unwrap()
 }
 fn connect(e: &mut Engine, root: &Path, folder: &Path) {
     let preview = run(e, root, folder, json!({})).view;
@@ -550,4 +552,75 @@ fn active_cage_waits_for_saved_edits_and_a_foothold_for_every_resident() {
     run(&mut engine, &root, &folder, json!({}));
     assert!(!path.exists());
     fs::remove_dir_all(t).unwrap();
+}
+
+#[test]
+fn syncing_with_settings_open_preserves_edits_and_receives_cages() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let [mac, win, a, b] = ["mac", "win", "a", "b"].map(|s| dir.join(s));
+    for (root, exchange) in [(&mac, &a), (&win, &b)] {
+        fixture(root, 1);
+        fs::create_dir(exchange).unwrap();
+    }
+    let mut sender = Engine::default();
+    let mut receiver = Engine::default();
+    let source = mac.join("user.toml");
+    fs::write(
+        &source,
+        "[pets]\npond_turtle=[{id='a',name='Kai',shell_color='green'}]\n",
+    )
+    .unwrap();
+    connect(&mut sender, &mac, &a);
+    transfer(&a, &b);
+    connect(&mut receiver, &win, &b);
+    fs::write(
+        &source,
+        fs::read_to_string(&source)
+            .unwrap()
+            .replace("green", "amber"),
+    )
+    .unwrap();
+    let cage = Path::new("vivarium/cages/2.toml");
+    fs::write(
+        mac.join(cage),
+        Habitat::Pond
+            .builtin()
+            .replace("depth_px = 98", "depth_px = 75"),
+    )
+    .unwrap();
+    run(&mut sender, &mac, &a, json!({}));
+    transfer(&a, &b);
+
+    let before = fs::read(win.join("user.toml")).unwrap();
+    let refresh = super::reconcile::Request {
+        action: "refresh".into(),
+        settings_open: true,
+        ..Default::default()
+    };
+    let outcome = run_request(&mut receiver, &win, &b, &refresh);
+    assert!(
+        outcome.view["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "settings")
+    );
+    assert_eq!(fs::read(win.join("user.toml")).unwrap(), before);
+    assert!(fs::read_to_string(win.join(cage)).unwrap().contains("75.0"));
+
+    let saved = String::from_utf8(before)
+        .unwrap()
+        .replace("scale = 1", "scale = 2")
+        .replace("scale=1", "scale=2");
+    fs::write(win.join("user.toml"), saved).unwrap();
+    let outcome = run(&mut receiver, &win, &b, json!({}));
+    assert_eq!(outcome.view["pending"], json!([]));
+    let settings: toml::Value =
+        toml::from_str(&fs::read_to_string(win.join("user.toml")).unwrap()).unwrap();
+    assert_eq!(settings["display"]["scale"].as_integer(), Some(2));
+    assert_eq!(
+        settings["pets"]["pond_turtle"][0]["shell_color"].as_str(),
+        Some("amber")
+    );
+    fs::remove_dir_all(dir).unwrap();
 }

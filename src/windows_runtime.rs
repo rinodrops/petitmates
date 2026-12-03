@@ -1959,7 +1959,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if alt {
                     crate::user_config::open_in_editor();
                 } else {
-                    crate::user_config::launch_settings_ui();
+                    APP.with(|cell| {
+                        if let Some(app) = cell.borrow_mut().as_mut() {
+                            app.sync.open_settings(&app.lang);
+                        }
+                    });
                 }
                 0
             }

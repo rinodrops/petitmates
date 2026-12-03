@@ -297,4 +297,34 @@ label = { en = "Shared library folder", ja = "共有ライブラリのフォル�
 type = "string"
 widget = "file_path"
 is_directory = true
-hint = { en = "Choose a dedicated folder replicated between devices, then open Sync Status from the app menu to review and connect.", ja = "端末間で転送される専用フォルダーを選び、アプリのメニューの「同期状況」で内容を確認して接続します。" }
+hint = { en = "Choose a dedicated folder replicated between devices, then open Sync Status to review and connect. Actions use the saved settings.", ja = "端末間で転送される専用フォルダーを選び、「同期状況」で内容を確認して接続します。操作には保存済みの設定が使われます。" }
+
+[[tabs.fields]]
+widget = "status"
+source = "sync.state"
+label = { en = "Connection", ja = "接続状態" }
+
+[[tabs.fields]]
+widget = "status"
+source = "sync.last"
+label = { en = "Last successful sync", ja = "最終同期成功時刻" }
+
+[[tabs.fields]]
+widget = "status"
+source = "sync.pending"
+label = { en = "Pending items", ja = "保留件数" }
+
+[[tabs.fields]]
+widget = "status"
+source = "sync.conflicts"
+label = { en = "Conflicts", ja = "競合件数" }
+
+[[tabs.fields]]
+widget = "action"
+action_id = "sync.now"
+label = { en = "Sync now", ja = "今すぐ同期" }
+
+[[tabs.fields]]
+widget = "action"
+action_id = "sync.open_status"
+label = { en = "Open Sync Status", ja = "同期状況を開く" }

@@ -6,6 +6,7 @@ mod format;
 mod local;
 mod profiles;
 mod reconcile;
+mod settings;
 #[cfg(test)]
 mod tests;
 pub(crate) use desktop::Desktop;

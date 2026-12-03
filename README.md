@@ -165,7 +165,9 @@ In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount 
 
 ### Sync cages and pet profiles between devices
 
-In **Settings → Sync**, enable sync and choose a dedicated local folder on each device. Use a file synchronization service such as Syncthing to replicate those folders. The first device starts with an empty folder. Open **Sync Status…** from the menu bar or tray, review the preview, and confirm. Once the library reaches the second device, connect it the same way. You can match existing pets individually or keep same-name pets separate.
+In **Settings → Sync**, enable sync and choose a dedicated local folder on each device. Use a file synchronization service such as Syncthing to replicate those folders. The first device starts with an empty folder. Select **Open Sync Status** in the Sync tab (also available from the menu bar or tray), review the preview, and confirm. Once the library reaches the second device, connect it the same way. You can match existing pets individually or keep same-name pets separate.
+
+**Settings → Sync** shows the connection, last successful sync, pending items, and conflicts. **Sync now** uses the saved connection. Incoming changes to pet profiles wait until Settings closes so your edits are preserved.
 
 Saved cages, layouts, named profiles, colors, and list order travel between devices. Each device keeps its selected cage, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current cage after its residents’ footholds have been checked. Switch to another cage before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
 
