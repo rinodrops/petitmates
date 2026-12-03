@@ -232,6 +232,7 @@ pub struct Spawn {
 #[serde(default)]
 pub struct UserConfig {
     pub display: DisplayConfig,
+    pub sync: crate::device_sync::Config,
     pub speech: SpeechConfig,
     pub weather: WeatherConfig,
     pub characters: CharactersConfig,
@@ -704,8 +705,10 @@ pub fn launch_settings_ui() {
     if start_watcher {
         std::thread::spawn(move || {
             let _ = child.wait();
+            let restart =
+                settings_require_restart(before.as_deref(), std::fs::read(&path).ok().as_deref());
             *SETTINGS_WATCHER_ACTIVE.lock().unwrap() = false;
-            if settings_require_restart(before.as_deref(), std::fs::read(&path).ok().as_deref()) {
+            if restart {
                 restart_after_settings_closed();
             }
         });
@@ -713,6 +716,10 @@ pub fn launch_settings_ui() {
 }
 
 // A saved change needs a restart so active characters pick up the new settings.
+pub(crate) fn settings_open() -> bool {
+    *SETTINGS_WATCHER_ACTIVE.lock().unwrap()
+}
+
 fn settings_require_restart(before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
     if before == after {
         return false;
@@ -720,6 +727,7 @@ fn settings_require_restart(before: Option<&[u8]>, after: Option<&[u8]>) -> bool
     fn settings(bytes: Option<&[u8]>) -> Option<toml::Table> {
         let mut table: toml::Table = toml::from_str(std::str::from_utf8(bytes?).ok()?).ok()?;
         table.remove("schema_version");
+        table.remove("sync");
         if let Some(pets) = table.get_mut("pets").and_then(toml::Value::as_table_mut) {
             for profiles in pets.iter_mut().filter_map(|(_, value)| value.as_array_mut()) {
                 for profile in profiles.iter_mut().filter_map(toml::Value::as_table_mut) {
@@ -929,6 +937,12 @@ bearded_dragon = [{name = "A", body_color = "custom:230:80:90", id = "legacy-0"}
         assert!(settings_require_restart(migrated, edited));
         let display = Some(b"[display]\nsprite_size = 200\n".as_slice());
         assert!(settings_require_restart(before, display));
+        let with_sync = [
+            before.unwrap(),
+            b"[sync]\nenabled=true\nfolder='/test/library'\n",
+        ]
+        .concat();
+        assert!(!settings_require_restart(before, Some(&with_sync)));
     }
 
     #[test]

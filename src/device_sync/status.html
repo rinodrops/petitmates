@@ -1,0 +1,355 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          14px/1.55 system-ui,
+          sans-serif;
+        color: #233c36;
+        background: #f5f7f2;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0 auto;
+        max-width: 880px;
+        padding: 42px 32px 24px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+      }
+      h1 {
+        font-size: 26px;
+        letter-spacing: -0.03em;
+        margin: 0;
+      }
+      h2 {
+        font-size: 17px;
+        margin: 20px 0 6px;
+      }
+      button,
+      select {
+        font: inherit;
+        color: inherit;
+        border: 1px solid #83998d;
+        border-radius: 7px;
+        background: transparent;
+        padding: 5px 12px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button.primary {
+        background: #305c4d;
+        color: white;
+        border-color: #305c4d;
+      }
+      button + button {
+        margin-left: 8px;
+      }
+      article {
+        padding: 12px 15px;
+        background: #fff;
+        border: 1px solid #dce4dc;
+        border-radius: 10px;
+        margin: 8px 0;
+      }
+      p {
+        margin: 7px 0 12px;
+      }
+      button:disabled {
+        opacity: 0.5;
+      }
+      pre {
+        font-size: 12px;
+        max-height: 200px;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      small {
+        display: block;
+        color: #52695e;
+      }
+      label {
+        display: block;
+        margin: 7px 0;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color: #dfeae3;
+          background: #202823;
+        }
+        article {
+          background: #2a352f;
+          border-color: #435247;
+        }
+        small {
+          color: #b0c8b8;
+        }
+        button.primary {
+          background: #35715a;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1 id="title"></h1>
+      <button id="refresh"></button>
+    </header>
+    <main aria-live="polite" id="content"></main>
+    <script>
+      const t = (en, ja) => (window.japanese ? ja : en);
+      document.documentElement.lang = t("en", "ja");
+      const content = document.getElementById("content"),
+        refresh = document.getElementById("refresh");
+      document.getElementById("title").textContent = t(
+        "Sync Status",
+        "同期状況",
+      );
+      refresh.textContent = t("Sync now", "今すぐ同期");
+      function send(req) {
+        for (const b of document.querySelectorAll("button")) b.disabled = true;
+        window.ipc.postMessage(JSON.stringify(req));
+      }
+      refresh.onclick = () => send({ action: "refresh" });
+      function el(tag, text, parent = content) {
+        const e = document.createElement(tag);
+        if (text != null) e.textContent = text;
+        parent.append(e);
+        return e;
+      }
+      function button(text, action, parent = content) {
+        const b = el("button", text, parent);
+        b.onclick = action;
+        return b;
+      }
+      const species = {
+        cage: t("Cage", "ケージ"),
+        bearded_dragon: t("Bearded dragon", "フトアゴ"),
+        leopard_gecko: t("Leopard gecko", "レオパ"),
+        pond_turtle: t("Pond turtle", "クサガメ"),
+        order: t("List order", "一覧順"),
+      };
+      const names = {
+        dry: t("Sand and driftwood", "砂地・流木"),
+        pond: t("Pond and basking bank", "浅瀬・陸場"),
+        shelters: t("Skulls and cork", "頭骨とコルク"),
+      };
+      const name = (r) =>
+          (kind(r.key) === "cage" && names[r.name]) || r.name || r.key,
+        kind = (k) => k.split("/")[0];
+      function preview(v) {
+        el(
+          "h2",
+          v.create
+            ? t("Create a shared library", "共有ライブラリの作成")
+            : t("Join this library", "このライブラリに参加"),
+        );
+        el(
+          "p",
+          t(
+            "Review the saved cages and named pets before connecting. Each device keeps its current cage and residents.",
+            "接続前に、保存したケージと名前付き個体を確認してください。選択中のケージと住民の居場所は各端末で維持します。",
+          ),
+        );
+        const mapping = {};
+        el("h2", t("On this device", "この端末"));
+        for (const r of v.local) {
+          const a = el("article");
+          el("strong", name(r), a);
+          el(
+            "small",
+            species[kind(r.key)] + " · " + r.key.split("/")[1].slice(-8),
+            a,
+          );
+          const match = v.remote.find((x) => x.key === r.key);
+          if (match) {
+            el(
+              "span",
+              match.same
+                ? t("Already matches", "一致しています")
+                : t("Review changes after connecting", "接続後に変更を確認"),
+              a,
+            );
+            continue;
+          }
+          const candidates = v.remote.filter(
+            (x) =>
+              kind(x.key) === kind(r.key) &&
+              !v.local.some((l) => l.key === x.key),
+          );
+          if (candidates.length) {
+            const label = el("label", t("Match with ", "対応付け "), a);
+            const sel = el("select", null, label);
+            el("option", t("Add separately", "別々に追加"), sel).value = "";
+            for (const x of candidates) {
+              el(
+                "option",
+                name(x) + " · " + x.key.split("/")[1].slice(-8),
+                sel,
+              ).value = x.key;
+            }
+            sel.onchange = () => {
+              if (sel.value) mapping[r.key] = sel.value;
+              else delete mapping[r.key];
+            };
+          }
+        }
+        const incoming = v.remote.filter(
+          (x) => !v.local.some((l) => l.key === x.key),
+        );
+        if (incoming.length) {
+          el("h2", t("In the shared library", "共有ライブラリ"));
+          for (const r of incoming) {
+            const a = el("article");
+            el("strong", name(r), a);
+            el("small", species[kind(r.key)], a);
+          }
+        }
+        button(t("Confirm and connect", "内容を確認して接続"), () =>
+          send({ action: "connect", token: v.token, matches: mapping }),
+        ).className = "primary";
+      }
+      function pending(r) {
+        const a = el("article");
+        el("strong", name(r), a);
+        if (r.reason) el("p", r.reason, a);
+        const base = { key: r.key, heads: r.heads };
+        if (r.kind === "conflict") {
+          el(
+            "p",
+            t("Choose a version to keep.", "採用する版を選んでください。"),
+            a,
+          );
+          for (const x of r.versions) {
+            const d = el("details", null, a);
+            el(
+              "summary",
+              (x.local
+                ? t("This device", "この端末")
+                : t("Incoming", "届いた版")) +
+                " · " +
+                x.id.slice(0, 8),
+              d,
+            );
+            el(
+              "pre",
+              x.value == null
+                ? t("Deleted", "削除")
+                : JSON.stringify(x.value, null, 2),
+              d,
+            );
+            button(
+              t("Use this version", "この版を採用"),
+              () => send({ ...base, action: "resolve", choice: x.id }),
+              d,
+            );
+            if (
+              kind(r.key) !== "order" &&
+              r.versions.some((y) => y.id !== x.id && y.value != null)
+            )
+              button(
+                t("Keep other versions as copies", "ほかの版を別名で残す"),
+                () =>
+                  send({
+                    ...base,
+                    action: "resolve",
+                    choice: x.id,
+                    copies: true,
+                  }),
+                d,
+              );
+          }
+        } else if (r.kind === "active") {
+          el(
+            "p",
+            t(
+              "An update is available for the current cage.",
+              "表示中のケージに更新があります。",
+            ),
+            a,
+          );
+          button(
+            t("Check footholds and apply", "足場を確認して適用"),
+            () => send({ ...base, action: "apply" }),
+            a,
+          );
+        } else if (r.kind !== "unsupported") {
+          el(
+            "p",
+            r.kind === "switch"
+              ? t(
+                  "Select another cage before applying this deletion.",
+                  "別のケージを選ぶと削除を適用できます。",
+                )
+              : t(
+                  "Waiting for all items in this order.",
+                  "並べ替えに必要なデータを待っています。",
+                ),
+            a,
+          );
+        }
+      }
+      window.updateLibrary = (v) => {
+        refresh.disabled = false;
+        content.replaceChildren();
+        if (v.mode === "preview") {
+          preview(v);
+          return;
+        }
+        if (v.mode === "connected") {
+          el("h2", t("Connected", "接続中"));
+          if (v.last)
+            el(
+              "p",
+              t("Last sync · ", "最終同期 · ") +
+                new Date(v.last * 1000).toLocaleString(),
+            );
+          const conflicts = v.pending.filter(
+            (r) => r.kind === "conflict",
+          ).length;
+          el(
+            "h2",
+            t("Pending", "保留") +
+              " " +
+              v.pending.length +
+              " · " +
+              t("Conflicts", "競合") +
+              " " +
+              conflicts,
+          );
+          for (const r of v.pending) pending(r);
+          return;
+        }
+        const messages = {
+          off: t(
+            "Sync is off. Enable it in Settings → Sync.",
+            "同期はオフです。「設定」→「同期」で有効にできます。",
+          ),
+          folder: t(
+            "Choose a shared folder in Settings → Sync.",
+            "「設定」→「同期」で共有フォルダーを選んでください。",
+          ),
+          settings: t(
+            "Close Settings to resume synchronization.",
+            "設定を閉じると同期を再開します。",
+          ),
+          error: t("Sync paused", "同期を保留しています"),
+        };
+        el("h2", messages[v.mode]);
+        if (v.error) el("p", v.error);
+      };
+      send({ action: "refresh" });
+    </script>
+  </body>
+</html>

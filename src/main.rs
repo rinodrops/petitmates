@@ -40,9 +40,12 @@ mod windows_assets;
 mod windows_runtime;
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--cage-library") {
-        if let Err(e) = vivarium::library::run(&std::env::args().nth(2).unwrap_or_default()) {
-            eprintln!("Cannot open cage library: {e}");
+    if let Some(flag @ ("--cage-library" | "--sync-status")) = std::env::args().nth(1).as_deref() {
+        if let Err(e) = vivarium::library::run(
+            &std::env::args().nth(2).unwrap_or_default(),
+            flag == "--sync-status",
+        ) {
+            eprintln!("Cannot open window: {e}");
         }
         return;
     }

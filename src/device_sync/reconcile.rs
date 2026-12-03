@@ -21,6 +21,8 @@ struct State {
     bindings: Bindings,
     base: BTreeMap<String, Uuid>,
     seen: BTreeMap<Uuid, String>,
+    #[serde(default)]
+    orders: BTreeMap<String, Value>,
     last: u64,
 }
 #[derive(Default, Deserialize)]
@@ -44,11 +46,8 @@ pub(crate) struct Outcome {
     pub changed: bool,
 }
 fn fingerprint(data: &[u8]) -> String {
-    let mut h = 0xcbf29ce484222325u64;
-    for b in data {
-        h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-    }
-    format!("{h:016x}")
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(data))
 }
 fn label(key: &str, v: Option<&Value>) -> String {
     v.and_then(|v| v["name"].as_str().or(v["habitat"].as_str()))
@@ -72,6 +71,40 @@ fn revision(
     graph.revisions.insert(id, r.clone());
     out.push(r);
     Ok(id)
+}
+// Concurrent additions and deletions can share an order when both devices
+// retained the relative order of all surviving siblings.
+fn merge_membership_order(graph: &History, tips: &BTreeSet<Uuid>) -> Option<Value> {
+    let mut versions = tips.iter().map(|id| &graph.revisions[id]);
+    let parents = &versions.next()?.parents;
+    if parents.len() != 1 || versions.any(|r| &r.parents != parents) {
+        return None;
+    }
+    let base = graph.revisions[parents.first()?]
+        .value
+        .as_ref()?
+        .as_array()?;
+    let lists: Vec<_> = tips
+        .iter()
+        .map(|id| graph.revisions[id].value.as_ref()?.as_array())
+        .collect::<Option<_>>()?;
+    let mut merged: Vec<_> = base
+        .iter()
+        .filter(|v| lists.iter().all(|l| l.contains(v)))
+        .cloned()
+        .collect();
+    for list in lists {
+        let kept: Vec<_> = base.iter().filter(|v| list.contains(v)).collect();
+        if !list.iter().filter(|v| base.contains(v)).eq(kept) {
+            return None;
+        }
+        for v in list {
+            if !base.contains(v) && !merged.contains(v) {
+                merged.push(v.clone());
+            }
+        }
+    }
+    Some(Value::Array(merged))
 }
 fn pristine(key: &str, v: Option<&Value>, assets: &BTreeSet<String>) -> bool {
     v.is_some_and(|v| SavedCage::parse(v, assets).is_ok_and(|c| c.default_preset(key)))
@@ -99,7 +132,7 @@ impl Engine {
         req: &Request,
         assets: &BTreeSet<String>,
         ja: bool,
-        validate_active: impl Fn(&SavedCage) -> io::Result<()>,
+        mut validate_active: impl FnMut(&SavedCage) -> io::Result<()>,
     ) -> io::Result<Outcome> {
         let folder = folder.canonicalize()?;
         let local = root.canonicalize()?;
@@ -248,11 +281,17 @@ impl Engine {
         for k in &order {
             keys.remove(k);
         }
+        let mut copies = BTreeMap::<String, Vec<Value>>::new();
         let mut out = vec![];
         let mut pending = vec![];
         let mut updated = false;
         for key in keys.into_iter().chain(order) {
-            let local = snap.records.get(&key).cloned();
+            let mut local = snap.records.get(&key).cloned();
+            if let Some(extra) = copies.remove(&key) {
+                if let Some(list) = local.as_mut().and_then(Value::as_array_mut) {
+                    list.extend(extra);
+                }
+            }
             let base = state.base.get(&key).copied();
             let mut tips = heads.get(&key).cloned().unwrap_or_default();
             let remote = tips
@@ -282,7 +321,9 @@ impl Engine {
             } else if initial && tips.len() == 1 && pristine(&key, remote.as_ref(), assets) {
                 parents = tips.clone();
             }
-            let publish = if let Some(base) = base {
+            let publish = if let Some(observed) = state.orders.get(&key) {
+                Some(observed) != local.as_ref()
+            } else if let Some(base) = base {
                 graph
                     .revisions
                     .get(&base)
@@ -322,7 +363,12 @@ impl Engine {
                 let same = tips
                     .iter()
                     .all(|id| graph.revisions[id].value == graph.revisions[&chosen].value);
-                if !same {
+                let combined = if !same && key.starts_with("order/") {
+                    merge_membership_order(&graph, &tips)
+                } else {
+                    None
+                };
+                if !same && combined.is_none() {
                     let alternatives:Vec<_>=tips.iter().map(|id|json!({"id":id,"value":graph.revisions[id].value,"local":graph.revisions[id].value==local})).collect();
                     if req.action != "resolve"
                         || req.key != key
@@ -365,13 +411,19 @@ impl Engine {
                                     &mut out,
                                     &mut graph,
                                 )?;
+                                let kind = new_key.split('/').next().unwrap();
+                                let group = if kind == "cage" { "cages" } else { kind };
+                                copies
+                                    .entry(format!("order/{group}"))
+                                    .or_default()
+                                    .push(json!(new_key));
                                 state.base.insert(new_key, rev);
                                 updated = true;
                             }
                         }
                     }
                 }
-                let value = graph.revisions[&chosen].value.clone();
+                let value = combined.or_else(|| graph.revisions[&chosen].value.clone());
                 chosen = revision(lib, &key, tips.clone(), value, &mut out, &mut graph)?;
             }
             let v = graph.revisions[&chosen].value.as_ref();
@@ -391,7 +443,12 @@ impl Engine {
                         pending.push(json!({"kind":reason,"key":key,"name":label(&key,local.as_ref()),"heads":[chosen]}));
                         continue;
                     }
-                    validate_active(&SavedCage::parse(v.unwrap(), assets)?)?;
+                    if let Err(error) =
+                        SavedCage::parse(v.unwrap(), assets).and_then(|c| validate_active(&c))
+                    {
+                        pending.push(json!({"kind":"active","key":key,"name":label(&key,local.as_ref()),"heads":[chosen],"reason":error.to_string()}));
+                        continue;
+                    }
                 }
                 if key.starts_with("order/")
                     && v.and_then(Value::as_array)
@@ -402,6 +459,19 @@ impl Engine {
                     pending.push(json!({"kind":"waiting","key":key}));
                     continue;
                 }
+                if let Some(value) = v {
+                    let checked = if key.starts_with("cage/") {
+                        SavedCage::parse(value, assets).map(|_| ())
+                    } else if key.starts_with("order/") {
+                        Ok(())
+                    } else {
+                        profiles::validate(value)
+                    };
+                    if let Err(error) = checked {
+                        pending.push(json!({"kind":"unsupported","key":key,"name":label(&key,v),"reason":error.to_string()}));
+                        continue;
+                    }
+                }
                 apply(root, &mut files, &mut state.bindings, &key, v, assets, ja)?;
                 if key == snap.active {
                     active = state.bindings[&key].parse().ok();
@@ -410,11 +480,20 @@ impl Engine {
             }
             state.base.insert(key, chosen);
         }
+        // Native lists can grow when an object arrives before its order record.
+        // Compare future edits to the actual local order after this import.
+        let mut applied = cages::snapshot(root, &mut files, &mut state.bindings)?;
+        profiles::snapshot(root, &mut files, &mut state.bindings, &mut applied.records)?;
+        state.orders = applied
+            .records
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("order/"))
+            .collect();
         for r in &out {
             seen.insert(r.id, fingerprint(&serde_json::to_vec(r)?));
         }
         let work = !out.is_empty() || state.seen != seen || !files.writes.is_empty();
-        if work || state.last == 0 {
+        if work || state.last == 0 || req.action == "refresh" {
             state.last = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()

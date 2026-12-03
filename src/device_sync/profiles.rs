@@ -42,7 +42,7 @@ fn rows(doc: &DocumentMut, species: &str) -> io::Result<Vec<Table>> {
 fn string<'a>(row: &'a Table, k: &str) -> &'a str {
     row.get(k).and_then(Item::as_str).unwrap_or("")
 }
-fn validate(v: &Value) -> io::Result<()> {
+pub(super) fn validate(v: &Value) -> io::Result<()> {
     let Some(obj) = v.as_object() else {
         return Err(invalid("Invalid profile record"));
     };
@@ -106,6 +106,21 @@ pub(super) fn snapshot(
     }
     Ok(())
 }
+fn position_tree(table: &mut Table, position: usize) {
+    table.set_position(position);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(child) => position_tree(child, position),
+            Item::ArrayOfTables(children) => {
+                for child in children.iter_mut() {
+                    position_tree(child, position);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn apply(
     root: &Path,
     files: &mut Files,
@@ -161,6 +176,13 @@ pub(super) fn apply(
         }
     } else if let Some(local) = map.remove(key) {
         rows.retain(|r| string(r, "id") != local || string(r, "name").trim().is_empty())
+    }
+    // toml_edit emits parsed array tables by their source position. Preserve their
+    // place in the document while letting the new vector order determine the rows.
+    if let Some(position) = rows.iter().filter_map(Table::position).min() {
+        for row in &mut rows {
+            position_tree(row, position);
+        }
     }
     let list: ArrayOfTables = rows.into_iter().collect();
     if doc.get("pets").is_none() {
