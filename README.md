@@ -149,6 +149,8 @@ Open **Cage → Cage Library…** from the menu bar or tray. Choose **New Cage**
 
 Select a card and choose **Switch to This Cage**. Each resident is placed on a usable foothold in the new layout. Pets in Free Roam stay on the desktop. **Cage → Show Cage** controls visibility for this session. **Settings → Display → Show cage at startup** sets the next launch preference.
 
+Enable **Settings → Display → Startup pet placement → Restore last placement** to remember whether each startup pet was in the cage or in Free Roam. Named pets keep their placement when renamed or reordered. Unnamed pets use numbered slots within their species. With this setting off, or for a new pet, placement follows the active habitat. A returning resident starts on a suitable foothold in the current layout. If the cage starts hidden or has no suitable foothold, the pet starts in Free Roam for that launch and keeps its remembered placement.
+
 ### Editing a cage on macOS
 
 Choose **Cage → Edit Vivarium…** to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the cage to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** saves the habitat and resumes the animals. **Cancel** or closing the panel restores the previous layout.

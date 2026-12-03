@@ -243,6 +243,31 @@ pub struct UserConfig {
 }
 
 impl PetsConfig {
+    /// Use the same legacy IDs as Settings and reserve every explicit ID before allocating one.
+    fn repair_ids(&mut self) -> Vec<(&'static str, usize, String)> {
+        let mut repairs = Vec::new();
+        for (species, profiles) in [
+            ("bearded_dragon", &mut self.bearded_dragon),
+            ("pond_turtle", &mut self.pond_turtle),
+            ("leopard_gecko", &mut self.leopard_gecko),
+        ] {
+            let mut reserved: std::collections::HashSet<_> = profiles.iter().map(|p| p.id.clone()).collect();
+            let mut seen = std::collections::HashSet::new();
+            for (index, profile) in profiles.iter_mut().enumerate() {
+                if !profile.id.trim().is_empty() && seen.insert(profile.id.clone()) {
+                    continue;
+                }
+                let mut id = format!("legacy-{index}");
+                while !reserved.insert(id.clone()) {
+                    id.push('-');
+                }
+                profile.id = id.clone();
+                repairs.push((species, index, id));
+            }
+        }
+        repairs
+    }
+
     fn profiles(&self, species: &str) -> &[PetProfile] {
         match species {
             "bearded_dragon" => &self.bearded_dragon,
@@ -265,6 +290,21 @@ impl UserConfig {
             }));
         }
         spawns
+    }
+
+    pub fn keyed_startup_spawns(&self) -> Vec<(String, Spawn)> {
+        let mut anonymous = std::collections::HashMap::new();
+        self.startup_spawns().into_iter().map(|spawn| {
+            let key = match &spawn.profile_id {
+                Some(id) => format!("{}/profile/{id}", spawn.species),
+                None => {
+                    let ordinal = anonymous.entry(spawn.species).or_insert(0);
+                    *ordinal += 1;
+                    format!("{}/anonymous/{ordinal}", spawn.species)
+                }
+            };
+            (key, spawn)
+        }).collect()
     }
 
     /// The next available profile for this species, or a random built-in color.
@@ -336,6 +376,12 @@ pub fn app_support_dir() -> Option<PathBuf> {
 /// Returns the path to `user.toml`.
 pub fn user_config_path() -> Option<PathBuf> {
     Some(app_support_dir()?.join("user.toml"))
+}
+
+pub(crate) fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(temporary, path)
 }
 
 /// Engine-written Vivarium geometry. Preserves comments and other keys.
@@ -520,6 +566,13 @@ pub fn load() -> UserConfig {
 
     match toml::from_str::<UserConfig>(&text) {
         Ok(mut cfg) => {
+            let repairs = cfg.pets.repair_ids();
+            if !repairs.is_empty() {
+                let result = persist_profile_ids(&path, &text, repairs);
+                if let Err(e) = result {
+                    eprintln!("Cannot save repaired pet profile IDs: {e}");
+                }
+            }
             apply_legacy_mode(&mut cfg, &text);
             cfg.vivarium.clamp();
             cfg
@@ -530,6 +583,18 @@ pub fn load() -> UserConfig {
             UserConfig::default()
         }
     }
+}
+
+fn persist_profile_ids(path: &std::path::Path, text: &str, repairs: Vec<(&str, usize, String)>) -> std::io::Result<()> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(std::io::Error::other)?;
+    for (species, index, id) in repairs {
+        doc["pets"][species][index]["id"] = toml_edit::value(id);
+    }
+    // Settings may have already migrated or edited the file since this read.
+    if std::fs::read_to_string(path)? == text {
+        atomic_write(path, doc.to_string().as_bytes())?;
+    }
+    Ok(())
 }
 
 fn apply_legacy_mode(cfg: &mut UserConfig, text: &str) {
@@ -780,6 +845,38 @@ fn escape_applescript_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_keys_survive_profile_edits_and_keep_anonymous_slots_separate() {
+        let text = r#"
+[characters]
+pond_turtle = 0
+leopard_gecko = 0
+bearded_dragon = 5
+[pets]
+bearded_dragon = [{name="A"}, {name="B", id="legacy-0"}, {name="C", id="legacy-0"}]
+"#;
+        let mut cfg: UserConfig = toml::from_str(text).unwrap();
+        let repairs = cfg.pets.repair_ids();
+        assert_eq!(repairs.len(), 2);
+        let path = std::env::temp_dir().join(format!("pm-profile-{}.toml", rand::random::<u64>()));
+        std::fs::write(&path, text).unwrap();
+        persist_profile_ids(&path, text, repairs).unwrap();
+        let mut cfg: UserConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(cfg.pets.repair_ids().is_empty());
+        let keys = |cfg: &UserConfig| cfg.keyed_startup_spawns().into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+        let original = keys(&cfg);
+        assert_eq!(original.iter().collect::<std::collections::HashSet<_>>().len(), 5);
+        cfg.pets.bearded_dragon[0].name = "Renamed".into();
+        cfg.pets.bearded_dragon.swap(0, 1);
+        let next = keys(&cfg);
+        assert_eq!(next[0], original[1]);
+        assert_eq!(next[1], original[0]);
+        assert_eq!(next[2..], original[2..]);
+        assert!(next[3].ends_with("/anonymous/1"));
+        assert!(next[4].ends_with("/anonymous/2"));
+    }
 
     #[test]
     fn named_profiles_follow_list_order_per_species_and_reuse_available_slots() {

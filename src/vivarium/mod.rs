@@ -2,6 +2,7 @@
 
 pub(crate) mod backdrops;
 pub(crate) mod library;
+pub(crate) mod startup;
 pub mod habitat;
 pub(crate) mod drag;
 pub(crate) mod transfer;
@@ -32,7 +33,8 @@ pub use look::{LookConfig, LookLoader};
 pub use compose::rgba_to_bgra_premul;
 
 /// Character belongs to the desktop (Free Roam) or the cage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Affiliation {
     #[default]
     Desktop,
@@ -98,6 +100,7 @@ impl Default for BackConfig {
 pub struct VivariumConfig {
     /// Show the owned cage window.
     pub enabled: bool,
+    pub restore_startup_placement: bool,
     pub z_order: ZOrder,
     pub habitat: habitat::Habitat,
     pub display_scale: f64,
@@ -133,6 +136,7 @@ impl Default for VivariumConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            restore_startup_placement: false,
             z_order: ZOrder::Normal,
             habitat: habitat::Habitat::Dry,
             display_scale: 0.5,

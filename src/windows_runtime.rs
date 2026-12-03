@@ -193,6 +193,7 @@ struct CharState {
     /// Water-physics state; `Some` when character is in `Surface::WindowInterior`.
     aquatic: Option<crate::behavior::AquaticState>,
     pet_name: Option<String>,
+    startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
 }
 
@@ -757,6 +758,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         drag_moved: false,
         aquatic: None,
         pet_name: None,
+        startup_key: None,
         pet_profile: None,
     }
 }
@@ -2131,7 +2133,7 @@ pub fn run() {
         // Create character windows. The first serves as the host for timer+tray.
         let si         = windows_wm::screen_info();
         let weather_handle = crate::weather::spawn(&user_cfg.weather);
-        let initial_chars: Vec<CharState> = user_cfg.startup_spawns().into_iter().map(|spawn| {
+        let initial_chars: Vec<CharState> = user_cfg.keyed_startup_spawns().into_iter().map(|(key, spawn)| {
             let (assets, config) = match spawn.species {
                 "pond_turtle" => (
                     windows_coated("pond_turtle", &pt_assets, pt_display_w, spawn.coat),
@@ -2144,6 +2146,7 @@ pub fn run() {
                 ),
             };
             let mut ch = spawn_char_hwnd(&si, assets, config, spawn.species);
+            ch.startup_key = Some(key);
             ch.pet_name = spawn.name;
             ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
             ch
@@ -2186,6 +2189,11 @@ pub fn run() {
             });
         });
 
+        APP.with(|cell| {
+            if let Some(app) = cell.borrow_mut().as_mut() {
+                cage::place_startup(app);
+            }
+        });
         add_tray_icon(host_hwnd, hinstance);
         SetTimer(host_hwnd, TIMER_TICK, 17, None);
 

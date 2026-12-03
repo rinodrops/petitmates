@@ -560,7 +560,9 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
             Destination::Desktop => {
                 c.transfer = None;
                 c.residents.cancel();
-                ch.occupant = None;
+                if ch.occupant.take().is_some() {
+                    vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
+                }
                 ch.aquatic = None;
                 ch.anim_state = State::Grabbed;
                 release_desktop(ch);
@@ -576,6 +578,9 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.aquatic = None;
     ch.snap_highlight = false;
     ch.drag_moved = false;
+    if ch.occupant.is_none() {
+        vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Vivarium);
+    }
     ch.occupant = Some(Occupant {
         x,
         y,
@@ -622,6 +627,25 @@ pub(super) fn switch(app: &mut AppState, id: u64) -> std::io::Result<()> {
         });
     }
     Ok(())
+}
+
+pub(super) fn place_startup(app: &mut AppState) {
+    let Some(c) = app.cage.as_mut().filter(|c| c.cfg.enabled) else {
+        for ch in &app.chars {
+            vivarium::startup::fallback(ch.startup_key.as_deref());
+        }
+        return;
+    };
+    let history = vivarium::startup::History::load();
+    let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
+    let layout = c.layout.cage(inner);
+    for ch in &mut app.chars {
+        if let Some(foot) = history.startup_foot(
+            ch.startup_key.as_deref(), ch.species, &c.cfg, &layout, c.layout.current.bank.as_ref(),
+        ) {
+            house_pet(ch, foot);
+        }
+    }
 }
 
 pub(super) fn enter(app: &mut AppState) {
@@ -679,6 +703,7 @@ pub(super) fn leave(app: &mut AppState) {
     let r = c.rect();
     for ch in &mut app.chars {
         if let Some(o) = ch.occupant.take() {
+            vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
             let sx = (r.right - r.left) as f64 / c.cfg.logical_w as f64;
             let sy = (r.bottom - r.top) as f64 / c.cfg.logical_h as f64;
             ch.char_pos = (r.left as f64 + o.x * sx, r.top as f64 + o.y * sy);

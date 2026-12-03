@@ -6,10 +6,11 @@ use super::{
     BackConfig, BackKind, LayoutLoader, VivariumConfig,
     habitat::{Habitat, logical_width},
 };
+use crate::user_config::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 pub type Result<T> = io::Result<T>;
@@ -59,12 +60,6 @@ fn directory() -> Result<PathBuf> {
     let root = crate::user_config::app_support_dir()
         .ok_or_else(|| io::Error::other("No application data directory"))?;
     Ok(root.join("vivarium").join("cages"))
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temporary, bytes)?;
-    fs::rename(temporary, path)
 }
 
 fn store<T>(edit: impl FnOnce(&mut Library) -> Result<T>, write: bool) -> Result<T> {

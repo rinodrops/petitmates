@@ -209,6 +209,7 @@ struct CharState {
     aquatic: Option<crate::behavior::AquaticState>,
     /// Saved name, when this animal is one of the named pets.
     pet_name: Option<String>,
+    startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
     #[allow(dead_code)]
     species: &'static str,
@@ -1447,44 +1448,23 @@ fn present_vivarium(app: &mut AppState) {
     }
 }
 
-fn put_in_cage(app: &mut AppState, matching_only: bool) {
+fn put_in_cage(app: &mut AppState, history: Option<&vivarium::startup::History>) {
     cancel_transfer(app);
     let Some(v) = &app.vivarium else { return };
-    let habitat = v.cfg.habitat;
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
     let cage = app.vivi_layout.cage(inner);
     for ch in &mut app.chars {
         if ch.affiliation == Affiliation::Vivarium {
             continue;
         }
-        let aquatic = ch.species == "pond_turtle";
-        let shared_bank = habitat == Habitat::Pond && cage.bank.is_some();
-        let matches = if habitat == Habitat::Shelters {
-            ch.species == "leopard_gecko"
-        } else if habitat == Habitat::Pond {
-            aquatic || (shared_bank && ch.species == "bearded_dragon")
-        } else {
-            !aquatic
+        let bank = app.vivi_layout.current.bank.as_ref();
+        let foot = match history {
+            Some(history) => history.startup_foot(ch.startup_key.as_deref(), ch.species, &v.cfg, &cage, bank),
+            None => vivarium::startup::foothold(ch.species, &v.cfg, &cage, bank),
         };
-        if matching_only && !matches {
-            continue;
+        if let Some(foot) = foot {
+            house_pet(ch, foot);
         }
-        let fraction = if aquatic {
-            0.30
-        } else if shared_bank {
-            0.82
-        } else if habitat == Habitat::Shelters {
-            // Start on the open floor between the first two hides.
-            0.34
-        } else {
-            0.55
-        };
-        let fraction = app.vivi_layout.current.bank.as_ref().map_or(fraction, |bank| bank.from_pool_side(fraction));
-        let preferred = inner.x as f64 + inner.w as f64 * fraction;
-        let Some((x, y)) = habitat::foothold(&cage, ch.species, preferred) else {
-            continue;
-        };
-        house_pet(ch, (x, y));
     }
     if let Some(v) = app.vivarium.as_mut() {
         v.dirty = true;
@@ -1500,6 +1480,9 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     set_pet_light(&ch.image_view, DragLight::Off);
     (ch.vivi_x, ch.vivi_y) = (x, y);
     ch.resident = Resident::default();
+    if ch.affiliation != Affiliation::Vivarium {
+        vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Vivarium);
+    }
     ch.affiliation = Affiliation::Vivarium;
     ch.drag_offset = None;
     ch.aquatic = None;
@@ -1514,6 +1497,7 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
 }
 
 fn return_to_desktop(ch: &mut CharState) {
+    vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
     ch.affiliation = Affiliation::Desktop;
     ch.aquatic = None;
     ch.surface = Surface::Airborne;
@@ -2175,6 +2159,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         landing: false,
         aquatic: None,
         pet_name: None,
+        startup_key: None,
         pet_profile: None,
         species: match char_name {
             "pond_turtle" => "pond_turtle",
@@ -2394,7 +2379,7 @@ define_class!(
             APP.with(|cell| {
                 let mut b = cell.borrow_mut();
                 let Some(app) = b.as_mut() else { return };
-                put_in_cage(app, false);
+                put_in_cage(app, None);
             });
         }
 
@@ -3774,7 +3759,7 @@ pub fn run() {
         // Demo mode: one bearded dragon with deterministic scripted behavior.
         vec![spawn_char(Rc::clone(&bd_assets), bd_config.clone(), &si, mt, true, "bearded_dragon")]
     } else {
-        user_cfg.startup_spawns().into_iter().map(|spawn| {
+        user_cfg.keyed_startup_spawns().into_iter().map(|(key, spawn)| {
             let (assets, config) = match spawn.species {
                 "pond_turtle" => (
                     assets_for_species("pond_turtle", &pt_assets, pt_display_w, spawn.coat),
@@ -3787,6 +3772,7 @@ pub fn run() {
                 ),
             };
             let mut ch = spawn_char(assets, config, &si, mt, false, spawn.species);
+            ch.startup_key = Some(key);
             ch.pet_name = spawn.name;
             ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
             ch
@@ -3896,7 +3882,11 @@ pub fn run() {
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
             if user_cfg.vivarium.enabled {
-                put_in_cage(app, true);
+                put_in_cage(app, Some(&vivarium::startup::History::load()));
+            } else {
+                for ch in &app.chars {
+                    vivarium::startup::fallback(ch.startup_key.as_deref());
+                }
             }
             if std::env::args().any(|arg| arg == "--open-cage-library") {
                 if let Err(e) = app.library.open(&app.lang) {

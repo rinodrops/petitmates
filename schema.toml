@@ -23,6 +23,14 @@ type   = "bool"
 widget = "toggle"
 
 [[tabs.fields]]
+key      = "vivarium.restore_startup_placement"
+label    = { en = "Startup pet placement", ja = "起動時の個体の居場所" }
+type     = "bool"
+widget   = "toggle"
+sublabel = { en = "Restore last placement", ja = "終了時の状態を再現" }
+hint     = { en = "When off, match pets to the active cage.", ja = "オフのときはケージに合わせて自動で選択します。" }
+
+[[tabs.fields]]
 key    = "display.sprite_size"
 label  = { en = "Character size", ja = "キャラクターサイズ" }
 type   = "number"
