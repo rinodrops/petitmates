@@ -44,6 +44,8 @@ use crate::windows_wm::{self, ScreenInfo, WinInfo};
 // ---- Constants ----
 
 const WM_TRAY: u32 = WM_APP + 1;
+const IDM_LIBRARY: usize = 10;
+const IDM_SHOW_CAGE: usize = 11;
 const IDM_ABOUT: usize = 1;
 const IDM_EXIT: usize = 2;
 const IDM_ADD_BD: usize = 3;
@@ -191,6 +193,7 @@ struct CharState {
     /// Water-physics state; `Some` when character is in `Surface::WindowInterior`.
     aquatic: Option<crate::behavior::AquaticState>,
     pet_name: Option<String>,
+    startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
 }
 
@@ -203,6 +206,7 @@ fn next_pet(app: &AppState, species: &'static str) -> crate::user_config::Spawn 
 }
 
 struct AppState {
+    library: crate::vivarium::library::LibraryWindow,
     cage: Option<cage::Cage>,
     chars: Vec<CharState>,
     bd_assets: Rc<SpriteAssets>,
@@ -754,6 +758,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         drag_moved: false,
         aquatic: None,
         pet_name: None,
+        startup_key: None,
         pet_profile: None,
     }
 }
@@ -1089,6 +1094,10 @@ fn tick_all() {
 
         let si = windows_wm::screen_info();
 
+        if let Some(id) = app.library.requested() {
+            let result = cage::switch(app, id);
+            app.library.reply(result);
+        }
         if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars); }
 
         // Tiered window-list refresh.
@@ -1639,14 +1648,67 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         "Settings…"
                     });
                     let exit_str     = to_wide(if ja { "終了" } else { "Quit" });
-                    AppendMenuW(menu, MF_STRING, IDM_ADD_BD, add_bd_str.as_ptr());
-                    AppendMenuW(menu, MF_STRING, IDM_ADD_PT, add_pt_str.as_ptr());
-                    AppendMenuW(menu, MF_STRING, IDM_ADD_LG, add_lg_str.as_ptr());
+                    let pets=CreatePopupMenu();
+                    let cages=CreatePopupMenu();
+                    AppendMenuW(menu,MF_POPUP,pets as usize,to_wide(if ja {"ペット"} else {"Pets"}).as_ptr());
+                    AppendMenuW(menu,MF_POPUP,cages as usize,to_wide(if ja {"ケージ"} else {"Cage"}).as_ptr());
+                    AppendMenuW(pets, MF_STRING, IDM_ADD_BD, add_bd_str.as_ptr());
+                    AppendMenuW(pets, MF_STRING, IDM_ADD_PT, add_pt_str.as_ptr());
+                    AppendMenuW(pets, MF_STRING, IDM_ADD_LG, add_lg_str.as_ptr());
+                    AppendMenuW(pets, MF_SEPARATOR, 0, ptr::null());
                     let remove_flags = if char_count > 1 { MF_STRING } else { MF_STRING | MF_GRAYED };
-                    AppendMenuW(menu, remove_flags, IDM_REMOVE_CHAR, remove_str.as_ptr());
-                    AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                    AppendMenuW(menu, MF_STRING, cage::ENTER, to_wide(if ja { "120 cmの浅瀬・陸場に入れる" } else { "Move to 120 cm shoreline" }).as_ptr());
-                    AppendMenuW(menu, MF_STRING, cage::LEAVE, to_wide(if ja { "ケージからデスクトップに戻す" } else { "Return to Free Roam" }).as_ptr());
+                    AppendMenuW(pets, remove_flags, IDM_REMOVE_CHAR, remove_str.as_ptr());
+                    AppendMenuW(pets, MF_SEPARATOR, 0, ptr::null());
+                    AppendMenuW(
+                        pets,
+                        MF_STRING,
+                        cage::ENTER,
+                        to_wide(if ja {
+                            "ケージに入れる"
+                        } else {
+                            "Put in Vivarium"
+                        })
+                        .as_ptr(),
+                    );
+                    AppendMenuW(
+                        pets,
+                        MF_STRING,
+                        cage::LEAVE,
+                        to_wide(if ja {
+                            "デスクトップに出す"
+                        } else {
+                            "Return to Free Roam"
+                        })
+                        .as_ptr(),
+                    );
+                    let shown = APP.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .and_then(|app| app.cage.as_ref())
+                            .is_some_and(cage::Cage::visible)
+                    });
+                    AppendMenuW(
+                        cages,
+                        if shown { MF_CHECKED } else { MF_STRING },
+                        IDM_SHOW_CAGE,
+                        to_wide(if ja {
+                            "ケージを表示"
+                        } else {
+                            "Show Cage"
+                        })
+                        .as_ptr(),
+                    );
+                    AppendMenuW(
+                        cages,
+                        MF_STRING,
+                        IDM_LIBRARY,
+                        to_wide(if ja {
+                            "ケージ一覧…"
+                        } else {
+                            "Cage Library…"
+                        })
+                        .as_ptr(),
+                    );
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                     AppendMenuW(menu, MF_STRING,    IDM_SETTINGS, settings_str.as_ptr());
                     // Non-interactive info items: location + weather.
@@ -1682,9 +1744,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         };
                         let loc_str = to_wide(&loc_text);
                         let wx_str  = to_wide(&wx_text);
-                        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, loc_str.as_ptr());
-                        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wx_str.as_ptr());
+                        let weather=CreatePopupMenu();
+                        AppendMenuW(menu, MF_POPUP, weather as usize, to_wide(if ja {"天気"} else {"Weather"}).as_ptr());
+                        AppendMenuW(weather, MF_STRING | MF_GRAYED, 0, loc_str.as_ptr());
+                        AppendMenuW(weather, MF_STRING | MF_GRAYED, 0, wx_str.as_ptr());
                     }
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                     AppendMenuW(menu, MF_STRING,    IDM_ABOUT, about_str.as_ptr());
@@ -1696,6 +1759,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, ptr::null());
                     DestroyMenu(menu);
                 }
+                0
+            }
+            WM_COMMAND if matches!(wp & 0xffff, IDM_LIBRARY | IDM_SHOW_CAGE) => {
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        if wp & 0xffff == IDM_LIBRARY {
+                            if let Err(e) = app.library.open(&app.lang) {
+                                eprintln!("Cannot open cage library: {e}");
+                            }
+                        } else if let Some(c) = app.cage.as_mut() {
+                            c.toggle(&mut app.chars);
+                        }
+                    }
+                });
                 0
             }
             WM_COMMAND if matches!(wp & 0xffff, cage::ENTER | cage::LEAVE) => {
@@ -2056,7 +2133,7 @@ pub fn run() {
         // Create character windows. The first serves as the host for timer+tray.
         let si         = windows_wm::screen_info();
         let weather_handle = crate::weather::spawn(&user_cfg.weather);
-        let initial_chars: Vec<CharState> = user_cfg.startup_spawns().into_iter().map(|spawn| {
+        let initial_chars: Vec<CharState> = user_cfg.keyed_startup_spawns().into_iter().map(|(key, spawn)| {
             let (assets, config) = match spawn.species {
                 "pond_turtle" => (
                     windows_coated("pond_turtle", &pt_assets, pt_display_w, spawn.coat),
@@ -2069,6 +2146,7 @@ pub fn run() {
                 ),
             };
             let mut ch = spawn_char_hwnd(&si, assets, config, spawn.species);
+            ch.startup_key = Some(key);
             ch.pet_name = spawn.name;
             ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
             ch
@@ -2080,7 +2158,8 @@ pub fn run() {
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
-                cage: None,
+                cage: cage::Cage::open(),
+                library: Default::default(),
                 chars:     initial_chars,
                 bd_assets,
                 pt_assets,
@@ -2110,6 +2189,11 @@ pub fn run() {
             });
         });
 
+        APP.with(|cell| {
+            if let Some(app) = cell.borrow_mut().as_mut() {
+                cage::place_startup(app);
+            }
+        });
         add_tray_icon(host_hwnd, hinstance);
         SetTimer(host_hwnd, TIMER_TICK, 17, None);
 

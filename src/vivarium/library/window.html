@@ -1,0 +1,682 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+      }
+      #pm-cage-library {
+        --paper: light-dark(#fbfaf7, #252623);
+        --panel: light-dark(#fff, #30322e);
+        --ink: light-dark(#242a25, #f2f2eb);
+        --mut: light-dark(#56615b, #b3bab2);
+        --line: light-dark(#d8dcd5, #50554d);
+        --soft: light-dark(#e9ece6, #383e36);
+        --green: light-dark(#37614f, #acd6bc);
+        --on: light-dark(white, #132d21);
+        color: var(--ink);
+        font:
+          14px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Hiragino Sans",
+          "Yu Gothic UI",
+          sans-serif;
+      }
+      #pm-cage-library * {
+        box-sizing: border-box;
+      }
+      #pm-cage-library [hidden] {
+        display: none !important;
+      }
+      #pm-cage-library .shell {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+        background: var(--paper);
+      }
+      #pm-cage-library header,
+      #pm-cage-library footer,
+      #pm-cage-library .bar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      #pm-cage-library header {
+        padding: 17px 20px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+      }
+      #pm-cage-library h2 {
+        font-family: inherit;
+        font-weight: 600;
+        line-height: 1.3;
+        font-size: 18px;
+        margin: 0;
+      }
+      #pm-cage-library h3 {
+        margin: 0;
+        font-size: 16px;
+      }
+      #pm-cage-library button,
+      #pm-cage-library input,
+      #pm-cage-library select {
+        font: inherit;
+        color: inherit;
+      }
+      #pm-cage-library button {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      #pm-cage-library button:hover:not(:disabled) {
+        border-color: var(--green);
+      }
+      #pm-cage-library button:focus-visible,
+      #pm-cage-library input:focus-visible,
+      #pm-cage-library select:focus-visible {
+        outline: 2px solid var(--green);
+        outline-offset: 2px;
+      }
+      #pm-cage-library button:disabled {
+        opacity: 0.46;
+        cursor: default;
+      }
+      #pm-cage-library .primary {
+        background: var(--green);
+        color: var(--on);
+        border-color: var(--green);
+        font-weight: 600;
+      }
+      #pm-cage-library header button,
+      #pm-cage-library .bar > .sort {
+        margin-left: auto;
+      }
+      #pm-cage-library .bar {
+        padding: 16px 20px 12px;
+      }
+      #pm-cage-library .seg {
+        display: inline-flex;
+        max-width: 100%;
+        padding: 3px;
+        border-radius: 8px;
+        background: var(--soft);
+      }
+      #pm-cage-library .seg button {
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        padding: 4px 10px;
+        white-space: nowrap;
+        font-size: 13px;
+      }
+      #pm-cage-library .seg button[aria-pressed="true"] {
+        background: var(--panel);
+        font-weight: 600;
+        box-shadow: 0 1px 3px #0002;
+      }
+      #pm-cage-library .cards,
+      #pm-cage-library .templates {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+      #pm-cage-library .cards {
+        padding: 0 20px 18px;
+      }
+      #pm-cage-library .item {
+        min-width: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: var(--panel);
+      }
+      #pm-cage-library .item.chosen {
+        border-color: var(--green);
+        box-shadow: 0 0 0 1px var(--green);
+      }
+      #pm-cage-library .pick {
+        display: block;
+        width: 100%;
+        border: 0;
+        border-radius: 0;
+        text-align: left;
+        padding: 0;
+        background: transparent;
+      }
+      #pm-cage-library .pick:focus-visible {
+        outline-offset: -3px;
+      }
+      #pm-cage-library .scene {
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        height: 102px;
+        padding: 12px 8px;
+        background: linear-gradient(155deg, #dce9df, #bfd2c9);
+        overflow: hidden;
+      }
+      #pm-cage-library .scene.wood,
+      #pm-cage-library .scene.burrow {
+        background: linear-gradient(145deg, #eee6d8, #d8c6a4);
+      }
+      #pm-cage-library .scene.forest,
+      #pm-cage-library .scene.hides {
+        background: linear-gradient(145deg, #d9e4d6, #aebbaa);
+      }
+      #pm-cage-library .scene img {
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+        width: auto;
+        height: auto;
+        background-size: cover;
+        background-position: center 60%;
+        box-shadow: 0 2px 5px #28352d38;
+        border-radius: 3px;
+      }
+      #pm-cage-library .name {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 5px;
+        padding: 9px 10px 1px;
+        font-weight: 600;
+      }
+      #pm-cage-library .name span:first-child {
+        overflow-wrap: anywhere;
+      }
+      #pm-cage-library .active {
+        color: var(--green);
+        font-size: 11px;
+        white-space: nowrap;
+      }
+      #pm-cage-library .meta {
+        display: block;
+        padding: 0 10px 9px;
+        color: var(--mut);
+        font-size: 12px;
+      }
+      #pm-cage-library footer {
+        border-top: 1px solid var(--line);
+        padding: 11px 20px;
+        justify-content: space-between;
+        background: var(--panel);
+      }
+      #pm-cage-library .note {
+        color: var(--mut);
+        font-size: 13px;
+      }
+      #pm-cage-library .moves {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-top: 1px solid var(--line);
+        padding: 4px 8px;
+        cursor: grab;
+      }
+      #pm-cage-library .moves button {
+        padding: 1px 8px;
+      }
+      #pm-cage-library .over {
+        outline: 2px dashed var(--green);
+      }
+      #pm-cage-library .form {
+        padding: 18px 20px;
+      }
+      #pm-cage-library .fields {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin: 14px 0;
+      }
+      #pm-cage-library .fields label {
+        flex: 1;
+        min-width: 105px;
+        font-size: 13px;
+        color: var(--mut);
+      }
+      #pm-cage-library .fields label:first-child {
+        flex: 2;
+        min-width: 160px;
+      }
+      #pm-cage-library input,
+      #pm-cage-library select {
+        display: block;
+        margin-top: 4px;
+        background: var(--panel);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 8px;
+        width: 100%;
+      }
+      #pm-cage-library .templates button {
+        padding: 0;
+        overflow: hidden;
+      }
+      #pm-cage-library .templates button[aria-pressed="true"] {
+        border-color: var(--green);
+        box-shadow: 0 0 0 1px var(--green);
+      }
+      #pm-cage-library .templates .label {
+        display: block;
+        padding: 6px;
+      }
+      #pm-cage-library .formEnd {
+        display: flex;
+        justify-content: flex-end;
+        gap: 7px;
+      }
+      #pm-cage-library .empty {
+        grid-column: 1/-1;
+        text-align: center;
+        padding: 32px 0;
+        color: var(--mut);
+      }
+      @media (max-width: 650px) {
+        #pm-cage-library .cards {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        #pm-cage-library .bar,
+        #pm-cage-library header,
+        #pm-cage-library footer {
+          padding: 12px;
+        }
+        #pm-cage-library .cards {
+          padding: 0 12px 12px;
+        }
+      }
+      @media (max-width: 420px) {
+        #pm-cage-library .cards {
+          gap: 8px;
+        }
+        #pm-cage-library .scene {
+          height: 72px;
+          padding: 7px 4px;
+        }
+        #pm-cage-library .seg button {
+          padding: 6px 7px;
+        }
+        #pm-cage-library .name {
+          flex-wrap: wrap;
+        }
+        #pm-cage-library .templates {
+          gap: 6px;
+        }
+        #pm-cage-library .templates .label {
+          font-size: 12px;
+        }
+        #pm-cage-library .bar {
+          gap: 5px;
+        }
+      }
+      @media (pointer: coarse) {
+        #pm-cage-library button {
+          min-height: 44px;
+        }
+      }
+
+      #pm-cage-library .library {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+      }
+      #pm-cage-library footer {
+        margin-top: auto;
+      }
+      #pm-cage-library .scene img {
+        box-shadow: none;
+      }
+      #pm-cage-library .error {
+        color: light-dark(#982626, #ffc1b3);
+        padding: 0 20px;
+      }
+      #pm-cage-library .templates .scene {
+        height: 82px;
+      }
+      #pm-cage-library.mac header {
+        padding-left: 82px;
+      }
+      #pm-cage-library .seg {
+        flex-wrap: wrap;
+      }
+    </style>
+  </head>
+  <body id="pm-cage-library">
+    <main class="shell">
+      <header>
+        <h2 data-i="title"></h2>
+        <button class="primary new" data-i="new"></button>
+      </header>
+      <section class="library">
+        <div class="bar">
+          <div class="seg" role="group"></div>
+          <button class="sort"></button>
+        </div>
+        <div class="cards"></div>
+        <footer>
+          <span class="note" aria-live="polite"></span
+          ><button class="use primary" data-i="switch"></button>
+        </footer>
+      </section>
+      <form class="form" hidden>
+        <h3 data-i="newTitle"></h3>
+        <p data-i="template"></p>
+        <div class="templates"></div>
+        <div class="fields">
+          <label
+            ><span data-i="name"></span
+            ><input name="cageName" required maxlength="80" /></label
+          ><label
+            ><span data-i="width"></span
+            ><select name="width">
+              <option>45</option>
+              <option>60</option>
+              <option>90</option>
+              <option>120</option>
+            </select></label
+          ><label
+            ><span data-i="height"></span
+            ><input name="height" type="number" min="23" max="120" required
+          /></label>
+        </div>
+        <div class="formEnd">
+          <button class="cancel" type="button" data-i="cancel"></button
+          ><button type="submit" class="primary" data-i="create"></button>
+        </div>
+      </form>
+      <p class="error" role="alert" hidden></p>
+    </main>
+    <script>
+      const labels = {
+        title: ["ケージ一覧", "Cage Library"],
+        new: ["＋ 新規ケージ", "+ New Cage"],
+        switch: ["このケージに切り替える", "Switch to This Cage"],
+        newTitle: ["新しいケージ", "New Cage"],
+        template: ["ひな型", "Starting layout"],
+        name: ["ケージ名", "Cage name"],
+        width: ["幅（cm）", "Width (cm)"],
+        height: ["高さ（cm）", "Height (cm)"],
+        cancel: ["キャンセル", "Cancel"],
+        create: ["作成", "Create"],
+        all: ["すべて", "All"],
+        sort: ["並べ替え", "Reorder"],
+        done: ["並べ替えを完了", "Done"],
+        active: ["使用中", "In use"],
+        previous: ["前へ", "Earlier"],
+        next: ["後へ", "Later"],
+        empty: ["この幅のケージはまだありません", "No cages of this width yet"],
+        dry: ["砂地・流木", "Sand and driftwood"],
+        pond: ["浅瀬・陸場", "Pond and basking bank"],
+        shelters: ["頭骨とコルク", "Skulls and cork"],
+        copy: ["選択中の配置を複製", "Copy selected layout"],
+        moveHint: [
+          "ドラッグまたは「前へ」「後へ」で並べ替え",
+          "Drag cages or use Earlier and Later",
+        ],
+      };
+      const t = (k) => labels[k][window.japanese ? 0 : 1],
+        q = (s) => document.querySelector(s);
+      if (navigator.platform.includes("Mac"))
+        document.body.classList.add("mac");
+      document.documentElement.lang = window.japanese ? "ja" : "en";
+      document
+        .querySelectorAll("[data-i]")
+        .forEach((el) => (el.textContent = t(el.dataset.i)));
+      const send = (command) => window.ipc.postMessage(JSON.stringify(command));
+      const form = q(".form");
+      let presets = [];
+      let items = [],
+        active = null,
+        selected = null,
+        filter = 0,
+        sorting = false,
+        kind = "pond",
+        drag = null;
+      const visible = () => items.filter((c) => !filter || filter === c.w);
+      const current = () => items.find((c) => c.id === selected);
+      function node(tag, cls, text) {
+        const el = document.createElement(tag);
+        el.className = cls;
+        if (text) el.textContent = text;
+        return el;
+      }
+      function button(label, fn) {
+        const b = node("button", "", label);
+        b.type = "button";
+        b.onclick = fn;
+        return b;
+      }
+      function scene(cage) {
+        const box = node(
+          "span",
+          "scene " +
+            { dry: "wood", pond: "creek", shelters: "forest" }[cage.habitat],
+        );
+        const im = node("img", "");
+        im.src = cage.image;
+        im.alt = "";
+        im.draggable = false;
+        box.append(im);
+        return box;
+      }
+      function move(from, to) {
+        send({ action: "move", from, to, width: filter || null });
+      }
+      function render() {
+        const cards = q(".cards"),
+          segments = q(".seg");
+        cards.replaceChildren();
+        segments.replaceChildren();
+        const shown = visible();
+        if (!shown.some((c) => c.id === selected)) selected = shown[0]?.id;
+        for (const w of [
+          0,
+          ...new Set(
+            [45, 60, 90, 120, ...items.map((c) => c.w)].sort((a, b) => a - b),
+          ),
+        ]) {
+          const b = button(w ? w + " cm" : t("all"), () => {
+            filter = w;
+            render();
+            q(".seg [aria-pressed=true]").focus();
+          });
+          b.setAttribute("aria-pressed", w === filter);
+          segments.append(b);
+        }
+        for (const [index, c] of shown.entries()) {
+          const row = node(
+            "div",
+            "item" + (selected === c.id ? " chosen" : ""),
+          );
+          const pick = button("", () => {
+            selected = c.id;
+            render();
+            q(".chosen .pick").focus();
+          });
+          pick.className = "pick";
+          pick.setAttribute("aria-pressed", c.id === selected);
+          const name = node("span", "name");
+          name.append(node("span", "", c.name));
+          if (c.id === active)
+            name.append(node("span", "active", "● " + t("active")));
+          pick.append(
+            scene(c),
+            name,
+            node("span", "meta", c.w + " × " + c.h + " cm　" + t(c.habitat)),
+          );
+          row.append(pick);
+          if (sorting) {
+            row.draggable = true;
+            row.ondragstart = (e) => {
+              drag = c.id;
+              e.dataTransfer.setData("text/plain", String(c.id));
+              e.dataTransfer.effectAllowed = "move";
+            };
+            row.ondragover = (e) => {
+              if (drag !== null) {
+                e.preventDefault();
+                row.classList.add("over");
+              }
+            };
+            row.ondragleave = () => row.classList.remove("over");
+            row.ondrop = (e) => {
+              e.preventDefault();
+              row.classList.remove("over");
+              if (drag !== null && drag !== c.id) move(drag, c.id);
+              drag = null;
+            };
+            row.ondragend = () => {
+              drag = null;
+              document
+                .querySelectorAll(".over")
+                .forEach((el) => el.classList.remove("over"));
+            };
+            const bar = node("div", "moves");
+            bar.append(node("span", "note", "⠿"));
+            const controls = node("span", "");
+            for (const [step, key] of [
+              [-1, "previous"],
+              [1, "next"],
+            ]) {
+              const other = shown[index + step],
+                b = button(t(key), () => move(c.id, other.id));
+              b.disabled = !other;
+              b.setAttribute("aria-label", c.name + " " + t(key));
+              controls.append(b);
+            }
+            bar.append(controls);
+            row.append(bar);
+          }
+          cards.append(row);
+        }
+        if (!shown.length) cards.append(node("div", "empty", t("empty")));
+        q(".sort").textContent = t(sorting ? "done" : "sort");
+        q(".sort").setAttribute("aria-pressed", sorting);
+        q("footer .note").textContent = sorting
+          ? t("moveHint")
+          : shown.length +
+            (window.japanese ? " 件" : " cages") +
+            "　／　" +
+            t("active") +
+            " · " +
+            (items.find((c) => c.id === active)?.name || "");
+        q(".use").hidden = sorting;
+        q(".use").disabled = !selected || selected === active;
+      }
+      function templates() {
+        const container = q(".templates");
+        container.replaceChildren();
+        for (const habitat of ["pond", "dry", "shelters", "copy"]) {
+          const c =
+            habitat === "copy"
+              ? current()
+              : presets.find((c) => c.habitat === habitat);
+          if (!c) continue;
+          const b = button("", () => {
+            kind = habitat;
+            if (kind === "copy") {
+              form.elements.width.value = String(c.w);
+              form.elements.height.value = c.h;
+            }
+            templates();
+            q(".templates [aria-pressed=true]").focus();
+          });
+          b.append(scene(c), node("span", "label", t(habitat)));
+          b.setAttribute("aria-pressed", kind === habitat);
+          container.append(b);
+        }
+      }
+      q(".sort").onclick = () => {
+        sorting = !sorting;
+        render();
+      };
+      q(".use").onclick = () => {
+        q(".use").disabled = true;
+        send({ action: "switch", id: selected });
+      };
+      function showForm(open) {
+        q(".library").hidden = open;
+        form.hidden = !open;
+        q(".new").hidden = open;
+      }
+      q(".new").onclick = () => {
+        sorting = false;
+        kind = "pond";
+        if (!presets.length) send({ action: "templates" });
+        templates();
+        form.reset();
+        form.elements.width.replaceChildren(
+          ...[...new Set([45, 60, 90, 120, ...items.map((c) => c.w)])]
+            .sort((a, b) => a - b)
+            .map((w) => new Option(String(w), String(w))),
+        );
+        form.elements.width.value = String(filter || 90);
+        form.elements.height.value = "45";
+        showForm(true);
+        form.elements.cageName.focus();
+      };
+      q(".cancel").onclick = () => {
+        showForm(false);
+        q(".new").focus();
+        render();
+      };
+      form.onkeydown = (e) => {
+        if (e.key === "Escape") q(".cancel").click();
+      };
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        if (!form.elements.cageName.value.trim()) {
+          form.elements.cageName.value = "";
+          form.reportValidity();
+          return;
+        }
+        form.querySelector("[type=submit]").disabled = true;
+        send({
+          action: "create",
+          name: form.elements.cageName.value,
+          habitat: kind === "copy" ? current().habitat : kind,
+          copy: kind === "copy" ? selected : null,
+          width: Number(form.elements.width.value),
+          height: Number(form.elements.height.value),
+        });
+      };
+      window.updateLibrary = (data) => {
+        q(".error").hidden = !data.error;
+        q(".error").textContent = data.error || "";
+        form.querySelector("[type=submit]").disabled = false;
+        if (data.templates) {
+          presets = data.templates;
+          templates();
+        }
+        if (data.cages) {
+          items = data.cages;
+          active = data.active;
+          selected = data.created ?? data.selected ?? selected ?? active;
+        }
+        if (data.created) {
+          if (filter) filter = current().w;
+          showForm(false);
+        }
+        render();
+        if (data.created || data.selected) q(".chosen .pick")?.focus();
+      };
+      window.addEventListener("focus", () => {
+        if (items.length) send({ action: "ready" });
+      });
+      send({ action: "ready" });
+    </script>
+  </body>
+</html>

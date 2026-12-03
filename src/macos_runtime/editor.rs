@@ -675,6 +675,9 @@ impl Editor {
             v.setStringValue(&ns(s));
         }
     }
+    pub fn modified(&self) -> bool {
+        self.original != self.draft
+    }
     pub fn refresh(&mut self, parts: &vivarium::PartCatalog) {
         if self.rendered == self.draft {
             return;
@@ -1207,19 +1210,6 @@ pub fn up(app: &mut AppState) -> bool {
     app.editor
         .as_mut()
         .is_some_and(|ed| ed.drag.take().is_some())
-}
-
-pub fn backdrop(app: &mut AppState, tag: isize) {
-    if let (Some(ed), Some(v)) = (&mut app.editor, &mut app.vivarium) {
-        let Some(backdrop) = BACKDROPS.get(tag as usize) else {
-            return;
-        };
-        ed.bg_page = tag as usize / BG_PAGE_SIZE;
-        ed.draft.background = Some(backdrop.id.into());
-        ed.rebuild(&app._menu_handler, ed.preview.inner, &app.vivi_layout.parts);
-        v.layer_back = None;
-        v.dirty = true;
-    }
 }
 
 pub fn delete_focused(app: &mut AppState) -> bool {
