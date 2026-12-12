@@ -20,15 +20,17 @@ pub(super) struct Marker {
 // A selected root can be a user alias. Entries inside it must not redirect I/O.
 pub(super) fn checked(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     let mut path = root.to_path_buf();
-    for component in relative.components() {
+    let mut parts = relative.components().peekable();
+    while let Some(component) = parts.next() {
         let std::path::Component::Normal(name) = component else {
             return Err(invalid("Invalid library path"));
         };
         path.push(name);
-        if let Some(meta) = metadata(&path)? {
-            if path != root.join(relative) && !meta.is_dir() {
-                return Err(invalid("Expected a library directory"));
-            }
+        if let Some(meta) = metadata(&path)?
+            && parts.peek().is_some()
+            && !meta.is_dir()
+        {
+            return Err(invalid("Expected a library directory"));
         }
     }
     Ok(path)

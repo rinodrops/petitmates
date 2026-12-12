@@ -390,6 +390,7 @@ fn ensure_config(path: &Path) -> std::io::Result<()> {
 }
 
 /// Engine-written Vivarium geometry. Preserve comments and unrelated keys.
+#[cfg(target_os = "macos")]
 pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
     let Some(path) = user_config_path() else {
         return;
@@ -402,6 +403,7 @@ pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn patch_vivarium(path: &Path, edit: impl FnOnce(&mut toml_edit::Table)) -> std::io::Result<()> {
     ensure_config(path)?;
     let src = std::fs::read_to_string(path)?;
@@ -784,8 +786,14 @@ fn open_path_in_editor(path: &Path) {
         let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // The path is absolute and NUL-terminated. No shell command is constructed.
         let result = unsafe {
-            ShellExecuteW(ptr::null_mut(), windows_sys::w!("open"), file.as_ptr(),
-                          ptr::null(), ptr::null(), SW_SHOWNORMAL)
+            ShellExecuteW(
+                ptr::null_mut(),
+                windows_sys::w!("open"),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
         };
         if result as isize <= 32 {
             eprintln!("[user_config] Cannot open the default editor: {}", result as isize);
