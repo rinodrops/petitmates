@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use super::occupancy;
 use super::{InnerRect, MIN_LOGICAL_H, MIN_LOGICAL_W, WALL_GLASS_W, inner_rect};
 
-pub use occupancy::{Occupancy, push_out_blocked};
+pub use occupancy::Occupancy;
 
 const BUILTIN_ASSEMBLY: &str = include_str!("../../assets/vivarium/assembly.toml");
 const SOIL_TOML: &str = include_str!("../../assets/vivarium/prop/soil01/part.toml");

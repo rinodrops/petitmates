@@ -68,12 +68,14 @@ struct Grab {
     moved: bool,
 }
 
+type LitSprite = (Rc<[u8]>, DragLight, Rc<[u8]>);
+
 #[derive(Default)]
 pub struct ResidentDrag {
     poses: Vec<ResidentPose>,
     pub hover: Option<usize>,
     grab: Option<Grab>,
-    lit: Option<(Rc<[u8]>, DragLight, Rc<[u8]>)>,
+    lit: Option<LitSprite>,
 }
 
 impl ResidentDrag {

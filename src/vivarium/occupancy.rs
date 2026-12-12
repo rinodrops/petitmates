@@ -12,29 +12,33 @@ pub struct Occupancy {
     pub origin_y: i32,
     pub w: u32,
     pub h: u32,
-    /// 1 = hole-filled solid.
+    /// Runtime movement only needs the skyline after the walk surface is built.
+    #[cfg(test)]
     cells: Vec<u8>,
     /// Topmost solid y per column (`h` = empty).
     skyline: Vec<u32>,
 }
 
 impl Occupancy {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn empty() -> Self {
         Self {
             origin_x: 0,
             origin_y: 0,
             w: 0,
             h: 0,
+            #[cfg(test)]
             cells: Vec::new(),
             skyline: Vec::new(),
         }
     }
 
+    #[cfg(test)]
     fn idx(&self, x: u32, y: u32) -> usize {
         (y * self.w + x) as usize
     }
 
+    #[cfg(test)]
     pub fn filled_at(&self, x: f64, y: f64) -> bool {
         if self.w == 0 || self.h == 0 {
             return false;
@@ -72,6 +76,7 @@ impl Occupancy {
     }
 
     /// Standing on the ridge is allowed; the interior below it is not.
+    #[cfg(test)]
     pub fn blocks_foot(&self, x: f64, y: f64) -> bool {
         let Some(top) = self.skyline_y(x) else {
             return false;
@@ -80,6 +85,7 @@ impl Occupancy {
     }
 }
 
+#[cfg(test)]
 pub fn push_out_blocked(x: f64, y: f64, occ: &Occupancy) -> f64 {
     if !occ.blocks_foot(x, y) {
         return x;
@@ -140,6 +146,7 @@ pub fn build_occupancy(
         origin_y: inner.y as i32,
         w,
         h,
+        #[cfg(test)]
         cells: raw,
         skyline,
     }

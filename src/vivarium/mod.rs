@@ -20,11 +20,9 @@ pub use compose::{
     static_layers, Framebuffer, MateBlit,
 };
 
-#[cfg(windows)]
-pub use compose::bgra_premul_to_rgba;
 #[allow(unused_imports)]
 pub use layout::{
-    load_part_catalog, push_out_blocked, resolve_layout, snap_angle_id, AngleId, AssemblyConfig,
+    load_part_catalog, resolve_layout, snap_angle_id, AngleId, AssemblyConfig,
     FloorKind, HAnchor, Layer, LayoutConfig, LayoutLoader, Occupancy, PartCatalog, PlacedInstance,
     Pose, WaterSpec,
 };
@@ -57,16 +55,6 @@ pub enum ZOrder {
     #[default]
     Normal,
     Front,
-}
-
-impl ZOrder {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::Normal => "normal",
-            Self::Front => "front",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -243,6 +231,7 @@ pub struct Floor {
     pub angle_id: AngleId,
 }
 
+#[cfg(test)]
 impl Floor {
     pub fn right(&self) -> f64 {
         self.x + self.w

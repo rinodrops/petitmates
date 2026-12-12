@@ -3190,10 +3190,10 @@ fn tick_char(
                 let was_resting = aq.resting;
                 if aq.resting {
                     let wake_p = (cfg.water.wake_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(wake_p) { aq.resting = false; }
+                    if rng.random_bool(wake_p) { aq.resting = false; }
                 } else if *y_local > win.h - cfg.water.thigmotaxis_margin {
                     let rest_p = (cfg.water.rest_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(rest_p) { aq.resting = true; }
+                    if rng.random_bool(rest_p) { aq.resting = true; }
                 }
                 // Flip animation state when rest/swim mode changes.
                 if was_resting != aq.resting {
@@ -3213,7 +3213,7 @@ fn tick_char(
                         let exit_prob = (cfg.water.exit_prob_per_sec * (1.0 - wa) * dt).clamp(0.0, 1.0);
                         let side = if xl < win.w / 2.0 { Side::Left } else { Side::Right };
                         let corner_x = match side { Side::Left => 0.0, Side::Right => win.w };
-                        if (xl - corner_x).abs() < sprite_size && rng.gen_bool(exit_prob) {
+                        if (xl - corner_x).abs() < sprite_size && rng.random_bool(exit_prob) {
                             ch.surface = Surface::WindowUpperCorner { win_id: eid, side };
                             ch.aquatic = None;
                             ch.anim_state = State::CornerTransitionFront {
