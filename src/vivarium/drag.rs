@@ -15,6 +15,28 @@ pub struct ResidentPose {
     pub foot_x: f64,
 }
 
+/// Inputs that can change the visible pixels of an otherwise static layered window.
+/// Keep the Rc alive so pointer identity cannot be reused by a different sprite.
+#[cfg(any(windows, test))]
+pub(crate) struct Presented {
+    pub origin: (i32, i32),
+    pub light: DragLight,
+    pub poses: Vec<ResidentPose>,
+}
+
+#[cfg(any(windows, test))]
+impl Presented {
+    pub fn matches(&self, origin: (i32, i32), light: DragLight, poses: &[ResidentPose]) -> bool {
+        self.origin == origin
+            && self.light == light
+            && self.poses.len() == poses.len()
+            && self.poses.iter().zip(poses).all(|(a, b)| {
+                (a.x, a.y, a.w, a.h, a.behind) == (b.x, b.y, b.w, b.h, b.behind)
+                    && Rc::ptr_eq(&a.rgba, &b.rgba)
+            })
+    }
+}
+
 impl ResidentPose {
     pub fn blit(&self) -> MateBlit<'_> {
         MateBlit {
@@ -211,6 +233,27 @@ impl ResidentDrag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn presentation_invalidates_on_position_light_sprite_and_occlusion_changes() {
+        let mut poses = vec![pose(1, false), pose(2, true)];
+        let frame = Presented {
+            origin: (0, 0),
+            light: DragLight::Off,
+            poses: poses.clone(),
+        };
+        assert!(frame.matches((0, 0), DragLight::Off, &poses));
+        assert!(!frame.matches((1, 0), DragLight::Off, &poses));
+        assert!(!frame.matches((0, 0), DragLight::Hover, &poses));
+        assert!(!frame.matches((0, 0), DragLight::Off, &poses[..1]));
+        poses[0].behind = true;
+        assert!(!frame.matches((0, 0), DragLight::Off, &poses));
+        poses[0].behind = false;
+        poses[0].x += 1;
+        assert!(!frame.matches((0, 0), DragLight::Off, &poses));
+        poses[0] = pose(1, false);
+        assert!(!frame.matches((0, 0), DragLight::Off, &poses));
+    }
+
     fn pose(id: usize, behind: bool) -> ResidentPose {
         ResidentPose {
             id,

@@ -844,6 +844,28 @@ mod tests {
     }
 
     #[test]
+    fn static_cage_pixels_are_time_independent_but_water_is_live() {
+        use crate::vivarium::{LayoutLoader, habitat::Habitat};
+        for habitat in [Habitat::Dry, Habitat::Pond] {
+            let cfg = VivariumConfig { habitat, display_scale: 0.5, ..Default::default() };
+            let look = LookConfig::default();
+            let mut loader = LayoutLoader::preset(habitat);
+            let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+            let (mut back, glass) = static_layers(&cfg, &look);
+            let (props, shelter, front) = bake_prop_layers(&cfg, &cage, &loader.parts);
+            over_layer(&mut back, &props);
+            let frame = |time| {
+                let fb = composite_layers(
+                    &cfg, &look, &back, &glass, shelter.as_ref(), &front, &cage,
+                    &[], time, DragLight::Off,
+                );
+                rgba_to_bgra_premul(&fb.rgba)
+            };
+            assert_eq!(frame(0.) == frame(1.), cage.water_alpha == 0);
+        }
+    }
+
+    #[test]
     fn compose_fills_pixels() {
         let cfg = VivariumConfig::default();
         let fb = compose_default(&cfg, &LookConfig::default(), &[]);

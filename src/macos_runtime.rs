@@ -60,82 +60,7 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-// ---- Surface helpers ----
-
-/// Returns the CGWindowID of the window this surface is anchored to, if any.
-fn surface_host_win_id(surface: &Surface) -> Option<u32> {
-    match surface {
-        Surface::WindowTop { win_id, .. }
-        | Surface::WindowWall { win_id, .. }
-        | Surface::WindowUpperCorner { win_id, .. }
-        | Surface::WindowBottom { win_id, .. }
-        | Surface::WindowInterior { win_id, .. } => Some(*win_id),
-        _ => None,
-    }
-}
-
-// ---- Window-list tiered cache ----
-
-/// Reusable window-list buffer with a countdown-based refresh schedule.
-///
-/// The refresh interval is set after each full enumeration based on how close
-/// any character is to a window:
-///
-/// - **IMMEDIATE** (1 tick): any character is in a dynamic state
-///   (Falling, JumpRunup) — need fresh surface data every tick.
-/// - **HIGH_FREQ** (5 ticks): a character is on a window surface
-///   or within `attract_dist` of one — keep data reasonably fresh while
-///   window dragging / scrolling occurs. Wall-clock time depends on the
-///   configured tick rate (about 170 ms at 30 fps).
-/// - **LOW_FREQ** (150 ticks ≈ 15 s): all characters are on the Desktop
-///   with no windows nearby — window positions rarely change in this state.
-struct WinListCache {
-    wins: Vec<WinInfo>,
-    /// Remaining ticks before the next full enumeration.
-    ticks_until_refresh: u32,
-}
-
-impl WinListCache {
-    fn new() -> Self {
-        Self { wins: Vec::new(), ticks_until_refresh: 0 }
-    }
-}
-
-const WIN_CACHE_IMMEDIATE: u32 = 1;
-const WIN_CACHE_HIGH_FREQ: u32 = 5;
-const WIN_CACHE_LOW_FREQ: u32 = 150;
-
-/// Determines the next refresh interval based on character states and
-/// proximity to windows.
-fn next_refresh_interval(chars: &[CharState], wins: &[WinInfo], attract_dist: f64) -> u32 {
-    use crate::behavior::State;
-    for ch in chars {
-        // Dynamic states require a fresh window list every tick.
-        if matches!(&ch.anim_state, State::Falling { .. } | State::JumpRunup { .. }) {
-            return WIN_CACHE_IMMEDIATE;
-        }
-        // Characters on a window surface need high-frequency refresh so that
-        // the rendered position tracks window movement within a few ticks.
-        if surface_host_win_id(&ch.surface).is_some() {
-            return WIN_CACHE_HIGH_FREQ;
-        }
-    }
-    // Desktop characters: check proximity to any window.
-    for ch in chars {
-        if let Surface::Desktop { x } = &ch.surface {
-            for win in wins {
-                let dist_r = win.x - x;
-                let dist_l = x - win.right();
-                if (dist_r >= 0.0 && dist_r < attract_dist)
-                    || (dist_l >= 0.0 && dist_l < attract_dist)
-                {
-                    return WIN_CACHE_HIGH_FREQ;
-                }
-            }
-        }
-    }
-    WIN_CACHE_LOW_FREQ
-}
+use crate::window_tracking::{WinListCache, next_refresh_interval, surface_host_win_id};
 
 // ---- Per-character state ----
 
@@ -887,6 +812,7 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
     let sy = v.cage_size.1 as f64 / h as f64;
     v.residents.move_to(v.resident_point(mouse), inner, sx, sy);
     let preferred = v.residents.held_foot_x(sx).unwrap_or(logical.0 + offset);
+    let was_inside = !carry.moved || carry.inside();
     carry.update(&v.cfg, &layout, ch.species, logical, visible, preferred);
     v.transfer = Some(carry);
     v.resident_dirty = true;
@@ -906,6 +832,10 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
     } else {
         let size = ch.assets.size(&sr.name, sr.mirror);
         let si = macos_wm::screen_info_raw_full();
+        if was_inside {
+            macos_wm::list_windows_into(&mut app.win_cache.wins, &si);
+        }
+        app.win_cache.ticks_until_refresh = 0;
         ch.char_pos = carry.origin_at((mouse.x, si.height - mouse.y), size);
         swap_sprite(
             &ch.image_view,
@@ -3610,13 +3540,22 @@ fn tick() {
                 .map(|ch| ch.config.lock().unwrap().current.jump.climb_attract_dist)
                 .unwrap_or(600.0);
             app.win_cache.ticks_until_refresh =
-                next_refresh_interval(&app.chars, &app.win_cache.wins, attract_dist);
+                next_refresh_interval(
+                    app.chars.iter().filter(|ch| ch.affiliation == Affiliation::Desktop)
+                        .map(|ch| (&ch.anim_state, &ch.surface)),
+                    &app.win_cache.wins,
+                    attract_dist,
+                    5,
+                );
         } else {
             app.win_cache.ticks_until_refresh -= 1;
             // Per-tick host-window update: refresh the cached entry for each
             // character's host window so rendering tracks window movement within
             // the high-frequency interval.
             for i in 0..app.chars.len() {
+                if app.chars[i].affiliation == Affiliation::Vivarium {
+                    continue;
+                }
                 if let Some(host_id) = surface_host_win_id(&app.chars[i].surface) {
                     match macos_wm::host_win_info(host_id) {
                         Some(fresh) => {
@@ -4021,7 +3960,7 @@ pub fn run() {
             lang: lang,
             weather: weather_handle,
             weather_cfg: user_cfg.weather,
-            win_cache: WinListCache::new(),
+            win_cache: WinListCache::default(),
             tick_rate_ac: user_cfg.display.tick_rate_ac.max(1),
             tick_rate_battery: user_cfg.display.tick_rate_battery.max(1),
             tick_rate: if crate::power::on_ac_power() {
