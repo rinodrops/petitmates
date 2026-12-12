@@ -127,16 +127,44 @@ fn apply(
         profiles::apply(root, f, map, key, v)
     }
 }
-impl Engine {
-    pub fn run(
-        &mut self,
-        root: &Path,
-        folder: &Path,
-        req: &Request,
-        assets: &BTreeSet<String>,
-        ja: bool,
-        mut validate_active: impl FnMut(&SavedCage) -> io::Result<()>,
-    ) -> io::Result<Outcome> {
+/// Immutable remote work. Never hold the local library lock while reading history.
+#[derive(Default)]
+struct Index {
+    graph: History,
+    heads: BTreeMap<String, BTreeSet<Uuid>>,
+    seen: BTreeMap<Uuid, String>,
+}
+
+impl Index {
+    fn read(folder: &Path, library: Uuid) -> io::Result<Self> {
+        let graph = exchange::history(folder, library)?;
+        let heads = graph.heads()?;
+        let mut seen = BTreeMap::new();
+        for (id, r) in &graph.revisions {
+            seen.insert(*id, fingerprint(&serde_json::to_vec(r)?));
+        }
+        Ok(Self { graph, heads, seen })
+    }
+}
+
+pub(super) struct Scan {
+    folder: PathBuf,
+    marker: Option<Uuid>,
+    modified: Option<SystemTime>,
+    index: io::Result<Index>,
+}
+
+fn modified(folder: &Path) -> io::Result<Option<SystemTime>> {
+    match fs::symlink_metadata(folder.join("revisions")) {
+        Ok(meta) if meta.is_dir() => meta.modified().map(Some),
+        Ok(_) => Err(invalid("Expected a revision directory")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl Scan {
+    pub fn read(root: &Path, folder: &Path) -> io::Result<Self> {
         let folder = folder.canonicalize()?;
         let local = root.canonicalize()?;
         if folder.starts_with(&local) || local.starts_with(&folder) {
@@ -145,6 +173,66 @@ impl Engine {
             ));
         }
         let marker = exchange::marker(&folder)?;
+        let modified = modified(&folder)?;
+        // Recovery may complete a partial history. Defer index errors until after replay.
+        let index = match marker {
+            Some(id) => Index::read(&folder, id),
+            None => Ok(Index::default()),
+        };
+        Ok(Self {
+            folder,
+            marker,
+            modified,
+            index,
+        })
+    }
+
+    pub fn current(&self, folder: &Path) -> io::Result<bool> {
+        if self.folder != folder.canonicalize()? || self.marker != exchange::marker(&self.folder)? {
+            return Err(invalid(
+                "Library changed during refresh. Check the connection and retry.",
+            ));
+        }
+        Ok(self.modified == modified(&self.folder)?)
+    }
+}
+
+impl Engine {
+    #[cfg(test)]
+    pub fn run(
+        &mut self,
+        root: &Path,
+        folder: &Path,
+        req: &Request,
+        assets: &BTreeSet<String>,
+        ja: bool,
+        validate_active: impl FnMut(&SavedCage) -> io::Result<()>,
+    ) -> io::Result<Outcome> {
+        self.apply_scan(
+            root,
+            Scan::read(root, folder)?,
+            req,
+            assets,
+            ja,
+            validate_active,
+        )
+    }
+
+    pub fn apply_scan(
+        &mut self,
+        root: &Path,
+        scan: Scan,
+        req: &Request,
+        assets: &BTreeSet<String>,
+        ja: bool,
+        mut validate_active: impl FnMut(&SavedCage) -> io::Result<()>,
+    ) -> io::Result<Outcome> {
+        let Scan {
+            folder,
+            marker,
+            mut index,
+            ..
+        } = scan;
         let links_path = Path::new("device-sync/connections.json");
         let mut links: BTreeMap<PathBuf, Uuid> =
             exchange::optional(&root.join(links_path), LOCAL_LIMIT)?.unwrap_or_default();
@@ -185,6 +273,8 @@ impl Engine {
             }
             active = j.active;
             j.replay(root, &folder, &journal_path)?;
+            // A recovered journal can publish revisions missing from the snapshot.
+            index = Index::read(&folder, lib);
         }
         let mut files = Files::default();
         let mut state: State = files
@@ -197,12 +287,11 @@ impl Engine {
         }
         let mut snap = cages::snapshot(root, &mut files, &mut state.bindings)?;
         profiles::snapshot(root, &mut files, &mut state.bindings, &mut snap.records)?;
-        let mut graph = exchange::history(&folder, lib)?;
-        let heads = graph.heads()?;
-        let mut seen = BTreeMap::new();
-        for (id, r) in &graph.revisions {
-            seen.insert(*id, fingerprint(&serde_json::to_vec(r)?));
-        }
+        let Index {
+            mut graph,
+            heads,
+            mut seen,
+        } = index?;
         if state
             .seen
             .iter()
