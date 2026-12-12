@@ -388,10 +388,10 @@ impl Engine {
             let editing_profiles =
                 req.settings_open && !key.starts_with("cage/") && key != "order/cages";
             let mut local = snap.records.get(&key).cloned();
-            if let Some(extra) = copies.remove(&key) {
-                if let Some(list) = local.as_mut().and_then(Value::as_array_mut) {
-                    list.extend(extra);
-                }
+            if let Some(extra) = copies.remove(&key)
+                && let Some(list) = local.as_mut().and_then(Value::as_array_mut)
+            {
+                list.extend(extra);
             }
             let base = state.base.get(&key).copied();
             let mut tips = heads.get(&key).cloned().unwrap_or_default();
@@ -437,10 +437,10 @@ impl Engine {
                     && !(tips.len() == 1 && pristine(&key, local.as_ref(), assets))
             };
             if publish {
-                if key.starts_with("cage/") {
-                    if let Some(v) = &proposal {
-                        SavedCage::parse(v, assets)?;
-                    }
+                if key.starts_with("cage/")
+                    && let Some(v) = &proposal
+                {
+                    SavedCage::parse(v, assets)?;
                 }
                 let id = revision(
                     lib,

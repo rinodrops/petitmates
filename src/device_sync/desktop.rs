@@ -209,6 +209,12 @@ impl Desktop {
                 pending.refresh_id = None;
             }
         }
+        // Settings checks the timestamp even while a remote volume is slow.
+        if let Some(host) = &mut self.host
+            && let Err(e) = host.publish(&self.view, lang == "ja", false)
+        {
+            eprintln!("[device_sync] Cannot publish Settings status: {e}");
+        }
         // Only one scan can be in flight. Keep panel requests and monitor changes
         // queued until completion, then sample current occupants and editor state.
         let (mut request, mut refresh_id, ready) = if let Some(pending) = &self.pending {
@@ -225,23 +231,19 @@ impl Desktop {
             (self.window.request_line(), None, None)
         };
         if ready.is_none()
+            && request.is_none()
             && let Some(host) = &mut self.host
         {
-            if let Err(e) = host.publish(&self.view, lang == "ja", false) {
-                eprintln!("[device_sync] Cannot publish Settings status: {e}");
-            }
-            if request.is_none() {
-                match host.next(&self.view) {
-                    Ok(Some((id, Action::Open))) => {
-                        host.finish(id, self.window.open_panel(lang, "--sync-status"))
-                    }
-                    Ok(Some((id, Action::Sync))) => {
-                        refresh_id = Some(id);
-                        request = Some(json!({"action":"refresh"}).to_string());
-                    }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("[device_sync] Cannot read Settings request: {e}"),
+            match host.next(&self.view) {
+                Ok(Some((id, Action::Open))) => {
+                    host.finish(id, self.window.open_panel(lang, "--sync-status"))
                 }
+                Ok(Some((id, Action::Sync))) => {
+                    refresh_id = Some(id);
+                    request = Some(json!({"action":"refresh"}).to_string());
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("[device_sync] Cannot read Settings request: {e}"),
             }
         }
         let root = self.root.as_ref()?;
