@@ -134,7 +134,7 @@
         return b;
       }
       const species = {
-        cage: t("Cage", "ケージ"),
+        cage: t("Vivarium", "ケージ"),
         bearded_dragon: t("Bearded dragon", "フトアゴ"),
         leopard_gecko: t("Leopard gecko", "レオパ"),
         pond_turtle: t("Pond turtle", "クサガメ"),
@@ -158,7 +158,7 @@
         el(
           "p",
           t(
-            "Review the saved cages and named pets before connecting. Each device keeps its current cage and residents.",
+            "Review the saved vivariums and named pets before connecting. Each device keeps its current vivarium and residents.",
             "接続前に、保存したケージと名前付き個体を確認してください。選択中のケージと住民の居場所は各端末で維持します。",
           ),
         );
@@ -280,7 +280,7 @@
           el(
             "p",
             t(
-              "An update is available for the current cage.",
+              "An update is available for the current vivarium.",
               "表示中のケージに更新があります。",
             ),
             a,
@@ -295,7 +295,7 @@
             "p",
             r.kind === "switch"
               ? t(
-                  "Select another cage before applying this deletion.",
+                  "Select another vivarium before applying this deletion.",
                   "別のケージを選ぶと削除を適用できます。",
                 )
               : t(

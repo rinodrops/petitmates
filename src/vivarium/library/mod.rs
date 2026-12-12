@@ -38,7 +38,7 @@ impl Cage {
         if !(super::MIN_LOGICAL_W..=super::MAX_LOGICAL_W).contains(&self.width)
             || !(super::MIN_LOGICAL_H..=super::MAX_LOGICAL_H).contains(&self.height)
         {
-            return Err(io::Error::other("Invalid saved cage dimensions"));
+            return Err(io::Error::other("Invalid saved vivarium dimensions"));
         }
         let layout = LayoutLoader::saved(self.path()?, self.habitat)?;
         cfg.habitat = self.habitat;
@@ -146,7 +146,7 @@ impl Library {
         self.cages
             .iter()
             .find(|c| c.id == id)
-            .ok_or_else(|| io::Error::other("Cage not found"))
+            .ok_or_else(|| io::Error::other("Vivarium not found"))
     }
     pub fn load_active(cfg: &mut VivariumConfig) -> Result<LayoutLoader> {
         let library = Self::read()?;
@@ -170,7 +170,7 @@ impl Library {
                     .cages
                     .iter_mut()
                     .find(|c| c.id == id)
-                    .ok_or_else(|| io::Error::other("Missing active cage"))?;
+                    .ok_or_else(|| io::Error::other("Missing active vivarium"))?;
                 cage.width = w;
                 cage.height = h;
                 Ok(())
@@ -191,7 +191,7 @@ impl Library {
             || !(30..=180).contains(&width)
             || !(23..=120).contains(&height)
         {
-            return Err(io::Error::other("Invalid cage name or dimensions"));
+            return Err(io::Error::other("Invalid vivarium name or dimensions"));
         }
         store(
             |lib| {
@@ -232,7 +232,7 @@ impl Library {
             slots
                 .iter()
                 .position(|&i| self.cages[i].id == id)
-                .ok_or_else(|| io::Error::other("Cage ordering has changed"))
+                .ok_or_else(|| io::Error::other("Vivarium ordering has changed"))
         };
         let (from, to) = (position(from)?, position(to)?);
         // Rotate only the matching slots, leaving intervening widths in place.
@@ -330,7 +330,7 @@ fn missing_foot(lang: &str, pet: &str) -> io::Error {
     io::Error::other(if lang == "ja" {
         format!("{pet}が乗れる足場がありません。現在のケージを使い続けます。")
     } else {
-        format!("There is no usable foothold for {pet}. The current cage remains active.")
+        format!("There is no usable foothold for {pet}. The current vivarium remains active.")
     })
 }
 

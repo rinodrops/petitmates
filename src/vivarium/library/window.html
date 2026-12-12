@@ -401,12 +401,12 @@
     </main>
     <script>
       const labels = {
-        title: ["ケージ一覧", "Cage Library"],
-        new: ["＋ 新規ケージ", "+ New Cage"],
-        switch: ["このケージに切り替える", "Switch to This Cage"],
-        newTitle: ["新しいケージ", "New Cage"],
+        title: ["ケージ一覧", "Vivarium Library"],
+        new: ["＋ 新しいケージ", "+ New Vivarium"],
+        switch: ["このケージに切り替える", "Switch to This Vivarium"],
+        newTitle: ["新しいケージ", "New Vivarium"],
         template: ["ひな型", "Starting layout"],
-        name: ["ケージ名", "Cage name"],
+        name: ["ケージ名", "Vivarium name"],
         width: ["幅（cm）", "Width (cm)"],
         height: ["高さ（cm）", "Height (cm)"],
         cancel: ["キャンセル", "Cancel"],
@@ -417,14 +417,14 @@
         active: ["使用中", "In use"],
         previous: ["前へ", "Earlier"],
         next: ["後へ", "Later"],
-        empty: ["この幅のケージはまだありません", "No cages of this width yet"],
+        empty: ["この幅のケージはまだありません", "No vivariums of this width yet"],
         dry: ["砂地・流木", "Sand and driftwood"],
         pond: ["浅瀬・陸場", "Pond and basking bank"],
         shelters: ["頭骨とコルク", "Skulls and cork"],
         copy: ["選択中の配置を複製", "Copy selected layout"],
         moveHint: [
           "ドラッグまたは「前へ」「後へ」で並べ替え",
-          "Drag cages or use Earlier and Later",
+          "Drag vivariums or use Earlier and Later",
         ],
       };
       const t = (k) => labels[k][window.japanese ? 0 : 1],
@@ -568,7 +568,7 @@
         q("footer .note").textContent = sorting
           ? t("moveHint")
           : shown.length +
-            (window.japanese ? " 件" : " cages") +
+            (window.japanese ? " 件" : shown.length === 1 ? " vivarium" : " vivariums") +
             "　／　" +
             t("active") +
             " · " +

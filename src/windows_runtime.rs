@@ -13,6 +13,7 @@
 use rand::{Rng, SeedableRng};
 mod cage;
 mod pointer;
+mod pet_menu;
 use crate::drag_light::DragLight;
 
 use std::cell::RefCell;
@@ -49,16 +50,13 @@ const IDM_SHOW_CAGE: usize = 11;
 const IDM_ABOUT: usize = 1;
 const IDM_EXIT: usize = 2;
 const IDM_ADD_BD: usize = 3;
-const IDM_REMOVE_CHAR: usize = 4;
 const IDM_ADD_PT: usize = 5;
 const IDM_SETTINGS: usize = 6;
 const IDM_ADD_LG: usize = 7;
 const TIMER_TICK: usize = 1;
 /// Base command ID for debug trigger menu items (reserves 100–199).
 const IDM_DEBUG_BASE: usize = 100;
-/// Command ID for the debug "Remove This Character" menu item.
-const IDM_DEBUG_REMOVE: usize = 200;
-/// Custom window message: deferred character removal (wp = char index).
+/// Deferred character removal (wp is the stable runtime pet ID).
 /// Posted to a SURVIVING character's hwnd so the destruction happens outside
 /// any TrackPopupMenu call stack, avoiding re-entrancy issues.
 const WM_APP_REMOVE_CHAR: u32 = WM_APP + 2;
@@ -99,6 +97,7 @@ fn is_dark_mode() -> bool {
 use crate::window_tracking::{WinListCache, next_refresh_interval, surface_host_win_id};
 
 struct CharState {
+    menu_id: usize,
     dpi: u32,
     species: &'static str,
     occupant: Option<cage::Occupant>,
@@ -163,7 +162,7 @@ struct AppState {
     bd_config: SharedConfig,
     pt_config: SharedConfig,
     lg_config: SharedConfig,
-    /// Character index whose debug menu is currently being shown.
+    /// Runtime ID of the pet whose debug menu is currently being shown.
     debug_menu_char: usize,
     /// Target states stored between menu construction and WM_COMMAND dispatch.
     debug_menu_targets: Vec<State>,
@@ -712,6 +711,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         snap_highlight: false,
         drag_moved: false,
         aquatic: None,
+        menu_id: crate::vivarium::pet_menu::new_id(),
         pet_name: None,
         startup_key: None,
         pet_profile: None,
@@ -1503,17 +1503,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 SetCapture(hwnd);
                 0
             }
-            // Alt+Ctrl+right-click: show debug context menu for this character.
-            // Ctrl is already required by WM_NCHITTEST to deliver the click here.
+            // Adding Alt to the individual menu gesture opens the behavior debugger.
             WM_RBUTTONDOWN => {
                 let alt = GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000 != 0;
-                if !alt { return 0; }
+                if GetAsyncKeyState(VK_CONTROL as i32) >= 0 { return 0; }
+                if !alt {
+                    pet_menu::individual(hwnd, hwnd, false);
+                    return 0;
+                }
 
                 struct MenuInfo {
                     header: String,
                     outing_str: String,
                     target_labels: Vec<String>,
-                    can_remove: bool,
                 }
 
                 let result = APP.with(|cell| -> Option<MenuInfo> {
@@ -1543,9 +1545,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     if targets.is_empty() { return None; }
 
                     let labels: Vec<String> = targets.iter().map(|t| t.label.clone()).collect();
-                    app.debug_menu_char    = idx;
+                    app.debug_menu_char = ch.menu_id;
                     app.debug_menu_targets = targets.into_iter().map(|t| t.state).collect();
-                    Some(MenuInfo { header, outing_str, target_labels: labels, can_remove: app.chars.len() > 1 })
+                    Some(MenuInfo { header, outing_str, target_labels: labels })
                 });
 
                 let Some(info) = result else { return 0; };
@@ -1564,13 +1566,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     info.target_labels.iter().map(|s| to_wide(s)).collect();
                 for (i, w) in wide_labels.iter().enumerate() {
                     AppendMenuW(menu, MF_STRING, IDM_DEBUG_BASE + i, w.as_ptr());
-                }
-                // Separator + destructive Remove item (only when more than one character).
-                if info.can_remove {
-                    AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                    let ja = APP.with(|cell| cell.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                    let rm_w = to_wide(if ja { "このキャラクターを削除…" } else { "Remove This Character\u{2026}" });
-                    AppendMenuW(menu, MF_STRING, IDM_DEBUG_REMOVE, rm_w.as_ptr());
                 }
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
@@ -1695,22 +1690,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_TRAY => {
                 if (lp as u32) & 0xFFFF == WM_RBUTTONUP {
-                    let (char_count, ja, weather_info, weather_geo, weather_cfg) = APP.with(|cell| {
+                    let (ja, weather_info, weather_geo, weather_cfg) = APP.with(|cell| {
                         cell.borrow().as_ref()
                             .map(|app| (
-                                app.chars.len(),
                                 app.lang == "ja",
                                 app.weather.get(),
                                 app.weather.geo_status(),
                                 app.weather_cfg.clone(),
                             ))
-                            .unwrap_or((1, false, None, crate::weather::GeoStatus::Unavailable, Default::default()))
+                            .unwrap_or((false, None, crate::weather::GeoStatus::Unavailable, Default::default()))
                     });
                     let menu       = CreatePopupMenu();
-                    let add_bd_str  = to_wide(if ja { "フトアゴを追加" } else { "Add Bearded Dragon" });
-                    let add_pt_str  = to_wide(if ja { "クサガメを追加" } else { "Add Pond Turtle" });
-                    let add_lg_str  = to_wide(if ja { "レオパを追加" } else { "Add Leopard Gecko" });
-                    let remove_str  = to_wide(if ja { "最後のキャラクターを削除" } else { "Remove Last" });
                     let about_str    = to_wide(if ja { "Petit Mates について" } else { "About Petit Mates" });
                     let alt_held = GetAsyncKeyState(VK_MENU as i32) < 0;
                     let settings_str = to_wide(if alt_held {
@@ -1721,67 +1711,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         "Settings…"
                     });
                     let exit_str     = to_wide(if ja { "終了" } else { "Quit" });
-                    let pets=CreatePopupMenu();
-                    let cages=CreatePopupMenu();
-                    AppendMenuW(menu,MF_POPUP,pets as usize,to_wide(if ja {"ペット"} else {"Pets"}).as_ptr());
-                    AppendMenuW(menu,MF_POPUP,cages as usize,to_wide(if ja {"ケージ"} else {"Cage"}).as_ptr());
-                    AppendMenuW(pets, MF_STRING, IDM_ADD_BD, add_bd_str.as_ptr());
-                    AppendMenuW(pets, MF_STRING, IDM_ADD_PT, add_pt_str.as_ptr());
-                    AppendMenuW(pets, MF_STRING, IDM_ADD_LG, add_lg_str.as_ptr());
-                    AppendMenuW(pets, MF_SEPARATOR, 0, ptr::null());
-                    let remove_flags = if char_count > 1 { MF_STRING } else { MF_STRING | MF_GRAYED };
-                    AppendMenuW(pets, remove_flags, IDM_REMOVE_CHAR, remove_str.as_ptr());
-                    AppendMenuW(pets, MF_SEPARATOR, 0, ptr::null());
-                    AppendMenuW(
-                        pets,
-                        MF_STRING,
-                        cage::ENTER,
-                        to_wide(if ja {
-                            "ケージに入れる"
-                        } else {
-                            "Put in Vivarium"
-                        })
-                        .as_ptr(),
-                    );
-                    AppendMenuW(
-                        pets,
-                        MF_STRING,
-                        cage::LEAVE,
-                        to_wide(if ja {
-                            "デスクトップに出す"
-                        } else {
-                            "Return to Free Roam"
-                        })
-                        .as_ptr(),
-                    );
-                    let shown = APP.with(|cell| {
-                        cell.borrow()
-                            .as_ref()
-                            .and_then(|app| app.cage.as_ref())
-                            .is_some_and(cage::Cage::visible)
+                    APP.with(|cell| {
+                        if let Some(app) = cell.borrow_mut().as_mut() { pet_menu::sections(menu, app, false); }
                     });
-                    AppendMenuW(
-                        cages,
-                        if shown { MF_CHECKED } else { MF_STRING },
-                        IDM_SHOW_CAGE,
-                        to_wide(if ja {
-                            "ケージを表示"
-                        } else {
-                            "Show Cage"
-                        })
-                        .as_ptr(),
-                    );
-                    AppendMenuW(
-                        cages,
-                        MF_STRING,
-                        IDM_LIBRARY,
-                        to_wide(if ja {
-                            "ケージ一覧…"
-                        } else {
-                            "Cage Library…"
-                        })
-                        .as_ptr(),
-                    );
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                     AppendMenuW(menu, MF_STRING, IDM_SETTINGS, settings_str.as_ptr());
                     AppendMenuW(
@@ -1845,41 +1777,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 0
             }
-            WM_COMMAND if matches!(wp & 0xffff, IDM_LIBRARY | IDM_SHOW_CAGE | IDM_SYNC) => {
+            WM_COMMAND if matches!(
+                wp & 0xffff,
+                IDM_SYNC | IDM_LIBRARY | IDM_SHOW_CAGE | cage::ENTER | cage::LEAVE
+                    | IDM_ADD_BD | IDM_ADD_PT | IDM_ADD_LG
+            ) => {
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {
-                        if wp & 0xffff == IDM_SYNC {
-                            if let Err(e) = app.sync.open(&app.lang) {
-                                eprintln!("Cannot open Sync Status: {e}");
-                            }
-                        } else if wp & 0xffff == IDM_LIBRARY {
-                            if let Err(e) = app.library.open(&app.lang) {
-                                eprintln!("Cannot open cage library: {e}");
-                            }
-                        } else if let Some(c) = app.cage.as_mut() {
-                            c.toggle(&mut app.chars);
-                        }
-                    }
-                });
-                0
-            }
-            WM_COMMAND if matches!(wp & 0xffff, cage::ENTER | cage::LEAVE) => {
-                APP.with(|cell| { if let Some(app) = cell.borrow_mut().as_mut() {
-                    if wp & 0xffff == cage::ENTER { cage::enter(app); } else { cage::leave(app); }
-                }});
-                0
-            }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_ADD_BD => {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        let si = windows_wm::screen_info();
-                        let spawn = next_pet(app, "bearded_dragon");
-                        let assets = windows_coated("bearded_dragon", &app.bd_assets, app.sprite_size, spawn.coat);
-                        let config = app.bd_config.clone();
-                        let mut ch = spawn_char_hwnd(&si, assets, config, "bearded_dragon");
-                        ch.pet_name = spawn.name;
-                        ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                        app.chars.push(ch);
+                        pet_menu::command(app, wp & 0xffff, false);
                     }
                 });
                 0
@@ -1892,9 +1797,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let idx = (wp & 0xFFFF) as usize - IDM_DEBUG_BASE;
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {
-                        let char_idx = app.debug_menu_char;
+                        let id = app.debug_menu_char;
                         if let Some(target) = app.debug_menu_targets.get(idx) {
-                            if let Some(ch) = app.chars.get_mut(char_idx) {
+                            if let Some(ch) = app.chars.iter_mut().find(|ch| ch.menu_id == id) {
                                 ch.debug_trigger = Some((
                                     target.clone(),
                                     crate::debug_menu::COUNTDOWN_SECS,
@@ -1905,84 +1810,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 });
                 0
             }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_ADD_PT => {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        let si = windows_wm::screen_info();
-                        let spawn = next_pet(app, "pond_turtle");
-                        let assets = windows_coated("pond_turtle", &app.pt_assets, app.sprite_size, spawn.coat);
-                        let config = app.pt_config.clone();
-                        let mut ch = spawn_char_hwnd(&si, assets, config, "pond_turtle");
-                        ch.pet_name = spawn.name;
-                        ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                        app.chars.push(ch);
-                    }
-                });
-                0
-            }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_ADD_LG => {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        let si     = windows_wm::screen_info();
-                        let assets = Rc::clone(&app.lg_assets);
-                        let config = app.lg_config.clone();
-                        let spawn = next_pet(app, "leopard_gecko");
-                        let mut ch = spawn_char_hwnd(&si, assets, config, spawn.species);
-                        ch.pet_name = spawn.name;
-                        ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                        app.chars.push(ch);
-                    }
-                });
-                0
-            }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_REMOVE_CHAR => {
-                // Extract hwnd BEFORE releasing the borrow — DestroyWindow triggers
-                // WM_DESTROY synchronously, which would conflict with an active borrow_mut.
-                let h = APP.with(|cell| {
-                    cell.borrow_mut().as_mut().and_then(|app| {
-                        if app.chars.len() > 1 { Some(app.chars.pop().unwrap().hwnd) } else { None }
-                    })
-                });
-                if let Some(h) = h { DestroyWindow(h); }
-                0
-            }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_DEBUG_REMOVE => {
-                // Collect confirmation info and the survivor hwnd (the window that will
-                // still exist after the removal, and that receives WM_APP_REMOVE_CHAR).
-                let (char_idx, can, survivor) = APP.with(|cell| {
-                    cell.borrow().as_ref()
-                        .map(|a| {
-                            let can = a.chars.len() > 1;
-                            // Pick any surviving hwnd: if removing index 0, use index 1 and vice versa.
-                            let survivor = if a.debug_menu_char == 0 {
-                                a.chars.get(1).map(|c| c.hwnd).unwrap_or(ptr::null_mut())
-                            } else {
-                                a.chars.get(0).map(|c| c.hwnd).unwrap_or(ptr::null_mut())
-                            };
-                            (a.debug_menu_char, can, survivor)
-                        })
-                        .unwrap_or((0, false, ptr::null_mut()))
-                });
-                if can && !survivor.is_null() {
-                    let ja = APP.with(|cell| cell.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                    let msg   = to_wide(if ja { "このキャラクターをデスクトップから削除しますか？" } else { "Remove this character from the desktop?" });
-                    let title = to_wide(if ja { "キャラクターの削除" } else { "Remove Character" });
-                    let result = MessageBoxW(
-                        ptr::null_mut(), msg.as_ptr(), title.as_ptr(),
-                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                    );
-                    if result == IDYES as i32 {
-                        // Defer the actual destruction: post to the surviving window's
-                        // queue so it is processed AFTER TrackPopupMenu fully unwinds.
-                        PostMessageW(survivor, WM_APP_REMOVE_CHAR, char_idx, 0);
-                    }
-                }
-                0
-            }
             WM_APP_REMOVE_CHAR => {
-                // Deferred removal posted by IDM_DEBUG_REMOVE.
                 // Runs outside any TrackPopupMenu call stack, so DestroyWindow is safe.
-                let char_idx = wp as usize;
+
                 struct MigrationInfo {
                     old_hwnd:  HWND,
                     /// Set when chars[0] was removed: (new_host_hwnd, hinstance as isize).
@@ -1992,8 +1822,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let info = APP.with(|cell| -> Option<MigrationInfo> {
                     let mut b = cell.borrow_mut();
                     let app = b.as_mut()?;
-                    if app.chars.len() <= 1 || char_idx >= app.chars.len() {
-                        return None;
+                    let char_idx = crate::vivarium::pet_menu::removal_index(&app.chars, wp, |ch| ch.menu_id)?;
+                    if let Some(c) = &mut app.cage {
+                        c.restore(&mut app.chars);
                     }
                     if char_idx == 0 {
                         // Removing the host: kill its timer + tray before we Vec::remove it.
@@ -2013,7 +1844,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 // Re-add tray + timer on the new host BEFORE destroying the old window.
                 if let Some((new_hwnd, hinstance)) = info.new_host {
                     add_tray_icon(new_hwnd, hinstance);
-                    SetTimer(new_hwnd, TIMER_TICK, 100, None);
+                    SetTimer(new_hwnd, TIMER_TICK, 17, None);
                 }
                 DestroyWindow(info.old_hwnd);
                 0

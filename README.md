@@ -109,27 +109,14 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 ### Menu Bar / System Tray
 
-<table>
-<tr>
-<td align="center">
-  <img src="docs/screenshots/menubar-macos.png" alt="macOS menu bar" width="260"><br>
-  <em>macOS menu bar</em>
-</td>
-<td align="center">
-  <img src="docs/screenshots/tray-windows.png" alt="Windows tray" width="260"><br>
-  <em>Windows system tray (right-click)</em>
-</td>
-</tr>
-</table>
-
 - **Settings…** — Edit display, characters, individual pets, speech, and weather. When Settings closes after saving changes, Petit Mates restarts to apply them. On Windows, choose **OK** to save and close.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
-- **Pets** — Add pets, remove the last one, or explicitly move pets into or out of the cage.
-- **Cage** — Show or hide the enclosure and open the cage library.
+- **Pets** — Add a pet to Free Roam or move pets together.
+- **Vivarium** — Show or hide the vivarium for this session and open the Vivarium Library.
 - **About** — Version info.
 - **Quit** — Exit the app.
 
-### Moving Characters
+### Free Roam and Vivarium
 
 | Action           | macOS    | Windows     |
 | ---------------- | -------- | ----------- |
@@ -137,43 +124,62 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 Drop anywhere — onto a window edge, a wall, or the desktop floor — and the character will land and continue from there. The left and right edges of a window accept a drop with the same ⌘ + drag (Ctrl + drag on Windows).
 
-### Mouse Hover
+### Pet and glass controls
 
 Move your cursor over a character and it fades to 25% opacity, letting you interact with whatever is behind it.
 
-Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the cage. An open hand and a white outline identify the pet. As you drag, the hand closes, the outline turns cyan and a ring appears under the pet’s feet. Drag through the glass to move that pet between Free Roam and the cage. A marker inside the cage shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The cage stays open when its last pet leaves.
+Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the vivarium. An open hand and a white outline identify the pet. As you drag, the hand closes, the outline turns cyan and a ring appears under the pet’s feet. Drag through the glass to move that pet between Free Roam and the vivarium. A marker inside the vivarium shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The vivarium stays open when its last pet leaves.
 
-On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level cage to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse. For group moves, **⌘ + right-click** the glass (**Ctrl + right-click** on Windows), then choose **Move all pets into the cage** or **Return all pets to Free Roam**. The empty cage stays visible.
+On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level vivarium to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse.
 
-### Cage library
+**⌘ + right-click** the outlined pet (**Ctrl + right-click** on Windows). Check the name or species at the top, then choose **Move to Vivarium** or **Return to Free Roam**. **Remove This Character…** asks for confirmation and removes that pet for this session. It keeps the profile and startup settings. You cannot remove the last pet.
 
-Open **Cage → Cage Library…** from the menu bar or tray. Choose **New Cage**, select a starting layout, and enter a name, width and height. To save a variation, select an existing cage and choose **Copy selected layout** in the creation window. Use the width segments to filter the gallery. **Reorder** lets you drag cards or use Earlier and Later. Other sizes keep their places.
+<table>
+<tr>
+<td align="center">
+  <img src="docs/screenshots/pet-menu-macos.png" alt="macOS pet menu" height="90"><br>
+  <em>macOS pet menu</em>
+</td>
+<td align="center">
+  <img src="docs/screenshots/pet-menu-windows.png" alt="Windows pet menu" height="90"><br>
+  <em>Windows pet menu</em>
+</td>
+</tr>
+</table>
 
-Select a card and choose **Switch to This Cage**. Each resident is placed on a usable foothold in the new layout. Pets in Free Roam stay on the desktop. **Cage → Show Cage** controls visibility for this session. **Settings → Display → Show cage at startup** sets the next launch preference.
+Use the same shortcut on exposed glass to open the **Pets** and **Vivarium** menus. Adding a pet from the glass places it inside. Adding one from the menu bar or system tray starts it in Free Roam.
 
-Enable **Settings → Display → Startup pet placement → Restore last placement** to remember whether each startup pet was in the cage or in Free Roam. Named pets keep their placement when renamed or reordered. Unnamed pets use numbered slots within their species. With this setting off, or for a new pet, placement follows the active habitat. A returning resident starts on a suitable foothold in the current layout. If the cage starts hidden or has no suitable foothold, the pet starts in Free Roam for that launch and keeps its remembered placement.
+**Pets → Move All to Vivarium** moves each pet that has a suitable foothold. Even a leopard gecko can join the pond habitat if it has dry land. A hidden vivarium appears for this session when a pet moves in. **Return All to Free Roam** leaves the empty vivarium open.
 
-### Editing a cage on macOS
+### Vivarium Library
 
-Choose **Cage → Edit Vivarium…** to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the cage to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** saves the habitat and resumes the animals. **Cancel** or closing the panel restores the previous layout.
+Open **Vivarium → Vivarium Library…** from the menu bar or tray. Choose **New Vivarium**, select a starting layout, and enter a name, width and height. To save a variation, select an existing vivarium and choose **Copy selected layout** in the creation window. Use the width segments to filter the gallery. **Reorder** lets you drag cards or use Earlier and Later. Other sizes keep their places.
 
-The width presets are 45, 60, 90, and 120 cm. Changing the cage width lays more or less sand across the bottom while props and animals keep their scale. Hold Command and drag an empty part of the glass to move the cage. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize. Settings → Vivarium adjusts the display zoom.
+Select a card and choose **Switch to This Vivarium**. Each resident is placed on a usable foothold in the new layout. Pets in Free Roam stay on the desktop. **Vivarium → Show Vivarium** controls visibility for this session. **Settings → Display → Show Vivarium at startup** sets the next launch preference.
+
+Enable **Settings → Display → Startup pet placement → Restore last placement** to remember whether each startup pet was in the vivarium or in Free Roam. Named pets keep their placement when renamed or reordered. Unnamed pets use numbered slots within their species. With this setting off, or for a new pet, placement follows the active habitat. A returning resident starts on a suitable foothold in the current layout. If the vivarium starts hidden or has no suitable foothold, the pet starts in Free Roam for that launch and keeps its remembered placement.
+
+### Editing a vivarium on macOS
+
+Choose **Vivarium → Edit Vivarium…** to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the vivarium to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** saves the habitat and resumes the animals. **Cancel** or closing the panel restores the previous layout.
+
+The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Hold Command and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize.
 
 A ceiling-mounted basking lamp lights the warm end. A linear UVB fixture mounts on the left wall. Bearded dragons warm up under the lamp and cool down in the stone hide. The 90 and 120 cm sand habitats also include driftwood and a basking slate. Pond turtles lift their nose to breathe in the shallows and climb the ramp for a short bask.
 
 In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount = "ceiling"` or `mount = "wall"` for a fixture. For a wall mount, `h_anchor` selects the side. Both mounts measure `y` down from the ceiling.
 
-### Sync cages and pet profiles between devices
+### Sync vivariums and pet profiles between devices
 
 In **Settings → Sync**, enable sync and choose a dedicated local folder on each device. Use a file synchronization service such as Syncthing to replicate those folders. The first device starts with an empty folder. Select **Open Sync Status** in the Sync tab (also available from the menu bar or tray), review the preview, and confirm. Once the library reaches the second device, connect it the same way. You can match existing pets individually or keep same-name pets separate.
 
 **Settings → Sync** shows the connection, last successful sync, pending items, and conflicts. **Sync now** uses the saved connection. Incoming changes to pet profiles wait until Settings closes so your edits are preserved.
 
-Saved cages, layouts, named profiles, colors, and list order travel between devices. Each device keeps its selected cage, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current cage after its residents’ footholds have been checked. Switch to another cage before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
+Saved vivariums, layouts, named profiles, colors, and list order travel between devices. Each device keeps its selected vivarium, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current vivarium after its residents’ footholds have been checked. Switch to another vivarium before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
 
 ### Vivarium preview on Windows 11
 
-Choose the pond in **Cage Library**, then use **Pets → Put in Vivarium** to bring the turtle and dragon inside. Ctrl-drag an empty part of the glass to move the cage. Ctrl-drag an edge or corner to resize it. The selected edges turn white. Release to save or press Esc to cancel the resize. **Pets → Return to Free Roam** releases its residents.
+Choose the pond in **Vivarium Library**, then use **Pets → Move All to Vivarium** to bring the turtle and dragon inside. Ctrl-drag an empty part of the glass to move the vivarium. Ctrl-drag an edge or corner to resize it. The selected edges turn white. Release to save or press Esc to cancel the resize. **Pets → Return All to Free Roam** releases its residents.
 
 ### Individual Pets
 
@@ -192,7 +198,7 @@ Open **Settings…** from the menu bar / system tray. The settings window edits 
 
 You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. **Close the settings window to restart Petit Mates** — settings load on the next launch.
 
-The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Menu **Add / Remove character** is runtime-only and does not change these startup counts (restart restores the saved values).
+The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Adding a pet from **Pets** or choosing **Remove This Character…** leaves startup counts unchanged.
 
 If you edit `user.toml` in a text editor (Option/Alt + menu), restart the app yourself to apply changes. Counts above 5 are clamped to 5 on load.
 

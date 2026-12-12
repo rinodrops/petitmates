@@ -283,6 +283,39 @@ mod tests {
     }
 
     #[test]
+    fn each_shelter_exposes_the_resident_at_the_door_but_masks_it_at_the_wall() {
+        use crate::vivarium::{LayoutLoader, VivariumConfig, bake_prop_layers, habitat, inner_rect};
+
+        let cfg = VivariumConfig {
+            habitat: habitat::Habitat::Shelters,
+            logical_w: habitat::logical_width(120),
+            display_scale: 1.,
+            backing_scale: 1.,
+            ..Default::default()
+        };
+        let mut loader = LayoutLoader::preset(cfg.habitat);
+        let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+        let (_, facade, front) = bake_prop_layers(&cfg, &cage, &loader.parts);
+        let facade = facade.unwrap();
+        let mut drag = ResidentDrag::default();
+        let doors: Vec<_> = cage.placed.iter().filter_map(|p| p.shelter_door()).collect();
+        assert_eq!(doors.len(), 3);
+        for (x, sill) in doors {
+            let (x, y) = (x.round() as i32, sill.round() as i32 - 30);
+            // Probe the same opaque sprite pixel through the opening and behind the facade.
+            let wall = (1..90)
+                .flat_map(|dx| [x - dx, x + dx])
+                .find(|&at| facade.rgba[4 * (y as usize * facade.w as usize + at as usize) + 3] >= 250)
+                .expect("solid wall beside the opening");
+            for (at, expected) in [(x, Some(7)), (wall, None)] {
+                let pet = ResidentPose { x: at, y, ..pose(7, true) };
+                drag.frame(vec![pet], Some((at, y)), Some(&front), Some(&facade));
+                assert_eq!(drag.hover, expected, "shelter at {x}, pixel ({at}, {y})");
+            }
+        }
+    }
+
+    #[test]
     fn pick_respects_visible_pixels_and_the_compositor_order() {
         let mut drag = ResidentDrag::default();
         drag.frame(vec![pose(1, false), pose(2, true)], None, None, None);

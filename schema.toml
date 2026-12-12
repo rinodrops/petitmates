@@ -18,7 +18,7 @@ icon  = "monitor"
 
 [[tabs.fields]]
 key    = "vivarium.enabled"
-label  = { en = "Show cage at startup", ja = "起動時にケージを表示" }
+label  = { en = "Show Vivarium at startup", ja = "起動時にケージを表示" }
 type   = "bool"
 widget = "toggle"
 
@@ -28,7 +28,7 @@ label    = { en = "Startup pet placement", ja = "起動時の個体の居場所"
 type     = "bool"
 widget   = "toggle"
 sublabel = { en = "Restore last placement", ja = "終了時の状態を再現" }
-hint     = { en = "When off, match pets to the active cage.", ja = "オフのときはケージに合わせて自動で選択します。" }
+hint     = { en = "When off, match pets to the active vivarium.", ja = "オフのときはケージに合わせて自動で選択します。" }
 
 [[tabs.fields]]
 key       = "vivarium.z_order"
@@ -286,7 +286,7 @@ icon = "folder"
 
 [[tabs.fields]]
 key = "sync.enabled"
-label = { en = "Sync saved cages and named pets", ja = "保存したケージと名前付き個体を同期する" }
+label = { en = "Sync saved vivariums and named pets", ja = "保存したケージと名前付き個体を同期する" }
 type = "bool"
 widget = "toggle"
 default = false

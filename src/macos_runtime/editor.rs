@@ -622,7 +622,7 @@ impl Editor {
             jp(
                 ja,
                 "ケージ内の置きたい位置をクリック",
-                "Click in the cage to place the prop",
+                "Click in the vivarium to place the prop",
             )
         } else if self.tab == 0 {
             jp(
