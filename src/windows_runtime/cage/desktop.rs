@@ -113,13 +113,17 @@ impl Desktop {
         }
     }
 
+    // Both SetWindowPos and UpdateLayeredWindow place this child relative
+    // to Explorer's view, whose origin can be on a secondary monitor.
+    pub fn client_point(&self, x: i32, y: i32) -> POINT {
+        let mut point = POINT { x, y };
+        unsafe { ScreenToClient(self.view, &mut point); }
+        point
+    }
+
     pub fn move_to(&self, rect: &RECT) {
+        let origin = self.client_point(rect.left, rect.top);
         unsafe {
-            let mut origin = POINT {
-                x: rect.left,
-                y: rect.top,
-            };
-            ScreenToClient(self.view, &mut origin);
             SetWindowPos(
                 self.visual,
                 ptr::null_mut(),

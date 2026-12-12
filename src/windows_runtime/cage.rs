@@ -38,7 +38,32 @@ struct Layers {
 }
 
 mod resize;
+/// A fraction of the undecorated glass, independent of the current display.
+#[derive(Clone, Copy)]
+struct GlassGrab(f64, f64);
+
+impl GlassGrab {
+    fn new(pt: POINT, r: RECT) -> Self {
+        Self(
+            (pt.x - r.left) as f64 / (r.right - r.left).max(1) as f64,
+            (pt.y - r.top) as f64 / (r.bottom - r.top).max(1) as f64,
+        )
+    }
+
+    fn frame(self, pt: POINT, w: i32, h: i32) -> RECT {
+        let left = pt.x - (self.0 * w as f64).round() as i32;
+        let top = pt.y - (self.1 * h as f64).round() as i32;
+        RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
+    }
+}
+
 pub(super) struct Cage {
+    glass_grab: Option<GlassGrab>,
     resize: Option<resize::Resize>,
     transfer: Option<Transfer>,
     transfer_start: (i32, i32),
@@ -101,14 +126,24 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 };
                 let resize = APP.with(|cell| {
                     let mut state = cell.try_borrow_mut().ok()?;
-                    state.as_mut()?.cage.as_mut()?.start_resize(start)
+                    let c = state.as_mut()?.cage.as_mut()?;
+                    let edge = c.start_resize(start);
+                    c.glass_grab = edge.is_none().then(|| GlassGrab::new(start, c.rect()));
+                    edge
                 });
                 if let Some(edge) = resize {
                     SetCapture(hwnd);
                     pointer::set(edge, false);
                     return 0;
                 }
-                DefWindowProcW(hwnd, msg, wp, lp)
+                let result = DefWindowProcW(hwnd, msg, wp, lp);
+                APP.with(|cell| {
+                    let Ok(mut state) = cell.try_borrow_mut() else { return };
+                    if let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) {
+                        c.glass_grab = None;
+                    }
+                });
+                result
             }
             WM_NCRBUTTONDOWN if wp == HTCAPTION as usize && GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 group_menu(hwnd);
@@ -193,11 +228,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, GLASS_MOVED);
                 APP.with(|cell| {
                     let Ok(state) = cell.try_borrow() else { return };
-                    if let Some(d) = state.as_ref().and_then(|app| app.cage.as_ref()?.desktop.as_ref()) {
-                        d.move_to(&*(lp as *const RECT));
+                    let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return };
+                    let proposed = &mut *(lp as *mut RECT);
+                    let mut pt = POINT { x: 0, y: 0 };
+                    if let Some(grab) = c.glass_grab.filter(|_| GetCursorPos(&mut pt) != 0) {
+                        let current = c.rect();
+                        *proposed = grab.frame(pt, current.right - current.left, current.bottom - current.top);
+                    }
+                    if let Some(d) = &c.desktop {
+                        d.move_to(proposed);
                     }
                 });
-                DefWindowProcW(hwnd, msg, wp, lp)
+                1
             }
             WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
                 let entered = (msg == WM_ENTERSIZEMOVE) as isize;
@@ -223,17 +265,42 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+            WM_DISPLAYCHANGE => {
+                // Explorer may move the desktop's parent origin while a
+                // stationary cage retains its screen coordinates.
+                APP.with(|cell| {
+                    let Ok(mut state) = cell.try_borrow_mut() else { return };
+                    let Some(app) = state.as_mut() else { return };
+                    app.win_cache.ticks_until_refresh = 0;
+                    if let Some(c) = &mut app.cage {
+                        c.last_draw = None;
+                        c.next_shell_check = Instant::now();
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_DPICHANGED => {
-                let r = &*(lp as *const RECT);
-                SetWindowPos(
-                    hwnd,
-                    ptr::null_mut(),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                // During a resize or pet capture keep one coordinate system
+                // through mouse-up. The next tick picks up the latest scale.
+                let mut r = *(lp as *const RECT);
+                let apply = APP.with(|cell| {
+                    let Ok(state) = cell.try_borrow() else { return false };
+                    let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return true };
+                    if c.resize.is_some() || c.transfer.is_some() {
+                        return false;
+                    }
+                    let mut pt = POINT { x: 0, y: 0 };
+                    if let Some(grab) = c.glass_grab.filter(|_| GetCursorPos(&mut pt) != 0) {
+                        let (w, h) = c.cfg.point_size();
+                        let scale = (wp & 0xffff) as f64 / 96.;
+                        r = grab.frame(pt, (w * scale).round() as i32, (h * scale).round() as i32);
+                    }
+                    true
+                });
+                if apply {
+                    SetWindowPos(hwnd, ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                }
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -328,6 +395,7 @@ impl Cage {
             }
         }
         Some(Self {
+            glass_grab: None,
             resize: None,
             transfer: None,
             transfer_start: (0, 0),
@@ -424,6 +492,58 @@ impl Cage {
         }
         self.last_draw = None;
     }
+    /// Reconcile the input window with the raster size. Resizing the
+    /// backing bitmap alone never invalidates the logical walking surface.
+    fn refresh_geometry(&mut self) -> bool {
+        if self.resize.is_some() || self.transfer.is_some() {
+            return false;
+        }
+        let frame = self.rect();
+        let missing = self.glass_grab.is_none() && windows_wm::screen_for_rect(&frame).is_none();
+        let dpi = if missing {
+            windows_wm::dpi_at(POINT { x: 0, y: 0 }, self.hwnd)
+        } else {
+            windows_wm::window_dpi(self.hwnd)
+        };
+        let scale = dpi as f64 / 96.;
+        if self.cfg.backing_scale != scale {
+            self.cfg.backing_scale = scale;
+            self.layers = None;
+        }
+        let (width, height) = self.cfg.pixel_size();
+        let (w, h) = (width as i32, height as i32);
+        if !missing && (frame.right - frame.left, frame.bottom - frame.top) == (w, h) {
+            return false;
+        }
+        // Recover an unplugged display locally. Only an explicit user drag
+        // persists the origin, never a topology or DPI notification.
+        let mut x = frame.left;
+        let mut y = frame.top;
+        if missing {
+            let work = windows_wm::screen_info();
+            x = work.left as i32 + 24;
+            y = work.top as i32 + 64;
+        } else if let Some(grab) = self.glass_grab {
+            let mut pt = POINT { x: 0, y: 0 };
+            if unsafe { GetCursorPos(&mut pt) } != 0 {
+                let r = grab.frame(pt, w, h);
+                (x, y) = (r.left, r.top);
+            }
+        }
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        true
+    }
+
     pub(super) fn tick(&mut self, chars: &mut [CharState]) {
         if self.resize.is_some()
             && unsafe { GetCapture() != self.hwnd || GetAsyncKeyState(VK_ESCAPE as i32) < 0 }
@@ -483,27 +603,8 @@ impl Cage {
                 SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style ^ WS_EX_TRANSPARENT) as i32);
             }
         }
-        let dpi = self.resize.map_or_else(
-            || windows_wm::window_dpi(self.hwnd) as f64 / 96.,
-            |_| self.cfg.backing_scale,
-        );
-        if self.resize.is_none() && (self.cfg.backing_scale != dpi || self.layers.is_none()) {
-            self.cfg.backing_scale = dpi;
-            self.layers = None;
-            self.restore(chars);
-            let (width, height) = self.cfg.pixel_size();
-            unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    ptr::null_mut(),
-                    0,
-                    0,
-                    width as i32,
-                    height as i32,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-        }
+        repaint |= self.refresh_geometry();
+        let dpi = self.cfg.backing_scale;
         let rect = self.rect();
         let cfg = &self.cfg;
         let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
@@ -694,6 +795,7 @@ impl Cage {
         } else {
             origin
         };
+        let dst = self.desktop.as_ref().map_or(POINT { x: left, y: top }, |d| d.client_point(left, top));
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         let uploaded = unsafe {
             set_layered_content(
@@ -701,8 +803,8 @@ impl Cage {
                 &bgra,
                 fb.w as i32,
                 fb.h as i32,
-                left,
-                top,
+                dst.x,
+                dst.y,
                 255,
             )
         };
@@ -790,7 +892,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
             ch.visible = false;
         }
     } else {
-        let dpi = windows_wm::window_dpi(ch.hwnd);
+        let dpi = windows_wm::dpi_at(pt, ch.hwnd);
         if let Some(sprite) = ch.assets.sprite(&sr.name, sr.mirror, dpi) {
             ch.dpi = dpi;
             ch.char_pos = t.origin_at(
@@ -799,10 +901,10 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
             );
             let (x, y) = ch.char_pos;
             let alpha = if t.inside() { 0 } else { 255 };
-            let screen = windows_wm::screen_info();
+            let screen = windows_wm::screen_at(pt);
             if !t.inside() {
                 if was_inside || release {
-                    windows_wm::list_windows_into(&mut app.win_cache.wins, &screen);
+                    windows_wm::list_windows_into(&mut app.win_cache.wins);
                 }
                 app.win_cache.ticks_until_refresh = 0;
             }
@@ -820,7 +922,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
                 DragLight::Held
             };
             unsafe {
-                pointer::draw(ch.hwnd, &sprite, light, x as i32, y as i32, alpha);
+                pointer::draw(ch.hwnd, &sprite, light, x.round() as i32, y.round() as i32, alpha);
                 SetWindowPos(
                     ch.hwnd,
                     HWND_TOP,
@@ -850,7 +952,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
                 }
                 ch.aquatic = None;
                 ch.anim_state = State::Grabbed;
-                release_desktop(ch);
+                release_desktop(ch, pt);
                 ch.last_tick = Instant::now();
             }
         }
@@ -1048,6 +1150,23 @@ impl Drop for Cage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_grab_survives_mixed_dpi_round_trips() {
+        let start = RECT {
+            left: 50,
+            top: 120,
+            right: 850,
+            bottom: 420,
+        };
+        let pt = POINT { x: 723, y: 201 };
+        let grab = GlassGrab::new(pt, start);
+        for (x, y, dpi) in [(-1400, 350, 144), (920, -1250, 192), (723, 201, 96)] {
+            let r = grab.frame(POINT { x, y }, 800 * dpi / 96, 300 * dpi / 96);
+            assert!(((x - r.left) as f64 - 673. * dpi as f64 / 96.).abs() <= 0.5);
+            assert!(((y - r.top) as f64 - 81. * dpi as f64 / 96.).abs() <= 0.5);
+        }
+    }
 
     #[test]
     fn hidden_layered_window_skips_still_frames_and_refreshes_live_water() {

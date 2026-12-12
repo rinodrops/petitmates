@@ -184,6 +184,7 @@ struct AppState {
     weather_cfg: crate::user_config::WeatherConfig,
     /// Reusable window-list cache with tiered refresh schedule.
     win_cache: WinListCache,
+    local_wins: Vec<WinInfo>,
     /// fps configured for AC power (from user.toml).
     tick_rate_ac: u32,
     /// fps configured for battery power (from user.toml).
@@ -472,7 +473,7 @@ unsafe fn create_bubble_hwnd(hinstance: HINSTANCE, char_hwnd: HWND) -> HWND {
 }
 
 /// Render and position the bubble HWND above or below the character sprite.
-unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i32, alpha: u8) {
+unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i32, alpha: u8, dpi: u32) {
     unsafe {
         let mut pet: RECT = mem::zeroed();
         let mut monitor: MONITORINFO = mem::zeroed();
@@ -482,7 +483,6 @@ unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i
             return;
         }
         pointer::unpad(owner, &mut pet);
-        let dpi = windows_wm::window_dpi(owner);
         let Some((pixels, r)) = render_bubble_bgra(text, font_size, dpi, pet, monitor.rcWork) else {
             return;
         };
@@ -665,7 +665,12 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
     };
     let dpi = windows_wm::window_dpi(hwnd);
     let stand_size = assets.size("s-stand", dpi);
-    let (sx, sy) = physics::startup_drop(&si.physics_screen(), stand_size.0, -stand_size.1);
+    // Preserve the usual fall from above unless that space belongs to
+    // another display, where an upper taskbar would catch the pet.
+    let (sx, mut sy) = physics::startup_drop(&si.physics_screen(), stand_size.0, si.top - stand_size.1);
+    if windows_wm::screen_at(POINT { x: (sx + stand_size.0 / 2.) as i32, y: sy as i32 }) != *si {
+        sy = si.top;
+    }
     if let Some(init) = assets.sprite("s-stand", false, dpi) {
         unsafe { set_layered_content(hwnd, &init.bgra, init.w, init.h, -4096, -4096, 255) };
     }
@@ -722,9 +727,58 @@ fn sync_pet_window_size(hwnd: HWND, sprite: &windows_assets::Sprite) {
     }
 }
 
-fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, wins: &[WinInfo], sprite_size: f64) {
+/// Use the current support point, even if its host has just crossed a
+/// monitor boundary and the layered pet window is still on the old display.
+fn pet_point(ch: &CharState, wins: &[WinInfo]) -> POINT {
+    let (x, y) = match &ch.surface {
+        Surface::Desktop { x } => (*x, ch.char_pos.1),
+        Surface::Airborne => (ch.char_pos.0 + ch.last_sprite_w / 2., ch.char_pos.1),
+        surface => {
+            let Some(win) = surface_host_win_id(surface).and_then(|id| windows_wm::find_win(id, wins)) else {
+                return POINT {
+                    x: ch.last_screen_pos.0,
+                    y: ch.last_screen_pos.1,
+                };
+            };
+            match surface {
+                Surface::WindowTop { x_local, .. } => (win.x + x_local, win.y),
+                Surface::WindowBottom { x_local, .. } => (win.x + x_local, win.bottom() - 1.),
+                Surface::WindowWall { side, y_local, .. } => (
+                    if *side == Side::Left {
+                        win.x
+                    } else {
+                        win.right() - 1.
+                    },
+                    win.y + y_local,
+                ),
+                Surface::WindowUpperCorner { side, .. } => (
+                    if *side == Side::Left {
+                        win.x
+                    } else {
+                        win.right() - 1.
+                    },
+                    win.y,
+                ),
+                Surface::WindowInterior { x_local, y_local, .. } => (win.x + x_local, win.y + y_local),
+                _ => unreachable!(),
+            }
+        }
+    };
+    POINT {
+        x: x.floor() as i32,
+        y: y.floor() as i32,
+    }
+}
+
+fn tick_char(
+    ch: &mut CharState,
+    cfg: &crate::config::Config,
+    si: &ScreenInfo,
+    wins: &[WinInfo],
+    sprite_size: f64,
+    dpi: u32,
+) {
     let assets: &SpriteAssets = &ch.assets;
-    let dpi = windows_wm::window_dpi(ch.hwnd);
     let density_changed = ch.dpi != dpi;
     ch.dpi = dpi;
     let scale = dpi as f64 / 96.;
@@ -740,7 +794,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         };
         let sr = sprite_for_state(pose, ch.facing, &ch.assets.animations);
         let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
-        let (px, py) = (ch.char_pos.0 as i32, ch.char_pos.1 as i32);
+        let (px, py) = (ch.char_pos.0.round() as i32, ch.char_pos.1.round() as i32);
         if density_changed {
             sync_pet_window_size(ch.hwnd, &sprite);
         }
@@ -857,6 +911,11 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
     let prev_cy = ch.char_pos.1;
 
     let psi = si.physics_screen();
+    if let Surface::Desktop { x } = &mut ch.surface {
+        // A display may have vanished or its work area may have shrunk.
+        *x = psi.clamp_center(*x, sprite_size / 2.);
+        ch.char_pos.0 = *x;
+    }
 
     // Sprite sizes needed by physics functions.
     let stand_size = assets.size("s-stand", dpi);
@@ -869,8 +928,8 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
 
     // Off-screen safeguard: only applies to free-flying states.
     // Window-anchored surfaces use local coordinates; surface_still_valid handles disappearance.
-    if matches!(&ch.surface, Surface::Airborne | Surface::Desktop { .. }) {
-        physics::check_off_screen(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &psi, stand_size, -stand_size.1);
+    if matches!(&ch.surface, Surface::Airborne) {
+        physics::check_off_screen(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &psi, stand_size, si.top);
     }
 
     // Landing detection (swept check).
@@ -1033,6 +1092,10 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
             ch.visible = true;
         }
     }
+    if !matches!(ch.surface, Surface::Airborne) {
+        // Keep the last rendered location for loss of a host window.
+        ch.char_pos = (px as f64, py as f64);
+    }
     ch.last_screen_pos = (px, py);
 }
 
@@ -1057,8 +1120,6 @@ fn tick_all() {
             app.last_full_tick = Instant::now();
         }
 
-        let si = windows_wm::screen_info();
-
         pointer::reset_if_idle();
         cage::sync(app);
         if let Some(id) = app.library.requested() {
@@ -1071,7 +1132,7 @@ fn tick_all() {
         // Phase 1 — all mutations to win_cache happen here before we borrow wins.
         let full_refresh = app.win_cache.ticks_until_refresh == 0;
         if full_refresh {
-            windows_wm::list_windows_into(&mut app.win_cache.wins, &si);
+            windows_wm::list_windows_into(&mut app.win_cache.wins);
             let attract_dist = app.chars.first()
                 .map(|ch| ch.config.lock().unwrap().current.jump.climb_attract_dist)
                 .unwrap_or(600.0);
@@ -1131,7 +1192,14 @@ fn tick_all() {
                 continue;
             }
             let cfg = app.chars[i].effective_config.clone();
-            tick_char(&mut app.chars[i], &cfg, &si, &wins, app.sprite_size);
+            let ch = &mut app.chars[i];
+            let pt = pet_point(ch, wins);
+            let si = windows_wm::screen_at(pt);
+            let dpi = windows_wm::dpi_at(pt, ch.hwnd);
+            // Ignore windows entirely on other monitors when choosing a target.
+            app.local_wins.clear();
+            app.local_wins.extend(wins.iter().copied().filter(|w| si.overlaps(w)));
+            tick_char(ch, &cfg, &si, &app.local_wins, app.sprite_size, dpi);
         }
 
         // Post-tick: separate resting characters that are too close on the same surface.
@@ -1172,17 +1240,24 @@ fn tick_all() {
 
                         let nudge = if pos_j >= pos_i { half_sprite - dist } else { -(half_sprite - dist) };
                         let edge_buf = app.chars[j].last_sprite_w / 2.0 + 3.0;
-                        match &mut app.chars[j].surface {
+                        let (before, after) = app.chars.split_at_mut(j);
+                        let other = &before[i];
+                        let pet = &mut after[0];
+                        match &mut pet.surface {
                             Surface::Desktop { x } => {
-                                let new_x = (*x + nudge).clamp(edge_buf, si.width - edge_buf);
+                                let a = windows_wm::screen_at(pet_point(other, wins));
+                                let b = windows_wm::screen_at(POINT { x: *x as i32, y: pet.char_pos.1 as i32 });
+                                if a != b { continue; }
+                                let new_x = a.physics_screen().clamp_center(*x + nudge, edge_buf);
                                 *x = new_x;
-                                app.chars[j].char_pos.0 = new_x;
+                                pet.char_pos.0 = new_x;
                             }
                             Surface::WindowTop { win_id, x_local } => {
                                 let win_w = windows_wm::find_win(*win_id, &wins)
                                     .map(|w| w.w)
                                     .unwrap_or(f64::MAX);
-                                *x_local = (*x_local + nudge).clamp(edge_buf, win_w - edge_buf);
+                                let inset = edge_buf.min(win_w / 2.);
+                                *x_local = (*x_local + nudge).clamp(inset, win_w - inset);
                             }
                             _ => {}
                         }
@@ -1214,7 +1289,7 @@ fn tick_all() {
                     } else if !ch.bubble_hwnd.is_null() {
                         // Reposition to track character.
                         let alpha = (bs.alpha() * 255.0) as u8;
-                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, alpha); }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, alpha, ch.dpi); }
                     }
                 }
             }
@@ -1234,7 +1309,7 @@ fn tick_all() {
                                 unsafe { create_bubble_hwnd(hinstance, char_hwnd) };
                         }
                         let ch = &app.chars[i];
-                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, 255); }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, 255, ch.dpi); }
                         app.chars[i].bubble_state = Some(bs);
                     }
                     // Fire OneShot animation alongside speech if specified.
@@ -1309,19 +1384,19 @@ fn update_tray_countdown(hwnd: HWND, remaining: Option<f64>) {
     }
 }
 
-fn release_desktop(ch: &mut CharState) {
+fn release_desktop(ch: &mut CharState, pt: POINT) {
     ch.drag_origin = None;
     ch.drag_offset = None;
     ch.snap_highlight = false;
-    let si = windows_wm::screen_info();
-    let wins = windows_wm::list_windows(&si);
+    let si = windows_wm::screen_at(pt);
+    let wins = windows_wm::list_windows();
     let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
     let (sw, sh) = ch.assets.size(&sr.name, ch.dpi);
     let anchor_cx = ch.char_pos.0 + sw / 2.0;
     let anchor_cy = ch.char_pos.1 + sh;
     let drop_surface = windows_wm::find_surface_for_drop(anchor_cx, anchor_cy, &wins, &si);
     let landed_on_surface = drop_surface.is_some();
-    let new_surface = drop_surface.unwrap_or(Surface::Airborne);
+    let mut new_surface = drop_surface.unwrap_or(Surface::Airborne);
     let cfg = ch.config.lock().unwrap().current.clone();
     let new_anim = {
         let ctx = BehaviorContext {
@@ -1348,6 +1423,10 @@ fn release_desktop(ch: &mut CharState) {
             shocked: 0.,
         }
     };
+    if let Surface::Desktop { x } = &mut new_surface {
+        *x = si.physics_screen().clamp_center(*x, sw / 2.);
+        ch.char_pos.1 = si.floor_y() - 1.;
+    }
     ch.surface = new_surface;
 }
 
@@ -1532,7 +1611,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                                 let (cx, cy) = app.chars[i].char_pos;
                                 let foot_x = cx + sw / 2.0;
                                 let foot_y = cy + sh;
-                                let si = windows_wm::screen_info();
+                                let si = windows_wm::screen_at(pt);
                                 let in_snap = {
                                     let wins: &[_] = &app.win_cache.wins;
                                     windows_wm::find_drop_surface(foot_x, foot_y, wins, &si).is_some()
@@ -1566,7 +1645,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
                             if let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd == hwnd) {
-                                release_desktop(ch);
+                                release_desktop(ch, pt);
                             }
                         }
                     });
@@ -2188,6 +2267,7 @@ pub fn run() {
                 weather: weather_handle,
                 weather_cfg: user_cfg.weather,
                 win_cache: WinListCache::default(),
+                local_wins: Vec::new(),
                 tick_rate_ac: user_cfg.display.tick_rate_ac.max(1),
                 tick_rate_battery: user_cfg.display.tick_rate_battery.max(1),
                 tick_rate: if crate::power::on_ac_power() {
@@ -2276,7 +2356,7 @@ mod dpi_tests {
 
         let manifest = manifest::load_from_bytes(MANIFEST_TOML).unwrap();
         let assets = SpriteAssets::load_embedded(SPRITES, &manifest, 150.).unwrap();
-        let screen = ScreenInfo { width: 4112., height: 2580., taskbar_height: 96. };
+        let screen = ScreenInfo { left: 0., top: 0., width: 4112., height: 2484. };
         let window = WinInfo { id: 1, x: 180., y: 600., w: 800., h: 400. };
         for (dpi, width, height) in [(96, 165, 87), (144, 248, 130), (192, 330, 173), (96, 165, 87)] {
             let sprite = assets.sprite("s-stand", false, dpi).unwrap();
