@@ -390,7 +390,6 @@ fn ensure_config(path: &Path) -> std::io::Result<()> {
 }
 
 /// Engine-written Vivarium geometry. Preserve comments and unrelated keys.
-#[cfg(target_os = "macos")]
 pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
     let Some(path) = user_config_path() else {
         return;
@@ -403,7 +402,6 @@ pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn patch_vivarium(path: &Path, edit: impl FnOnce(&mut toml_edit::Table)) -> std::io::Result<()> {
     ensure_config(path)?;
     let src = std::fs::read_to_string(path)?;

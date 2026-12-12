@@ -52,25 +52,27 @@ pub struct Sprite {
 }
 
 impl Sprite {
-    pub fn pixels(&self, level: crate::drag_light::DragLight) -> &[u8] {
+    pub fn pixels(&self, level: crate::drag_light::DragLight) -> (&[u8], i32) {
         use crate::drag_light::DragLight;
         let index = match level {
-            DragLight::Off => return &self.bgra,
+            DragLight::Off | DragLight::Resize(..) => return (&self.bgra, 0),
             DragLight::Hover => 0,
             DragLight::Held => 1,
             DragLight::Landing => 2,
         };
-        self.lit[index].get_or_init(|| {
-            let mut pixels = self.bgra.clone();
-            for pixel in pixels.chunks_exact_mut(4) {
-                let alpha = pixel[3];
-                let lift = (u16::from(level.brightness()) * u16::from(alpha) / 255) as u8;
-                for channel in &mut pixel[..3] {
-                    *channel = channel.saturating_add(lift).min(alpha);
+        let pixels = self.lit[index].get_or_init(|| {
+            let mut straight = self.bgra.clone();
+            for p in straight.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                let alpha = u16::from(p[3]).max(1);
+                for channel in &mut p[..3] {
+                    *channel = (u16::from(*channel) * 255 / alpha).min(255) as u8;
                 }
             }
-            pixels
-        })
+            let lit = crate::drag_light::decorate(&straight, self.w as u32, self.h as u32, level);
+            crate::vivarium::rgba_to_bgra_premul(&lit)
+        });
+        (pixels, crate::drag_light::padding(self.w as u32, self.h as u32) as i32)
     }
 }
 

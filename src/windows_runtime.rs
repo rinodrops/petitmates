@@ -4,8 +4,6 @@
 //! Windows runtime: transparent layered window, 10 Hz tick loop (WM_TIMER),
 //! full state-machine integration, and system-tray icon.
 //!
-//! Phase 1: full behavior state machine, no ⌘+drag (planned for Phase 2).
-//!
 //! ## Coordinate system
 //! All positions use Windows screen coordinates (top-left origin, Y down),
 //! which are identical to CG coordinates used throughout the engine.  No
@@ -14,6 +12,7 @@
 
 use rand::{Rng, SeedableRng};
 mod cage;
+mod pointer;
 use crate::drag_light::DragLight;
 
 use std::cell::RefCell;
@@ -482,6 +481,7 @@ unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i
         if GetWindowRect(owner, &mut pet) == 0 || GetMonitorInfoW(display, &mut monitor) == 0 {
             return;
         }
+        pointer::unpad(owner, &mut pet);
         let dpi = windows_wm::window_dpi(owner);
         let Some((pixels, r)) = render_bubble_bgra(text, font_size, dpi, pet, monitor.rcWork) else {
             return;
@@ -736,9 +736,19 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
         let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
         let (px, py) = (ch.char_pos.0 as i32, ch.char_pos.1 as i32);
-        if density_changed { sync_pet_window_size(ch.hwnd, &sprite); }
-        let level = if !ch.drag_moved { DragLight::Hover } else if ch.snap_highlight { DragLight::Landing } else { DragLight::Held };
-        unsafe { set_layered_content(ch.hwnd, sprite.pixels(level), sprite.w, sprite.h, px, py, 255); }
+        if density_changed {
+            sync_pet_window_size(ch.hwnd, &sprite);
+        }
+        let level = if !ch.drag_moved {
+            DragLight::Hover
+        } else if ch.snap_highlight {
+            DragLight::Landing
+        } else {
+            DragLight::Held
+        };
+        unsafe {
+            pointer::draw(ch.hwnd, &sprite, level, px, py, 255);
+        }
         return;
     }
 
@@ -983,7 +993,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
 
     if density_changed { sync_pet_window_size(ch.hwnd, &sprite); }
     unsafe {
-        set_layered_content(ch.hwnd, sprite.pixels(level), sprite.w, sprite.h, px, py, alpha);
+        pointer::draw(ch.hwnd, &sprite, level, px, py, alpha);
 
         // Z-order: place the character just above its host window so the host
         // is visible underneath the character, but windows in front of the host
@@ -1044,6 +1054,7 @@ fn tick_all() {
 
         let si = windows_wm::screen_info();
 
+        pointer::reset_if_idle();
         cage::sync(app);
         if let Some(id) = app.library.requested() {
             let result = cage::switch(app, id);
@@ -1341,10 +1352,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     unsafe {
         match msg {
             // Pass-through by default; capture when Ctrl is held.
+            WM_NCDESTROY => {
+                pointer::forget(hwnd);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_NCHITTEST if cage::ignoring_pet(hwnd) => HTTRANSPARENT as LRESULT,
             WM_NCHITTEST => {
                 let ctrl = GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000 != 0;
-                if ctrl { HTCLIENT as LRESULT } else { HTTRANSPARENT as LRESULT }
+                if ctrl && pointer::hit(hwnd, lp) {
+                    HTCLIENT as LRESULT
+                } else {
+                    HTTRANSPARENT as LRESULT
+                }
+            }
+            WM_SETCURSOR if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
+                pointer::set(0, GetCapture() == hwnd);
+                1
             }
             WM_LBUTTONDOWN => {
                 let mut pt = POINT { x: 0, y: 0 };
@@ -1355,6 +1378,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         if let Some(i) = idx {
                             let mut r: RECT = mem::zeroed();
                             GetWindowRect(hwnd, &mut r);
+                            pointer::unpad(hwnd, &mut r);
                             let (lx, ly) = (r.left, r.top);
                             if let Some(c) = &mut app.cage {
                                 app.chars[i].drag_origin = Some((
@@ -1364,6 +1388,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                                 ));
                                 c.begin_desktop(
                                     hwnd,
+                                    pt,
                                     (
                                         (pt.x - r.left) as f64 / (r.right - r.left).max(1) as f64,
                                         (pt.y - r.top) as f64 / (r.bottom - r.top).max(1) as f64,
@@ -2241,6 +2266,12 @@ mod dpi_tests {
         for (dpi, width, height) in [(96, 165, 87), (144, 248, 130), (192, 330, 173), (96, 165, 87)] {
             let sprite = assets.sprite("s-stand", false, dpi).unwrap();
             assert_eq!((sprite.w, sprite.h), (width, height));
+            for light in [DragLight::Off, DragLight::Hover, DragLight::Held, DragLight::Landing] {
+                let (pixels, pad) = sprite.pixels(light);
+                assert_eq!(pad == 0, light == DragLight::Off);
+                assert_eq!(pixels.len(), ((width + 2 * pad) * (height + 2 * pad) * 4) as usize);
+                assert!(std::ptr::eq(pixels, sprite.pixels(light).0));
+            }
             let size = assets.size("s-stand", dpi);
             let anchor = assets.anchor("s-stand", dpi).unwrap();
             let (_, floor_top) = surface_to_screen_pos(

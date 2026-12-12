@@ -141,7 +141,7 @@ Drop anywhere — onto a window edge, a wall, or the desktop floor — and the c
 
 Move your cursor over a character and it fades to 25% opacity, letting you interact with whatever is behind it.
 
-Hold **⌘** on macOS or **Ctrl** on Windows and point at a Free Roam pet to see which pet you can pick up. Inside the Vivarium, point at a visible pet to highlight and drag it. Release to place it on the closest foothold its species can use. Drag through the glass to move that pet between Free Roam and the cage. Inside, a marker shows where it will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The empty cage stays open when its last pet leaves. The glass side walls and base glow pale blue when you can move the cage. The highlight grows stronger while you drag and follows the object you picked up.
+Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the cage. An open hand and a white outline identify the pet. As you drag, the hand closes, the outline turns cyan and a ring appears under the pet’s feet. Drag through the glass to move that pet between Free Roam and the cage. A marker inside the cage shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The cage stays open when its last pet leaves.
 
 On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level cage to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse. For group moves, **⌘ + right-click** the glass (**Ctrl + right-click** on Windows), then choose **Move all pets into the cage** or **Return all pets to Free Roam**. The empty cage stays visible.
 
@@ -157,7 +157,7 @@ Enable **Settings → Display → Startup pet placement → Restore last placeme
 
 Choose **Cage → Edit Vivarium…** to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the cage to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** saves the habitat and resumes the animals. **Cancel** or closing the panel restores the previous layout.
 
-The width presets are 45, 60, 90, and 120 cm. Changing the cage width lays more or less sand across the bottom while props and animals keep their scale. Drag with Command to move the cage, or drag an edge with Option and Command to resize it. Settings → Vivarium adjusts the display zoom.
+The width presets are 45, 60, 90, and 120 cm. Changing the cage width lays more or less sand across the bottom while props and animals keep their scale. Hold Command and drag an empty part of the glass to move the cage. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize. Settings → Vivarium adjusts the display zoom.
 
 A ceiling-mounted basking lamp lights the warm end. A linear UVB fixture mounts on the left wall. Bearded dragons warm up under the lamp and cool down in the stone hide. The 90 and 120 cm sand habitats also include driftwood and a basking slate. Pond turtles lift their nose to breathe in the shallows and climb the ramp for a short bask.
 
@@ -173,7 +173,7 @@ Saved cages, layouts, named profiles, colors, and list order travel between devi
 
 ### Vivarium preview on Windows 11
 
-Choose the pond in **Cage Library**, then use **Pets → Put in Vivarium** to bring the turtle and dragon inside. Ctrl-drag the glass to move the cage. **Pets → Return to Free Roam** releases its residents.
+Choose the pond in **Cage Library**, then use **Pets → Put in Vivarium** to bring the turtle and dragon inside. Ctrl-drag an empty part of the glass to move the cage. Ctrl-drag an edge or corner to resize it. The selected edges turn white. Release to save or press Esc to cancel the resize. **Pets → Return to Free Roam** releases its residents.
 
 ### Individual Pets
 

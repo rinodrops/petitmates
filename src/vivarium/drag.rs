@@ -130,14 +130,14 @@ impl ResidentDrag {
             .as_ref()
             .is_some_and(|(src, l, _)| Rc::ptr_eq(src, &p.rgba) && *l == level)
         {
-            let mut rgba = p.rgba.to_vec();
-            for px in rgba.chunks_exact_mut(4) {
-                for c in &mut px[..3] {
-                    *c = c.saturating_add(level.brightness());
-                }
-            }
+            let rgba = crate::drag_light::decorate(&p.rgba, p.w, p.h, level);
             self.lit = Some((p.rgba.clone(), level, rgba.into()));
         }
+        let pad = crate::drag_light::padding(p.w, p.h);
+        p.x -= pad as i32;
+        p.y -= pad as i32;
+        p.w += pad * 2;
+        p.h += pad * 2;
         p.rgba = self.lit.as_ref().unwrap().2.clone();
     }
 
@@ -288,11 +288,12 @@ mod tests {
     }
 
     #[test]
-    fn capture_keeps_the_grab_offset_and_brightens_only_the_selected_pose() {
+    fn capture_keeps_the_grab_offset_and_outlines_only_the_selected_pose() {
         let mut drag = ResidentDrag::default();
         let original = vec![pose(1, false), pose(2, true)];
         let frame = drag.frame(original.clone(), Some((4, 5)), None, None);
-        assert!(frame[0].rgba[0] > original[0].rgba[0]);
+        assert!(frame[0].w > original[0].w);
+        assert_eq!(drag.pick((5, 5), None, None), None);
         assert!(Rc::ptr_eq(&frame[1].rgba, &original[1].rgba));
         assert!(drag.begin(1, (4, 5)));
         drag.move_to(
@@ -310,9 +311,9 @@ mod tests {
             .frame(original.clone(), None, None, None)
             .pop()
             .unwrap();
-        assert_eq!((held.id, held.x, held.y), (1, 14, 7));
-        assert!(held.rgba[0] > frame[0].rgba[0]);
-        assert_eq!(held.rgba[7], 0);
+        let pad = crate::drag_light::padding(2, 1) as i32;
+        assert_eq!((held.id, held.x + pad, held.y + pad), (1, 14, 7));
+        assert_ne!(held.rgba, frame[0].rgba);
         assert!(Rc::ptr_eq(
             &held.rgba,
             &drag.frame(original, None, None, None).last().unwrap().rgba
@@ -343,7 +344,8 @@ mod tests {
             1.,
         );
         let held = drag.frame(original.clone(), None, None, None);
-        assert_eq!((held[0].x, held[0].y), (18, 0));
+        let pad = crate::drag_light::padding(2, 1) as i32;
+        assert_eq!((held[0].x + pad, held[0].y + pad), (18, 0));
         drag.cancel();
         let frame = drag.frame(original, None, None, None);
         assert_eq!((frame[0].x, frame[0].y), (4, 5));

@@ -421,28 +421,54 @@ fn wall_thickness(sx: f64, sy: f64) -> (f64, f64) {
     ((WALL_GLASS_W as f64 * sx).max(2.0), (WALL_GLASS_H as f64 * sy).max(2.0))
 }
 
-/// Reflect cool light through the thickness of the glass. Keep the existing
-/// specular lips visible and leave final corner clipping to the compositor.
+/// Restrict the highlight to the active perimeter, leaving the scene unchanged.
 fn reflect_panes(fb: &mut Framebuffer, sx: f64, sy: f64, light: DragLight) {
-    let (r, g, b, a) = match light {
+    use super::{EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT, EDGE_TOP};
+    let (sides, held, resize) = match light {
         DragLight::Off => return,
-        DragLight::Hover => (178, 235, 249, 90),
-        DragLight::Held | DragLight::Landing => (216, 247, 255, 169),
+        DragLight::Resize(edges, active) => (edges, active, true),
+        _ => (15, light != DragLight::Hover, false),
     };
-    let (width, height) = wall_thickness(sx, sy);
-    // draw_glass classifies pixel centers (coordinate + 0.5).
-    let edge = |v: f64| (v - 0.5).ceil() as u32;
-    let left_end = edge(width).min(fb.w);
-    let right_start = edge(fb.w as f64 - width).max(left_end);
-    let bottom_start = edge(fb.h as f64 - height);
-    for y in 0..bottom_start {
-        for x in (0..left_end).chain(right_start..fb.w) {
-            over(fb, x, y, r, g, b, a);
+    let scale = sx.min(sy).clamp(0.65, 4.);
+    let line = (scale * if held { 5. } else { 3. }).round() as u32;
+    let radius = line * 2;
+    let (w, h) = (fb.w, fb.h);
+    for y in 0..h {
+        let mut dy = u32::MAX;
+        if sides & EDGE_TOP != 0 {
+            dy = y;
         }
-    }
-    for y in bottom_start..fb.h {
-        for x in 0..fb.w {
-            over(fb, x, y, r, g, b, a);
+        if sides & EDGE_BOTTOM != 0 {
+            dy = dy.min(h - 1 - y);
+        }
+        let mut paint = |x: u32| {
+            let mut d = dy;
+            if sides & EDGE_LEFT != 0 {
+                d = d.min(x);
+            }
+            if sides & EDGE_RIGHT != 0 {
+                d = d.min(w - 1 - x);
+            }
+            if d >= radius {
+                return;
+            }
+            let alpha = if d < line {
+                if held || resize { 255 } else { 194 }
+            } else {
+                ((radius - d) * (if held { 151 } else { 97 }) / line) as u8
+            };
+            if resize || d == line / 2 {
+                over(fb, x, y, 255, 255, 255, alpha);
+            } else {
+                over(fb, x, y, 43, 222, 255, alpha);
+            }
+        };
+        if dy < radius {
+            (0..w).for_each(paint);
+        } else {
+            (0..radius.min(w))
+                .chain(w.saturating_sub(radius).max(radius)..w)
+                .for_each(&mut paint);
         }
     }
 }
@@ -791,29 +817,35 @@ mod tests {
     }
 
     #[test]
-    fn reflection_fills_all_three_panes_once_and_preserves_the_front_and_lid() {
-        for scale in [0.75, 0.78125, 1.0, 1.125, 1.5, 2.0] {
-            let w = 161;
-            let h = 79;
-            let base = Framebuffer { w, h, rgba: [25, 84, 95, 255].repeat((w * h) as usize) };
-            let mut hover = base.clone();
-            let mut held = base.clone();
-            reflect_panes(&mut hover, scale, scale, DragLight::Hover);
-            reflect_panes(&mut held, scale, scale, DragLight::Held);
-            let (width, height) = wall_thickness(scale, scale);
-            for y in 0..h {
-                for x in 0..w {
-                    let i = idx(&base, x, y);
-                    let xf = f64::from(x) + 0.5;
-                    let yf = f64::from(y) + 0.5;
-                    if xf < width || xf >= f64::from(w) - width || yf >= f64::from(h) - height {
-                        assert!(hover.rgba[i] > base.rgba[i] && held.rgba[i] > hover.rgba[i]);
-                        assert_eq!(hover.rgba[i..i + 4], hover.rgba[..4]);
-                        assert_eq!(held.rgba[i..i + 4], held.rgba[..4]);
-                    } else {
-                        assert_eq!(base.rgba[i..i + 4], hover.rgba[i..i + 4]);
-                        assert_eq!(base.rgba[i..i + 4], held.rgba[i..i + 4]);
-                    }
+    fn only_selected_edges_light_up() {
+        use super::super::{EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT, EDGE_TOP};
+        let base = Framebuffer {
+            w: 161,
+            h: 79,
+            rgba: [25, 84, 95, 255].repeat(161 * 79),
+        };
+        for scale in [0.75, 1., 1.5, 2.] {
+            for sides in [
+                EDGE_BOTTOM,
+                EDGE_TOP,
+                EDGE_RIGHT,
+                EDGE_LEFT,
+                EDGE_LEFT | EDGE_TOP,
+                EDGE_BOTTOM | EDGE_RIGHT,
+                EDGE_LEFT | EDGE_BOTTOM,
+                EDGE_RIGHT | EDGE_TOP,
+            ] {
+                let mut fb = base.clone();
+                reflect_panes(&mut fb, scale, scale, DragLight::Resize(sides, true));
+                for (bit, x, y) in [
+                    (EDGE_TOP, 80, 1),
+                    (EDGE_BOTTOM, 80, 77),
+                    (EDGE_LEFT, 1, 39),
+                    (EDGE_RIGHT, 159, 39),
+                    (0, 80, 39),
+                ] {
+                    let i = idx(&fb, x, y);
+                    assert_eq!(fb.rgba[i] == 255, sides & bit != 0);
                 }
             }
         }

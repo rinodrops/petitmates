@@ -162,7 +162,6 @@ impl Library {
             true,
         )
     }
-    #[cfg(target_os = "macos")]
     pub fn resize(w: u32, h: u32) -> Result<()> {
         store(
             |lib| {
