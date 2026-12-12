@@ -12,6 +12,10 @@
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+    MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -40,39 +44,80 @@ const SNAP: f64 = 8.0;
 
 // ---- Types ----
 
-/// Primary-monitor geometry in Windows screen coordinates.
-#[derive(Debug, Clone, Copy)]
+/// Work area in signed physical desktop coordinates. Keep the monitor bounds
+/// separate so taskbars at the top or either side are respected too.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenInfo {
+    pub left: f64,
+    pub top: f64,
     pub width: f64,
     pub height: f64,
-    /// Height of the taskbar (bottom inset of the usable work area).
-    /// If the taskbar is at the top/side this may be 0; only bottom taskbar
-    /// is fully supported in this release.
-    pub taskbar_height: f64,
 }
 
 impl ScreenInfo {
-    /// Y coordinate of the desktop floor (top of the taskbar) in screen
-    /// coordinates. The character stands at this Y level.
-    pub fn floor_y(&self) -> f64 {
-        self.height - self.taskbar_height
+    fn from_rect(r: RECT) -> Self {
+        Self {
+            left: r.left as f64,
+            top: r.top as f64,
+            width: (r.right - r.left) as f64,
+            height: (r.bottom - r.top) as f64,
+        }
     }
 
-    /// Convert to the platform-independent view used by physics functions.
+    pub fn floor_y(&self) -> f64 {
+        self.top + self.height
+    }
+
     pub fn physics_screen(&self) -> PhysicsScreen {
-        PhysicsScreen { width: self.width, height: self.height, floor_y: self.floor_y() }
+        PhysicsScreen {
+            left: self.left,
+            top: self.top,
+            width: self.width,
+            height: self.height,
+            floor_y: self.floor_y(),
+        }
+    }
+
+    pub fn overlaps(&self, w: &WinInfo) -> bool {
+        w.x < self.left + self.width && w.right() > self.left && w.y < self.floor_y() && w.bottom() > self.top
     }
 }
 
-// ---- Screen info ----
+fn info(monitor: HMONITOR) -> Option<MONITORINFO> {
+    let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    (!monitor.is_null() && unsafe { GetMonitorInfoW(monitor, &mut mi) } != 0).then_some(mi)
+}
 
-/// A stationary layered window can keep its old window DPI after a display
-/// scale change. Read the effective DPI from its monitor on the UI thread.
-pub fn window_dpi(hwnd: HWND) -> u32 {
-    use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+fn work_area(monitor: HMONITOR) -> ScreenInfo {
+    info(monitor)
+        .map(|mi| ScreenInfo::from_rect(mi.rcWork))
+        .unwrap_or_else(|| unsafe {
+            ScreenInfo {
+                left: 0.,
+                top: 0.,
+                width: GetSystemMetrics(SM_CXSCREEN).max(1) as f64,
+                height: (GetSystemMetrics(SM_CYSCREEN) - 40).max(1) as f64,
+            }
+        })
+}
+
+pub fn screen_info() -> ScreenInfo {
+    screen_at(POINT { x: 0, y: 0 })
+}
+
+pub fn screen_at(pt: POINT) -> ScreenInfo {
+    work_area(unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) })
+}
+
+pub fn screen_for_rect(rect: &RECT) -> Option<ScreenInfo> {
+    info(unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONULL) }).map(|mi| ScreenInfo::from_rect(mi.rcWork))
+}
+
+// Layered windows can retain their previous DPI until the next presentation.
+fn monitor_dpi(monitor: HMONITOR, hwnd: HWND) -> u32 {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let (mut x, mut y) = (0, 0);
         if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) == 0 && x > 0 {
             x
@@ -82,22 +127,12 @@ pub fn window_dpi(hwnd: HWND) -> u32 {
     }
 }
 
-pub fn screen_info() -> ScreenInfo {
-    unsafe {
-        let w = GetSystemMetrics(SM_CXSCREEN) as f64;
-        let h = GetSystemMetrics(SM_CYSCREEN) as f64;
-        // Work area = screen minus taskbar.
-        let mut wa = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut _, 0);
-        // Assume taskbar is at the bottom. If the call failed (wa.bottom == 0),
-        // fall back to a typical 40 px taskbar height so floor_y() stays valid.
-        let taskbar_height = if wa.bottom > 0 {
-            (h - wa.bottom as f64).max(0.0)
-        } else {
-            40.0
-        };
-        ScreenInfo { width: w, height: h, taskbar_height }
-    }
+pub fn window_dpi(hwnd: HWND) -> u32 {
+    monitor_dpi(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }, hwnd)
+}
+
+pub fn dpi_at(pt: POINT, hwnd: HWND) -> u32 {
+    monitor_dpi(unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) }, hwnd)
 }
 
 // ---- Window enumeration ----
@@ -106,9 +141,6 @@ struct EnumCtx {
     my_pid: u32,
     // Raw pointer to the output buffer; valid for the duration of EnumWindows.
     wins: *mut Vec<WinInfo>,
-    screen_w: f64,
-    screen_h: f64,
-    usable_h: f64,
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
@@ -179,16 +211,14 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
 
     if w < MIN_WIN_W || h < MIN_WIN_H { return TRUE; }
 
-    // Exclude fullscreen / maximized windows.
-    if w >= ctx.screen_w * FULLSCREEN_FRAC && h >= ctx.usable_h * FULLSCREEN_FRAC {
-        return TRUE;
-    }
-
-    // Exclude windows that don't overlap the primary monitor rectangle.
-    // This prevents characters from jumping to windows on secondary monitors.
+    // Use the display with the largest overlap. A spanning window can be
+    // wider than a display without covering its work area.
+    let Some(screen) = screen_for_rect(&r) else { return TRUE };
     let x = r.left as f64;
     let y = r.top as f64;
-    if x + w <= 0.0 || x >= ctx.screen_w || y + h <= 0.0 || y >= ctx.screen_h {
+    let visible_w = (r.right as f64).min(screen.left + screen.width) - x.max(screen.left);
+    let visible_h = (r.bottom as f64).min(screen.floor_y()) - y.max(screen.top);
+    if visible_w >= screen.width * FULLSCREEN_FRAC && visible_h >= screen.height * FULLSCREEN_FRAC {
         return TRUE;
     }
 
@@ -205,24 +235,21 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
 /// Fills `buf` with visible, non-minimised, non-system windows that are valid
 /// Petit Mates surface candidates.  The buffer is cleared before use so it
 /// can be reused across ticks.
-pub fn list_windows_into(buf: &mut Vec<WinInfo>, si: &ScreenInfo) {
+pub fn list_windows_into(buf: &mut Vec<WinInfo>) {
     buf.clear();
     let buf_ptr: *mut Vec<WinInfo> = buf;
     let mut ctx = EnumCtx {
         my_pid: unsafe { GetCurrentProcessId() },
         wins: buf_ptr,
-        screen_w: si.width,
-        screen_h: si.height,
-        usable_h: si.floor_y(),
     };
     unsafe { EnumWindows(Some(enum_proc), &mut ctx as *mut EnumCtx as LPARAM) };
 }
 
 /// Returns visible, non-minimised, non-system windows that are valid Petit
 /// Mates surface candidates.
-pub fn list_windows(si: &ScreenInfo) -> Vec<WinInfo> {
+pub fn list_windows() -> Vec<WinInfo> {
     let mut result = Vec::new();
-    list_windows_into(&mut result, si);
+    list_windows_into(&mut result);
     result
 }
 
@@ -264,7 +291,7 @@ pub fn find_surface_near(
     wins: &[WinInfo],
     si: &ScreenInfo,
 ) -> Option<Surface> {
-    for win in wins {
+    for win in wins.iter().filter(|win| si.overlaps(win)) {
         let on_left  = (cx - win.x).abs() < SNAP;
         let on_right = (cx - win.right()).abs() < SNAP;
         let on_top   = (cy - win.y).abs() < SNAP;
@@ -321,7 +348,7 @@ pub fn find_surface_for_drop(
     //    Checked before the window-top fallback so side walls take priority
     //    when the user explicitly drops near an edge.
     let mut best_wall: Option<(f64, Surface)> = None;
-    for win in wins {
+    for win in wins.iter().filter(|win| si.overlaps(win)) {
         let in_y = cy >= win.y && cy <= win.bottom();
         if !in_y { continue; }
         let dist_r = (cx - win.right()).abs();
@@ -346,6 +373,7 @@ pub fn find_surface_for_drop(
     //    300 px below it, so that "dropped slightly above" and "dropped inside"
     //    both resolve to that window's top edge.
     let best_win = wins.iter()
+        .filter(|w| si.overlaps(w))
         .filter(|w| cx >= w.x - SNAP && cx <= w.right() + SNAP) // x-range
         .filter(|w| cy >= w.y - 300.0 && cy <= w.bottom() + SNAP) // y-range (foot near/inside window)
         .min_by(|a, b| {
@@ -379,3 +407,83 @@ pub fn find_drop_surface(
     find_surface_for_drop(cx, cy, wins, si)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::behavior::{Dir, State};
+    use crate::physics;
+
+    #[test]
+    fn upper_floor_ignores_the_window_below_it() {
+        let screen = ScreenInfo {
+            left: 0.,
+            top: -2532.,
+            width: 4608.,
+            height: 2436.,
+        };
+        let lower = WinInfo {
+            id: 1,
+            x: 300.,
+            y: 50.,
+            w: 800.,
+            h: 400.,
+        };
+        let surface = find_surface_for_drop(700., -96., &[lower], &screen).unwrap();
+        assert!(matches!(surface, Surface::Desktop { x: 700. }));
+        let ctx = physics::surface_context(
+            &surface,
+            120.,
+            Dir::Right,
+            600.,
+            80.,
+            600.,
+            60.,
+            &[],
+            &screen.physics_screen(),
+        );
+        assert!(!ctx.1);
+        let spanning = WinInfo { y: -270., ..lower };
+        assert!(matches!(
+            find_drop_surface(700., -270., &[spanning], &screen),
+            Some(Surface::WindowTop {
+                win_id: 1,
+                x_local: 400.
+            })
+        ));
+    }
+
+    #[test]
+    fn left_display_preserves_signed_landing_and_spawn_coordinates() {
+        let work = ScreenInfo {
+            left: -1920.,
+            top: 40.,
+            width: 1920.,
+            height: 1000.,
+        };
+        let screen = work.physics_screen();
+        let mut pos = (-1060., 980.);
+        let mut state = State::Falling {
+            vx: 0.,
+            vy: 12.,
+            shocked: 0.,
+        };
+        let mut surface = Surface::Airborne;
+        assert!(!physics::check_off_screen(
+            &mut state,
+            &mut surface,
+            &mut pos,
+            &screen,
+            (120., 60.),
+            work.top,
+        ));
+        let hit = physics::check_landing(&state, 970., pos, &screen, &[], 120., (120., 60.)).unwrap();
+        assert!(matches!(hit.new_surface, Surface::Desktop { x: -1000. }));
+        assert_eq!(hit.surface_y, 1040.);
+        assert_eq!(screen.clamp_center(-2000., 60.), -1860.);
+        assert_eq!(screen.clamp_center(0., 60.), -60.);
+        let (x, y) = physics::startup_drop(&screen, 120., work.top);
+        assert!((-1920. ..-120.).contains(&x));
+        assert_eq!(y, 40.);
+    }
+}

@@ -852,6 +852,52 @@ mod tests {
     }
 
     #[test]
+    fn prop_source_density_does_not_change_its_footprint() {
+        let pose = super::super::Pose {
+            flip_x: false,
+            left: 8.,
+            top: 8.,
+            sw: 40.,
+            sh: 20.,
+            angle_deg: 0.,
+            scale: 1.,
+        };
+        for density in [1, 2] {
+            let (img_w, img_h) = (40 * density, 20 * density);
+            let part = super::super::layout::Part {
+                entrance_x: None,
+                solid: false,
+                id: "sample".into(),
+                name: "Sample".into(),
+                allow_back: true,
+                allow_front: false,
+                dest_w: 40,
+                dest_h: 20,
+                img_w,
+                img_h,
+                rgba: vec![255; (img_w * img_h * 4) as usize],
+            };
+            for (scale, left, w, h) in [(1., 8, 40, 20), (1.5, 12, 60, 30), (2., 16, 80, 40)] {
+                let mut fb = Framebuffer {
+                    w: 100,
+                    h: 60,
+                    rgba: vec![0; 100 * 60 * 4],
+                };
+                blit_placed_prop(&mut fb, &part, pose, scale, scale);
+                for (i, pixel) in fb.rgba.chunks_exact(4).enumerate() {
+                    let expected =
+                        (left..left + w).contains(&(i % 100)) && (left..left + h).contains(&(i / 100));
+                    assert_eq!(
+                        pixel[3] != 0,
+                        expected,
+                        "source {density}x, display {scale}x, pixel {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scale_rgba_triangle_is_identity_when_same_size() {
         let src = vec![10u8, 20, 30, 255, 40, 50, 60, 128];
         let out = scale_rgba_triangle(&src, 2, 1, 2, 1);

@@ -52,10 +52,19 @@ impl WaterBounds {
 /// Each platform derives this from its own `ScreenInfo`.
 #[derive(Debug, Clone, Copy)]
 pub struct PhysicsScreen {
+    pub left: f64,
+    pub top: f64,
     pub width: f64,
     pub height: f64,
     /// Y coordinate of the desktop floor (top of Dock / taskbar).
     pub floor_y: f64,
+}
+
+impl PhysicsScreen {
+    pub fn clamp_center(&self, x: f64, radius: f64) -> f64 {
+        let inset = radius.min(self.width / 2.);
+        x.clamp(self.left + inset, self.left + self.width - inset)
+    }
 }
 
 // ---- Window queries ----
@@ -137,7 +146,7 @@ pub fn surface_context(
             (progress, false, None, attract_target)
         }
         Surface::Desktop { x } => {
-            let progress = (x / si.width).clamp(0.0, 1.0);
+            let progress = ((x - si.left) / si.width).clamp(0.0, 1.0);
             let cx      = *x;
             let floor_y = si.floor_y;
             let jump_target = wins.iter().find_map(|win| {
@@ -170,8 +179,8 @@ pub fn surface_context(
                 })
                 .min_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
                 .map(|(id, side, _)| (id, side, LandingMode::ClimbFromBottom));
-            let at_edge = *x <= edge_margin + sprite_w / 2.0
-                || *x >= si.width - edge_margin - sprite_w / 2.0;
+            let at_edge = *x <= si.left + edge_margin + sprite_w / 2.0
+                || *x >= si.left + si.width - edge_margin - sprite_w / 2.0;
             (progress, at_edge, jump_target, attract_target)
         }
         Surface::WindowWall { win_id, y_local, .. } => {
@@ -206,7 +215,7 @@ pub fn startup_drop(si: &PhysicsScreen, stand_w: f64, start_y: f64) -> (f64, f64
     let margin = si.width * 0.10;
     let usable = (si.width - margin * 2.0 - stand_w).max(0.0);
     let offset = rand::rngs::SmallRng::from_os_rng().random::<f64>() * usable;
-    (margin + offset, start_y)
+    (si.left + margin + offset, start_y)
 }
 
 /// Precompute the horizontal snap X and approximate target Y for an
@@ -281,7 +290,7 @@ pub fn integrate_velocity(
                 Surface::Desktop { x } => {
                     *x += match dir { Dir::Left => -delta, Dir::Right => delta };
                     let half_w = sprite_size / 2.0;
-                    *x = x.clamp(half_w, si.width - half_w);
+                    *x = si.clamp_center(*x, half_w);
                     pos.0 = *x;
                 }
                 Surface::WindowTop { x_local, .. }
@@ -383,7 +392,7 @@ pub fn check_off_screen(
 ) -> bool {
     let (fw, fh) = stand_size;
     let (cx, cy) = *pos;
-    if cy > si.height + fh || cx < -(fw * 3.0) || cx > si.width + fw * 3.0 {
+    if cy > si.top + si.height + fh || cx < si.left - fw * 3.0 || cx > si.left + si.width + fw * 3.0 {
         *pos        = startup_drop(si, fw, start_y);
         *surface    = Surface::Airborne;
         *anim_state = State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 };
@@ -440,7 +449,7 @@ pub fn check_landing(
         })
         .or_else(|| landed_floor.then(|| {
             let half_w = sprite_size / 2.0;
-            Surface::Desktop { x: foot_x.clamp(half_w, si.width - half_w) }
+            Surface::Desktop { x: si.clamp_center(foot_x, half_w) }
         }))?;
 
     let surface_y = match &new_surface {

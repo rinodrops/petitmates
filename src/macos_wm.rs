@@ -66,7 +66,7 @@ impl ScreenInfo {
 
     /// Convert to the platform-independent view used by physics functions.
     pub fn physics_screen(&self) -> PhysicsScreen {
-        PhysicsScreen { width: self.width, height: self.height, floor_y: self.floor_y() }
+        PhysicsScreen { left: 0., top: 0., width: self.width, height: self.height, floor_y: self.floor_y() }
     }
 }
 
