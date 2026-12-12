@@ -21,6 +21,7 @@ mod user_config;
 mod drag_light;
 mod vivarium;
 mod weather;
+mod window_tracking;
 
 #[cfg(target_os = "macos")]
 mod macos_assets;

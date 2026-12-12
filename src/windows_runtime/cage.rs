@@ -15,7 +15,7 @@ pub(super) fn ignoring_pet(hwnd: HWND) -> bool {
     PICK_THROUGH.with(|w| w.get() == hwnd)
 }
 
-use crate::vivarium::drag::{ResidentDrag, ResidentPose};
+use crate::vivarium::drag::{Presented, ResidentDrag, ResidentPose};
 use crate::vivarium::{self, Framebuffer, LayoutLoader, LookConfig, VivariumConfig, habitat};
 pub(super) const ENTER: usize = 8;
 pub(super) const LEAVE: usize = 9;
@@ -30,6 +30,7 @@ pub(super) struct Occupant {
 }
 
 struct Layers {
+    presented: Option<Presented>,
     back: Framebuffer,
     glass: Framebuffer,
     shelter: Option<Framebuffer>,
@@ -47,6 +48,8 @@ pub(super) struct Cage {
     look: LookConfig,
     layers: Option<Layers>,
     last_draw: Option<Instant>,
+    #[cfg(test)]
+    uploads: usize,
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -202,6 +205,10 @@ impl Cage {
             eprintln!("Cannot load saved cage: {e}");
             LayoutLoader::load(cfg.habitat)
         });
+        Self::create(cfg, layout, vivarium::LookLoader::load().current)
+    }
+
+    fn create(cfg: VivariumConfig, layout: LayoutLoader, look: LookConfig) -> Option<Self> {
         let class = to_wide(CLASS);
         let hwnd = unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -257,7 +264,9 @@ impl Cage {
             next_shell_check: Instant::now(),
             cfg,
             layout,
-            look: vivarium::LookLoader::load().current,
+            look,
+            #[cfg(test)]
+            uploads: 0,
             layers: None,
             last_draw: None,
         })
@@ -345,6 +354,7 @@ impl Cage {
         if self.last_draw.is_some() && dt < 1. / 12. {
             return;
         }
+        let mut repaint = self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
             if self.transfer.is_some_and(|t| {
@@ -357,6 +367,7 @@ impl Cage {
                 if self.desktop.as_ref().is_none_or(|d| !d.attached()) {
                     // Explorer may have restarted. Reset layered attributes so the
                     // fallback popup can draw its own pixels until the shell returns.
+                    repaint = true;
                     self.desktop = None;
                     let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
                     SetWindowLongW(self.hwnd, GWL_EXSTYLE, style & !(WS_EX_LAYERED as i32));
@@ -397,6 +408,7 @@ impl Cage {
                 );
             }
         }
+        let rect = self.rect();
         let cfg = &self.cfg;
         let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
         let cage = self.layout.cage(inner);
@@ -411,6 +423,7 @@ impl Cage {
                 pixel[3] = pixel[3].max(1);
             }
             Layers {
+                presented: None,
                 back,
                 glass,
                 shelter,
@@ -506,6 +519,16 @@ impl Cage {
                 }
             }
         }
+        // Hit testing, simulation and shell maintenance still run on every tick.
+        // Animated water and drop guides depend on more than the sprite poses.
+        let origin = (rect.left, rect.top);
+        let reusable = cage.water_alpha == 0 && self.transfer.is_none();
+        if reusable && !repaint && layers.presented.as_ref()
+            .is_some_and(|frame| frame.matches(origin, light, &poses))
+        {
+            return;
+        }
+        layers.presented = None;
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
         let mut fb = vivarium::composite_layers(
             cfg,
@@ -523,8 +546,7 @@ impl Cage {
             t.mark_foothold(&mut fb, cfg);
         }
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
-        let rect = self.rect();
-        unsafe {
+        let uploaded = unsafe {
             set_layered_content(
                 self.desktop.as_ref().map_or(self.hwnd, |d| d.visual),
                 &bgra,
@@ -533,7 +555,14 @@ impl Cage {
                 rect.left,
                 rect.top,
                 255,
-            );
+            )
+        };
+        #[cfg(test)]
+        if uploaded {
+            self.uploads += 1;
+        }
+        if uploaded && reusable {
+            layers.presented = Some(Presented { origin, light, poses });
         }
     }
 }
@@ -593,6 +622,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
         );
     c.residents.move_to(local, inner, sx, sy);
     let preferred = c.residents.held_foot_x(sx).unwrap_or(logical.0 + off);
+    let was_inside = !t.moved || t.inside();
     t.update(&c.cfg, &layout, ch.species, logical, visible, preferred);
     c.transfer = Some(t);
     if t.inside() && t.source == Affiliation::Vivarium {
@@ -612,12 +642,19 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
             );
             let (x, y) = ch.char_pos;
             let alpha = if t.inside() { 0 } else { 255 };
+            let screen = windows_wm::screen_info();
+            if !t.inside() {
+                if was_inside || release {
+                    windows_wm::list_windows_into(&mut app.win_cache.wins, &screen);
+                }
+                app.win_cache.ticks_until_refresh = 0;
+            }
             let snap = !t.inside()
                 && windows_wm::find_drop_surface(
                     x + sprite.w as f64 / 2.,
                     y + sprite.h as f64,
                     &app.win_cache.wins,
-                    &windows_wm::screen_info(),
+                    &screen,
                 )
                 .is_some();
             let light = if snap {
@@ -849,5 +886,51 @@ impl Drop for Cage {
         unsafe {
             DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_layered_window_skips_still_frames_and_refreshes_live_water() {
+        let mut cage = Cage::create(
+            VivariumConfig {
+                enabled: false,
+                logical_w: habitat::logical_width(120),
+                logical_h: habitat::logical_width(45),
+                display_scale: 0.5,
+                habitat: habitat::Habitat::Dry,
+                z_order: ZOrder::Normal,
+                ..Default::default()
+            },
+            LayoutLoader::preset(habitat::Habitat::Dry),
+            LookConfig::default(),
+        ).unwrap();
+        // Keep the native window hidden for the entire test.
+        cage.cfg.enabled = true;
+        let step = |c: &mut Cage| {
+            c.last_draw = Some(Instant::now() - std::time::Duration::from_millis(100));
+            c.tick(&mut []);
+        };
+        cage.tick(&mut []);
+        assert_eq!(cage.uploads, 1);
+        for _ in 0..12 {
+            step(&mut cage);
+        }
+        assert_eq!(cage.uploads, 1);
+        cage.last_draw = None;
+        cage.tick(&mut []);
+        assert_eq!(cage.uploads, 2);
+        cage.cfg.backing_scale = 0.;
+        step(&mut cage);
+        assert_eq!(cage.uploads, 3);
+        cage.cfg.habitat = habitat::Habitat::Pond;
+        cage.layout = LayoutLoader::preset(cage.cfg.habitat);
+        cage.layers = None;
+        step(&mut cage);
+        step(&mut cage);
+        assert_eq!(cage.uploads, 5);
     }
 }

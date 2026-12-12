@@ -20,11 +20,9 @@ pub use compose::{
     static_layers, Framebuffer, MateBlit,
 };
 
-#[cfg(windows)]
-pub use compose::bgra_premul_to_rgba;
 #[allow(unused_imports)]
 pub use layout::{
-    load_part_catalog, push_out_blocked, resolve_layout, snap_angle_id, AngleId, AssemblyConfig,
+    load_part_catalog, resolve_layout, snap_angle_id, AngleId, AssemblyConfig,
     FloorKind, HAnchor, Layer, LayoutConfig, LayoutLoader, Occupancy, PartCatalog, PlacedInstance,
     Pose, WaterSpec,
 };
@@ -57,16 +55,6 @@ pub enum ZOrder {
     #[default]
     Normal,
     Front,
-}
-
-impl ZOrder {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::Normal => "normal",
-            Self::Front => "front",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -188,12 +176,7 @@ impl VivariumConfig {
     }
 }
 
-/// Cage-mate dest width of a `canonical_width` sprite at `display_scale` 1.0.
-/// Product scale, not a Settings slider (`display.sprite_size` is Free Roam).
-pub const CAGE_SPRITE_SIZE: u32 = 150;
-
-/// Dest size in framebuffer pixels. One scale: `CAGE_SPRITE_SIZE / canonical_width`
-/// (size at `display_scale` 1.0) times display zoom and backing.
+/// Scale the species-specific logical width by zoom and backing scale.
 pub fn mate_dest_size(
     src_w: f64,
     src_h: f64,
@@ -248,6 +231,7 @@ pub struct Floor {
     pub angle_id: AngleId,
 }
 
+#[cfg(test)]
 impl Floor {
     pub fn right(&self) -> f64 {
         self.x + self.w
@@ -259,11 +243,6 @@ impl Floor {
         }
         let t = ((x - self.x) / self.w).clamp(0.0, 1.0);
         self.y_left + t * (self.y_right - self.y_left)
-    }
-
-    #[allow(dead_code)]
-    pub fn submerged_at(&self, x: f64, waterline: f64) -> bool {
-        self.walk_y(x) > waterline + 1.0
     }
 }
 
@@ -302,7 +281,8 @@ impl CageLayout {
 }
 
 /// Allowed x-range on `floor` given `water_affinity`. `None` if the floor is unusable.
-pub fn walk_range(
+#[cfg(test)]
+fn walk_range(
     floor: &Floor,
     water_affinity: f64,
     waterline: f64,
@@ -331,7 +311,8 @@ pub fn walk_range(
     Some((lo, hi))
 }
 
-pub fn default_floor_id(floors: &[Floor], water_affinity: f64, waterline: f64, sprite_w: f64) -> String {
+#[cfg(test)]
+fn default_floor_id(floors: &[Floor], water_affinity: f64, waterline: f64, sprite_w: f64) -> String {
     let mut best: Option<(f64, String)> = None;
     for f in floors {
         if walk_range(f, water_affinity, waterline, sprite_w).is_none() {
@@ -347,7 +328,8 @@ pub fn default_floor_id(floors: &[Floor], water_affinity: f64, waterline: f64, s
         .unwrap_or_else(|| floors[0].id.clone())
 }
 
-pub fn place_on_floor(
+#[cfg(test)]
+fn place_on_floor(
     floor: &Floor,
     t: f64,
     water_affinity: f64,
@@ -360,28 +342,8 @@ pub fn place_on_floor(
     (x, floor.walk_y(x))
 }
 
-/// Default floor plus a foot position along it (`t` in 0–1).
-pub fn spawn_on_floor(
-    floors: &[Floor],
-    water_affinity: f64,
-    waterline: f64,
-    sprite_w: f64,
-    t: f64,
-) -> (String, f64, f64) {
-    let id = default_floor_id(floors, water_affinity, waterline, sprite_w);
-    let floor = floors
-        .iter()
-        .find(|f| f.id == id)
-        .unwrap_or(&floors[0]);
-    let (x, y) = place_on_floor(floor, t, water_affinity, waterline, sprite_w);
-    (floor.id.clone(), x, y)
-}
-
-pub fn floor_by_id<'a>(floors: &'a [Floor], id: &str) -> Option<&'a Floor> {
-    floors.iter().find(|f| f.id == id)
-}
-
-pub fn clamp_vivi_pos(
+#[cfg(test)]
+fn clamp_vivi_pos(
     x: f64,
     floor_id: &mut String,
     floors: &[Floor],
@@ -500,13 +462,6 @@ pub fn resize_from_drag(
     (new_w, new_h, ox, oy)
 }
 
-#[allow(dead_code)]
-pub fn clamp_vivi_x(x: f64, inner: InnerRect, sprite_w: f64) -> f64 {
-    let min_x = inner.x as f64 + sprite_w / 2.0;
-    let max_x = (inner.x + inner.w) as f64 - sprite_w / 2.0;
-    x.clamp(min_x.min(max_x), min_x.max(max_x))
-}
-
 pub fn inner_rect(logical_w: u32, logical_h: u32) -> InnerRect {
     let left = WALL_GLASS_W;
     let right = WALL_GLASS_W;
@@ -518,7 +473,8 @@ pub fn inner_rect(logical_w: u32, logical_h: u32) -> InnerRect {
 }
 
 /// Rest-bias tick on a floor. Turns only at edges where `turn_min` / `turn_max` are set.
-pub fn tick_rest(
+#[cfg(test)]
+fn tick_rest(
     state: &mut crate::behavior::State,
     facing: &mut crate::behavior::Dir,
     x: &mut f64,
@@ -585,99 +541,7 @@ pub fn tick_rest(
     *x = (*x).clamp(min_x, max_x);
 }
 
-fn neighbor_idx(floors: &[Floor], idx: usize, toward_right: bool) -> Option<usize> {
-    let cur = &floors[idx];
-    let edge = if toward_right { cur.right() } else { cur.x };
-    let mut best: Option<(f64, usize)> = None;
-    for (i, f) in floors.iter().enumerate() {
-        if i == idx {
-            continue;
-        }
-        let other = if toward_right { f.x } else { f.right() };
-        let dist = (other - edge).abs();
-        if dist < 48.0 && f.x.max(cur.x) < f.right().min(cur.right()) + 8.0 {
-            if best.is_none_or(|(d, _)| dist < d) {
-                best = Some((dist, i));
-            }
-        }
-    }
-    best.map(|(_, i)| i)
-}
-
-/// One cage-mate tick: rest/walk on allowed floors. No swimming.
-pub fn tick_cage_mate(
-    state: &mut crate::behavior::State,
-    facing: &mut crate::behavior::Dir,
-    x: &mut f64,
-    y: &mut f64,
-    floor_id: &mut String,
-    water_affinity: f64,
-    floors: &[Floor],
-    occupancy: &occupancy::Occupancy,
-    waterline: f64,
-    sprite_w: f64,
-    dt: f64,
-    rng: &mut impl rand::Rng,
-) {
-    use crate::behavior::Dir;
-
-    if floors.is_empty() {
-        return;
-    }
-    let mut idx = floors
-        .iter()
-        .position(|f| f.id == *floor_id)
-        .unwrap_or_else(|| {
-            let id = default_floor_id(floors, water_affinity, waterline, sprite_w);
-            floors.iter().position(|f| f.id == id).unwrap_or(0)
-        });
-    let Some((min_x, max_x)) = walk_range(&floors[idx], water_affinity, waterline, sprite_w) else {
-        *floor_id = default_floor_id(floors, water_affinity, waterline, sprite_w);
-        idx = floors.iter().position(|f| f.id == *floor_id).unwrap_or(0);
-        let (nx, ny) = place_on_floor(&floors[idx], 0.5, water_affinity, waterline, sprite_w);
-        *x = nx;
-        *y = ny;
-        return;
-    };
-    *floor_id = floors[idx].id.clone();
-
-    let left_n = neighbor_idx(floors, idx, false)
-        .filter(|&i| walk_range(&floors[i], water_affinity, waterline, sprite_w).is_some());
-    let right_n = neighbor_idx(floors, idx, true)
-        .filter(|&i| walk_range(&floors[i], water_affinity, waterline, sprite_w).is_some());
-    let turn_min = left_n.is_none();
-    let turn_max = right_n.is_none();
-
-    let r1: f64 = rng.random();
-    let r2: f64 = rng.random();
-    tick_rest(state, facing, x, dt, min_x, max_x, turn_min, turn_max, r1, r2);
-
-    if *x <= min_x + 0.5 {
-        if let Some(n) = left_n {
-            *floor_id = floors[n].id.clone();
-            idx = n;
-            if let Some((lo, hi)) = walk_range(&floors[idx], water_affinity, waterline, sprite_w) {
-                *x = hi.min(lo + 4.0).max(lo);
-            }
-            *facing = Dir::Left;
-        }
-    } else if *x >= max_x - 0.5 {
-        if let Some(n) = right_n {
-            *floor_id = floors[n].id.clone();
-            idx = n;
-            if let Some((lo, hi)) = walk_range(&floors[idx], water_affinity, waterline, sprite_w) {
-                *x = lo.max(hi - 4.0).min(hi);
-            }
-            *facing = Dir::Right;
-        }
-    }
-    *y = floors[idx].walk_y(*x);
-    if let Some((lo, hi)) = walk_range(&floors[idx], water_affinity, waterline, sprite_w) {
-        *x = occupancy::push_out_blocked(*x, *y, occupancy).clamp(lo, hi);
-        *y = floors[idx].walk_y(*x);
-    }
-}
-
+#[cfg(test)]
 fn pick_rest(rng01: f64) -> crate::behavior::State {
     use crate::behavior::State;
     if rng01 < 0.45 {

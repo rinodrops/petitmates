@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::behavior::{BehaviorContext, BehaviorScript, Dir, LandingMode, Side, State, Surface, SurfaceEdge, Transition};
+use crate::behavior::{BehaviorContext, BehaviorScript, Dir, Side, State, Surface, SurfaceEdge, Transition};
 use crate::config::{make_shared_win_for, SharedConfig};
 use crate::engine::{advance_anim, vertical_offset};
 use crate::manifest;
@@ -97,60 +97,7 @@ fn is_dark_mode() -> bool {
 
 // ---- App state ----
 
-// ---- Window-list tiered cache ----
-
-/// Returns the win_id (HWND as u32) of the window this surface is anchored to.
-fn surface_host_win_id(surface: &Surface) -> Option<u32> {
-    match surface {
-        Surface::WindowTop { win_id, .. }
-        | Surface::WindowWall { win_id, .. }
-        | Surface::WindowUpperCorner { win_id, .. }
-        | Surface::WindowBottom { win_id, .. }
-        | Surface::WindowInterior { win_id, .. } => Some(*win_id),
-        _ => None,
-    }
-}
-
-/// Reusable window-list buffer with a countdown-based refresh schedule.
-/// See the equivalent struct in `macos.rs` for the full interval rationale.
-struct WinListCache {
-    wins: Vec<WinInfo>,
-    ticks_until_refresh: u32,
-}
-
-impl WinListCache {
-    fn new() -> Self { Self { wins: Vec::new(), ticks_until_refresh: 0 } }
-}
-
-const WIN_CACHE_IMMEDIATE: u32 = 1;
-const WIN_CACHE_HIGH_FREQ: u32 = 15;
-const WIN_CACHE_LOW_FREQ: u32 = 150;
-
-fn next_refresh_interval(chars: &[CharState], wins: &[WinInfo], attract_dist: f64) -> u32 {
-    use crate::behavior::State;
-    for ch in chars {
-        if matches!(&ch.anim_state, State::Falling { .. } | State::JumpRunup { .. }) {
-            return WIN_CACHE_IMMEDIATE;
-        }
-        if surface_host_win_id(&ch.surface).is_some() {
-            return WIN_CACHE_HIGH_FREQ;
-        }
-    }
-    for ch in chars {
-        if let Surface::Desktop { x } = &ch.surface {
-            for win in wins {
-                let dist_r = win.x - x;
-                let dist_l = x - win.right();
-                if (dist_r >= 0.0 && dist_r < attract_dist)
-                    || (dist_l >= 0.0 && dist_l < attract_dist)
-                {
-                    return WIN_CACHE_HIGH_FREQ;
-                }
-            }
-        }
-    }
-    WIN_CACHE_LOW_FREQ
-}
+use crate::window_tracking::{WinListCache, next_refresh_interval, surface_host_win_id};
 
 struct CharState {
     dpi: u32,
@@ -267,7 +214,7 @@ unsafe fn set_layered_content(
     x: i32,
     y: i32,
     alpha: u8,
-) {
+) -> bool {
     unsafe {
         let hdc_screen = GetDC(ptr::null_mut());
         let hdc_mem    = CreateCompatibleDC(hdc_screen);
@@ -298,7 +245,7 @@ unsafe fn set_layered_content(
             }
             DeleteDC(hdc_mem);
             ReleaseDC(ptr::null_mut(), hdc_screen);
-            return;
+            return false;
         }
         ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, need);
 
@@ -312,12 +259,13 @@ unsafe fn set_layered_content(
             SourceConstantAlpha: alpha,
             AlphaFormat:         AC_SRC_ALPHA as u8,
         };
-        UpdateLayeredWindow(hwnd, hdc_screen, &pt_dst, &size, hdc_mem, &pt_src, 0, &blend, ULW_ALPHA);
+        let updated = UpdateLayeredWindow(hwnd, hdc_screen, &pt_dst, &size, hdc_mem, &pt_src, 0, &blend, ULW_ALPHA);
 
         SelectObject(hdc_mem, old);
         DeleteObject(hbmp);
         DeleteDC(hdc_mem);
         ReleaseDC(ptr::null_mut(), hdc_screen);
+        updated != 0
     }
 }
 
@@ -840,10 +788,10 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
                 let was_resting = aq.resting;
                 if aq.resting {
                     let wake_p = (cfg.water.wake_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(wake_p) { aq.resting = false; }
+                    if rng.random_bool(wake_p) { aq.resting = false; }
                 } else if *y_local > win.h - cfg.water.thigmotaxis_margin {
                     let rest_p = (cfg.water.rest_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(rest_p) { aq.resting = true; }
+                    if rng.random_bool(rest_p) { aq.resting = true; }
                 }
                 // Flip animation state when rest/swim mode changes.
                 if was_resting != aq.resting {
@@ -863,7 +811,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
                         let exit_prob = (cfg.water.exit_prob_per_sec * (1.0 - wa) * dt).clamp(0.0, 1.0);
                         let side = if xl < win.w / 2.0 { Side::Left } else { Side::Right };
                         let corner_x = match side { Side::Left => 0.0, Side::Right => win.w };
-                        if (xl - corner_x).abs() < sprite_size && rng.gen_bool(exit_prob) {
+                        if (xl - corner_x).abs() < sprite_size && rng.random_bool(exit_prob) {
                             ch.surface = Surface::WindowUpperCorner { win_id: eid, side };
                             ch.aquatic = None;
                             ch.anim_state = State::CornerTransitionFront {
@@ -1112,11 +1060,20 @@ fn tick_all() {
                 .map(|ch| ch.config.lock().unwrap().current.jump.climb_attract_dist)
                 .unwrap_or(600.0);
             app.win_cache.ticks_until_refresh =
-                next_refresh_interval(&app.chars, &app.win_cache.wins, attract_dist);
+                next_refresh_interval(
+                    app.chars.iter().filter(|ch| ch.occupant.is_none())
+                        .map(|ch| (&ch.anim_state, &ch.surface)),
+                    &app.win_cache.wins,
+                    attract_dist,
+                    15,
+                );
         } else {
             app.win_cache.ticks_until_refresh -= 1;
             // Per-tick host-window update via GetWindowRect — essentially free on Windows.
             for i in 0..app.chars.len() {
+                if app.chars[i].occupant.is_some() {
+                    continue;
+                }
                 if let Some(host_id) = surface_host_win_id(&app.chars[i].surface) {
                     match windows_wm::host_win_info(host_id) {
                         Some(fresh) => {
@@ -1636,13 +1593,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let add_lg_str  = to_wide(if ja { "レオパを追加" } else { "Add Leopard Gecko" });
                     let remove_str  = to_wide(if ja { "最後のキャラクターを削除" } else { "Remove Last" });
                     let about_str    = to_wide(if ja { "Petit Mates について" } else { "About Petit Mates" });
-                    let alt_held = unsafe {
-                        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
-                            windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MENU as i32,
-                        ) as u16
-                            & 0x8000
-                            != 0
-                    };
+                    let alt_held = GetAsyncKeyState(VK_MENU as i32) < 0;
                     let settings_str = to_wide(if alt_held {
                         if ja { "設定ファイルを開く" } else { "Open Settings File" }
                     } else if ja {
@@ -1949,13 +1900,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 0
             }
             WM_COMMAND if (wp & 0xFFFF) == IDM_SETTINGS => {
-                let alt = unsafe {
-                    windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
-                        windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MENU as i32,
-                    ) as u16
-                        & 0x8000
-                        != 0
-                };
+                let alt = GetAsyncKeyState(VK_MENU as i32) < 0;
                 if alt {
                     crate::user_config::open_in_editor();
                 } else {
@@ -2067,13 +2012,15 @@ unsafe fn wait_for_prior_instance_exit(mutex_name: &[u16]) {
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     for _ in 0..200 {
-        let h = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+        // The caller supplies a NUL-terminated name that outlives the call.
+        let h = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
         if h.is_null() {
             thread::sleep(Duration::from_millis(50));
             continue;
         }
-        let already = GetLastError() == ERROR_ALREADY_EXISTS;
-        CloseHandle(h);
+        // This thread owns one handle for each successful CreateMutexW call.
+        let already = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
+        unsafe { CloseHandle(h) };
         if !already {
             return;
         }
@@ -2200,7 +2147,7 @@ pub fn run() {
                 lang: crate::user_config::resolve_display_language(&user_cfg.display.language),
                 weather: weather_handle,
                 weather_cfg: user_cfg.weather,
-                win_cache: WinListCache::new(),
+                win_cache: WinListCache::default(),
                 tick_rate_ac: user_cfg.display.tick_rate_ac.max(1),
                 tick_rate_battery: user_cfg.display.tick_rate_battery.max(1),
                 tick_rate: if crate::power::on_ac_power() {

@@ -701,23 +701,6 @@ fn blit_mate(fb: &mut Framebuffer, m: &MateBlit<'_>) {
     }
 }
 
-/// Premul BGRA → straight RGBA (Windows sprites).
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn bgra_premul_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; bgra.len()];
-    for (src, dst) in bgra.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-        let a = src[3];
-        if a == 0 {
-            continue;
-        }
-        dst[0] = ((src[2] as u16 * 255) / a as u16).min(255) as u8;
-        dst[1] = ((src[1] as u16 * 255) / a as u16).min(255) as u8;
-        dst[2] = ((src[0] as u16 * 255) / a as u16).min(255) as u8;
-        dst[3] = a;
-    }
-    out
-}
-
 fn put(fb: &mut Framebuffer, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) {
     let i = idx(fb, x, y);
     fb.rgba[i] = r;
@@ -841,6 +824,28 @@ mod tests {
         let src = vec![10u8, 20, 30, 255, 40, 50, 60, 128];
         let out = scale_rgba_triangle(&src, 2, 1, 2, 1);
         assert_eq!(out, src);
+    }
+
+    #[test]
+    fn static_cage_pixels_are_time_independent_but_water_is_live() {
+        use crate::vivarium::{LayoutLoader, habitat::Habitat};
+        for habitat in [Habitat::Dry, Habitat::Pond] {
+            let cfg = VivariumConfig { habitat, display_scale: 0.5, ..Default::default() };
+            let look = LookConfig::default();
+            let mut loader = LayoutLoader::preset(habitat);
+            let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+            let (mut back, glass) = static_layers(&cfg, &look);
+            let (props, shelter, front) = bake_prop_layers(&cfg, &cage, &loader.parts);
+            over_layer(&mut back, &props);
+            let frame = |time| {
+                let fb = composite_layers(
+                    &cfg, &look, &back, &glass, shelter.as_ref(), &front, &cage,
+                    &[], time, DragLight::Off,
+                );
+                rgba_to_bgra_premul(&fb.rgba)
+            };
+            assert_eq!(frame(0.) == frame(1.), cage.water_alpha == 0);
+        }
     }
 
     #[test]
