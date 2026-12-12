@@ -159,11 +159,11 @@ Select a card and choose **Switch to This Vivarium**. Each resident is placed on
 
 Enable **Settings → Display → Startup pet placement → Restore last placement** to remember whether each startup pet was in the vivarium or in Free Roam. Named pets keep their placement when renamed or reordered. Unnamed pets use numbered slots within their species. With this setting off, or for a new pet, placement follows the active habitat. A returning resident starts on a suitable foothold in the current layout. If the vivarium starts hidden or has no suitable foothold, the pet starts in Free Roam for that launch and keeps its remembered placement.
 
-### Editing a vivarium on macOS
+### Editing a vivarium on macOS and Windows 11
 
-Choose **Vivarium → Edit Vivarium…** to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the vivarium to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** saves the habitat and resumes the animals. **Cancel** or closing the panel restores the previous layout.
+Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the vivarium to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** checks the routes for the current residents, saves the layout, and resumes the animals. If a turtle cannot surface and reach land or a bearded dragon lacks a connected dry path, the editor stays open so you can adjust the layout. **Cancel** or closing the panel restores the previous layout.
 
-The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Hold Command and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize.
+The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize.
 
 A ceiling-mounted basking lamp lights the warm end. A linear UVB fixture mounts on the left wall. Bearded dragons warm up under the lamp and cool down in the stone hide. The 90 and 120 cm sand habitats also include driftwood and a basking slate. Pond turtles lift their nose to breathe in the shallows and climb the ramp for a short bask.
 
@@ -177,9 +177,9 @@ In **Settings → Sync**, enable sync and choose a dedicated local folder on eac
 
 Saved vivariums, layouts, named profiles, colors, and list order travel between devices. Each device keeps its selected vivarium, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current vivarium after its residents’ footholds have been checked. Switch to another vivarium before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
 
-### Vivarium preview on Windows 11
+### Moving pets on Windows 11
 
-Choose the pond in **Vivarium Library**, then use **Pets → Move All to Vivarium** to bring the turtle and dragon inside. Ctrl-drag an empty part of the glass to move the vivarium. Ctrl-drag an edge or corner to resize it. The selected edges turn white. Release to save or press Esc to cancel the resize. **Pets → Return All to Free Roam** releases its residents.
+Choose the pond in **Vivarium Library**, then use **Pets → Move All to Vivarium** to bring the turtle and dragon inside. **Pets → Return All to Free Roam** releases its residents.
 
 ### Individual Pets
 

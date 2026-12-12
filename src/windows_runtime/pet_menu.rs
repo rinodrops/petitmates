@@ -33,14 +33,25 @@ pub(super) fn sections(menu: HMENU, app: &mut AppState, glass: bool) {
         let [enter, leave] = labels::group_titles(ja);
         item(pets, MF_STRING, cage::ENTER, enter);
         item(pets, MF_STRING, cage::LEAVE, leave);
+        let editing = app.cage.as_ref().is_some_and(cage::Cage::editing);
         let shown = app.cage.as_ref().is_some_and(cage::Cage::visible);
         item(
             cages,
-            if shown { MF_CHECKED } else { MF_STRING },
+            (if shown { MF_CHECKED } else { MF_STRING }) | if editing { MF_GRAYED } else { 0 },
             IDM_SHOW_CAGE,
             show,
         );
         item(cages, MF_STRING, IDM_LIBRARY, library);
+        item(
+            cages,
+            if shown { MF_STRING } else { MF_GRAYED },
+            IDM_EDIT,
+            if ja {
+                "ケージを編集…"
+            } else {
+                "Edit Vivarium…"
+            },
+        );
     }
 }
 
@@ -86,8 +97,15 @@ pub(super) fn command(app: &mut AppState, choice: usize, glass: bool) {
     match choice {
         cage::ENTER => cage::enter(app, None),
         cage::LEAVE => cage::leave(app, None),
+        IDM_EDIT => {
+            if let Some(c) = &mut app.cage {
+                if let Err(e) = c.edit(&mut app.chars, &app.lang) {
+                    eprintln!("Cannot open Vivarium editor: {e}");
+                }
+            }
+        }
         IDM_SHOW_CAGE => {
-            if let Some(c) = app.cage.as_mut() {
+            if let Some(c) = app.cage.as_mut().filter(|c| !c.editing()) {
                 c.toggle(&mut app.chars);
             }
         }
@@ -178,7 +196,11 @@ pub(super) fn individual(owner: HWND, target: HWND, resident: bool) {
     match track(menu, owner) {
         MOVE_ONE if usable => APP.with(|cell| {
             if let Some(app) = cell.borrow_mut().as_mut() {
-                if !app.chars.iter().any(|ch| ch.menu_id == id && ch.occupant.is_some() == resident) {
+                if !app
+                    .chars
+                    .iter()
+                    .any(|ch| ch.menu_id == id && ch.occupant.is_some() == resident)
+                {
                     return;
                 }
                 if resident {

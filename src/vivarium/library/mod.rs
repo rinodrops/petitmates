@@ -256,7 +256,6 @@ fn thumbnail(
     source: &str,
     parts: &super::PartCatalog,
 ) -> Result<String> {
-    use base64::Engine;
     let assembly: super::AssemblyConfig = toml::from_str(source).map_err(io::Error::other)?;
     let mut cfg = VivariumConfig {
         logical_w: width,
@@ -267,13 +266,18 @@ fn thumbnail(
     };
     apply_background(&mut cfg, &assembly);
     let frame = super::compose::compose(&cfg, &super::LookConfig::default(), &assembly, parts, &[]);
+    png_url(&frame.rgba, frame.w, frame.h)
+}
+
+fn png_url(rgba: &[u8], width: u32, height: u32) -> Result<String> {
+    use base64::Engine;
     use image::ImageEncoder;
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(
-            &frame.rgba,
-            frame.w,
-            frame.h,
+            rgba,
+            width,
+            height,
             image::ExtendedColorType::Rgba8,
         )
         .map_err(io::Error::other)?;
@@ -283,7 +287,7 @@ fn thumbnail(
     ))
 }
 
-fn apply_background(cfg: &mut VivariumConfig, assembly: &super::AssemblyConfig) {
+pub(crate) fn apply_background(cfg: &mut VivariumConfig, assembly: &super::AssemblyConfig) {
     if let Some(image) = &assembly.background {
         cfg.back.image = image.clone();
         cfg.back.kind = if image.is_empty() {

@@ -425,7 +425,6 @@ impl Resident {
 }
 
 /// Validate a shared habitat with the same connected-route search used by residents.
-#[cfg(target_os = "macos")]
 pub fn editor_foothold(
     cage: &CageLayout,
     species: &str,

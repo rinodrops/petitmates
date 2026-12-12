@@ -44,6 +44,7 @@ use crate::windows_wm::{self, ScreenInfo, WinInfo};
 // ---- Constants ----
 
 const WM_TRAY: u32 = WM_APP + 1;
+const IDM_EDIT: usize = 13;
 const IDM_SYNC: usize = 12;
 const IDM_LIBRARY: usize = 10;
 const IDM_SHOW_CAGE: usize = 11;
@@ -1121,6 +1122,9 @@ fn tick_all() {
         }
 
         pointer::reset_if_idle();
+        if app.cage.as_mut().is_some_and(|c| c.poll_editor(&mut app.chars)) {
+            app.library.reply(Ok(()));
+        }
         cage::sync(app);
         if let Some(id) = app.library.requested() {
             let result = cage::switch(app, id);
@@ -1779,7 +1783,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_COMMAND if matches!(
                 wp & 0xffff,
-                IDM_SYNC | IDM_LIBRARY | IDM_SHOW_CAGE | cage::ENTER | cage::LEAVE
+                IDM_EDIT | IDM_SYNC | IDM_LIBRARY | IDM_SHOW_CAGE | cage::ENTER | cage::LEAVE
                     | IDM_ADD_BD | IDM_ADD_PT | IDM_ADD_LG
             ) => {
                 APP.with(|cell| {
@@ -2118,6 +2122,9 @@ pub fn run() {
                     }
                 }
                 cage::place_startup(app);
+                if std::env::args().any(|arg| arg == "--edit-vivarium") {
+                    pet_menu::command(app, IDM_EDIT, false);
+                }
             }
         });
         add_tray_icon(host_hwnd, hinstance);

@@ -472,18 +472,24 @@ fn load_part_from_dir(dir: &Path, id: &str) -> Option<Part> {
 }
 
 pub fn load_part_catalog() -> PartCatalog {
+    load_parts(|_| true)
+}
+
+pub(super) fn load_parts(include: impl Fn(&str) -> bool) -> PartCatalog {
     let mut parts = PartCatalog::new();
-    if let Some(p) = parse_part("soil01", SOIL_TOML, SOIL_PNG) {
+    if include("soil01") && let Some(p) = parse_part("soil01", SOIL_TOML, SOIL_PNG) {
         parts.insert("soil01".into(), p);
     }
-    if let Some(p) = parse_part("wood1", WOOD_TOML, WOOD_PNG) {
+    if include("wood1") && let Some(p) = parse_part("wood1", WOOD_TOML, WOOD_PNG) {
         parts.insert("wood1".into(), p);
     }
     let root = prop_root();
     #[cfg(windows)]
     if !root.is_dir() {
         for &(id, spec, png) in crate::windows_assets::embedded::VIVARIUM_PARTS {
-            if let Some(part) = parse_part(id, spec, png) { parts.insert(id.into(), part); }
+            if include(id) && let Some(part) = parse_part(id, spec, png) {
+                parts.insert(id.into(), part);
+            }
         }
         return parts;
     }
@@ -496,7 +502,7 @@ pub fn load_part_catalog() -> PartCatalog {
             let Some(id) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if let Some(p) = load_part_from_dir(&path, id) {
+            if include(id) && let Some(p) = load_part_from_dir(&path, id) {
                 parts.insert(id.to_string(), p);
             }
         }
@@ -669,7 +675,6 @@ impl LayoutLoader {
         )
     }
 
-    #[cfg(target_os = "macos")]
     pub fn save(
         &mut self,
         draft: &AssemblyConfig,
@@ -686,13 +691,18 @@ impl LayoutLoader {
             .write(true)
             .open(path.with_extension("lock"))?;
         lock.try_lock().map_err(std::io::Error::other)?;
+        let original = if path == self.path { Some(std::fs::read(&path)?) } else { None };
         if modified(&self.path) != self.last_modified || (path != self.path && path.exists()) {
             return Err(std::io::Error::other(
                 "Layout changed on disk. Reopen the editor before saving.",
             ));
         }
         let contents = toml::to_string_pretty(draft).map_err(std::io::Error::other)?;
-        crate::storage::atomic_write(&path, contents.as_bytes())?;
+        if let Some(original) = original {
+            crate::storage::replace(&path, &original, contents.as_bytes())?;
+        } else {
+            crate::storage::create(&path, contents.as_bytes())?;
+        }
         self.path = path;
         self.last_modified = modified(&self.path);
         self.current = draft.clone();
@@ -1044,7 +1054,6 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn editor_saves_once_and_preserves_concurrent_user_edits() {
         use super::super::habitat::Habitat;
