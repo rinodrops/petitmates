@@ -184,7 +184,7 @@ pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error
         } else if ja {
             "ケージ一覧"
         } else {
-            "Cage Library"
+            "Vivarium Library"
         })
         .with_inner_size(LogicalSize::new(900., 550.))
         .with_min_inner_size(LogicalSize::new(480., 360.));
