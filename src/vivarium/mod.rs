@@ -445,8 +445,26 @@ pub fn resize_from_drag(
             h -= dy / s;
         }
     }
-    let new_w = snap_dim(w.round().max(0.0) as u32, grid, min_w.max(MIN_LOGICAL_W), MAX_LOGICAL_W);
-    let new_h = snap_dim(h.round().max(0.0) as u32, grid, min_h.max(MIN_LOGICAL_H), MAX_LOGICAL_H);
+    let new_w = if dx == 0.0 || edge & (EDGE_LEFT | EDGE_RIGHT) == 0 {
+        orig_w
+    } else {
+        snap_dim(
+            w.round().max(0.0) as u32,
+            grid,
+            min_w.max(MIN_LOGICAL_W),
+            MAX_LOGICAL_W,
+        )
+    };
+    let new_h = if dy == 0.0 || edge & (EDGE_TOP | EDGE_BOTTOM) == 0 {
+        orig_h
+    } else {
+        snap_dim(
+            h.round().max(0.0) as u32,
+            grid,
+            min_h.max(MIN_LOGICAL_H),
+            MAX_LOGICAL_H,
+        )
+    };
     let mut ox = orig_ox;
     let mut oy = orig_oy;
     if edge & EDGE_LEFT != 0 {
@@ -584,6 +602,62 @@ mod tests {
         assert_eq!(r.x, WALL_GLASS_W);
         assert_eq!(r.w, 960 - WALL_GLASS_W * 2);
         assert_eq!(r.h, 640 - TOP_EDGE_H - WALL_GLASS_H);
+    }
+
+    #[test]
+    fn all_handles_keep_the_opposite_edge_fixed() {
+        for y_up in [false, true] {
+            let (low, high) = if y_up {
+                (EDGE_BOTTOM, EDGE_TOP)
+            } else {
+                (EDGE_TOP, EDGE_BOTTOM)
+            };
+            for (x, ex, dx) in [(1., EDGE_LEFT, -16.), (480., 0, 0.), (959., EDGE_RIGHT, 16.)] {
+                for (y, ey, dy) in [(1., low, -16.), (320., 0, 0.), (639., high, 16.)] {
+                    let edge = hit_resize_edges(x, y, 960., 640., y_up);
+                    assert_eq!(edge, ex | ey);
+                    for scale in [0.625, 0.9375, 1.25] {
+                        let (w, h, ox, oy) = resize_from_drag(
+                            edge,
+                            dx * scale,
+                            dy * scale,
+                            960,
+                            640,
+                            -480.,
+                            -120.,
+                            scale,
+                            y_up,
+                            16,
+                            MIN_LOGICAL_W,
+                            MIN_LOGICAL_H,
+                        );
+                        assert_eq!(w, if ex == 0 { 960 } else { 976 });
+                        assert_eq!(h, if ey == 0 { 640 } else { 656 });
+                        assert_eq!(ox, -480. + dx.min(0.) * scale);
+                        assert_eq!(oy, -120. + dy.min(0.) * scale);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edge_click_preserves_unsnapped_dimensions_even_with_wider_props() {
+        let result = resize_from_drag(
+            EDGE_LEFT | EDGE_TOP,
+            0.,
+            0.,
+            965,
+            643,
+            -90.,
+            70.,
+            1.5,
+            false,
+            16,
+            1008,
+            240,
+        );
+        assert_eq!(result, (965, 643, -90., 70.));
     }
 
     #[test]

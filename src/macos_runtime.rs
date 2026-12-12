@@ -121,7 +121,8 @@ struct CharState {
     last_sprite_w: f64,
     /// Size of the panel / NSImageView as last sent to Cocoa (width, height).
     /// Cached to avoid redundant `setContentSize` + `setFrameSize` calls.
-    last_panel_sz: (f64, f64),
+    display_pose: Option<(String, bool, DragLight, f64)>,
+    inset: f64,
     /// Last rendered sprite top-left in CG coordinates (origin = screen top-left, Y down).
     /// Updated every tick (all surfaces). Used for surface-lost fallback and jump trajectory.
     last_screen_pos: (f64, f64),
@@ -156,6 +157,7 @@ struct VivariumWindow {
     temporary_normal: bool,
     shell_hit: std::cell::Cell<Option<(isize, Instant, macos_wm::DesktopSurface)>>,
     transfer: Option<Transfer>,
+    drag_start: NSPoint,
     residents: ResidentDrag,
     resident_dirty: bool,
     resident_pointer: Option<(i32, i32)>,
@@ -177,6 +179,7 @@ struct VivariumWindow {
     /// Last CGS backdrop-blur radius actually applied (`None` = not yet).
     backdrop_blur: Option<i64>,
     interact: Option<ViviInteract>,
+    preview_size: Option<(u32, u32)>,
     light: DragLight,
     drawn_light: DragLight,
     drag_moved: bool,
@@ -184,10 +187,12 @@ struct VivariumWindow {
 
 #[derive(Clone, Copy)]
 enum ViviInteract {
-    Move { grab: (f64, f64) },
+    Move {
+        grab: (f64, f64),
+        origin: NSPoint,
+    },
     Resize {
         edge: u8,
-        start_mouse: (f64, f64),
         orig_logical: (u32, u32),
         orig_origin: (f64, f64),
     },
@@ -368,13 +373,10 @@ fn apply_vivarium_z(panel: &NSPanel, z: ZOrder) {
     }
 }
 
-fn persist_vivi_geometry(v: &mut VivariumWindow) {
+fn persist_vivi_origin(v: &mut VivariumWindow) {
     let frame = unsafe { v.panel.frame() };
     v.cfg.origin_x = Some(frame.origin.x);
     v.cfg.origin_y = Some(frame.origin.y);
-    if let Err(e) = vivarium::library::Library::resize(v.cfg.logical_w, v.cfg.logical_h) {
-        eprintln!("Cannot save cage dimensions: {e}");
-    }
     crate::user_config::write_vivarium_origin(frame.origin.x, frame.origin.y);
 }
 
@@ -394,7 +396,7 @@ fn clamp_all_vivi_mates(app: &mut AppState) {
     }
 }
 
-fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint, option: bool) -> bool {
+fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint) -> bool {
     let (enabled, frame, orig_logical) = {
         let Some(v) = app.vivarium.as_ref() else { return false };
         (v.cfg.enabled, unsafe { v.panel.frame() }, (v.cfg.logical_w, v.cfg.logical_h))
@@ -411,25 +413,23 @@ fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint, option: bool) -> 
     }
     let lx = mouse.x - frame.origin.x;
     let ly = mouse.y - frame.origin.y;
-    let edge = if option {
-        vivarium::hit_resize_edges(lx, ly, frame.size.width, frame.size.height, true)
-    } else {
-        0
-    };
+    let edge = vivarium::hit_resize_edges(lx, ly, frame.size.width, frame.size.height, true);
     let interact = if edge != 0 {
         ViviInteract::Resize {
             edge,
-            start_mouse: (mouse.x, mouse.y),
             orig_logical,
             orig_origin: (frame.origin.x, frame.origin.y),
         }
     } else {
         ViviInteract::Move {
-            grab: (mouse.x - frame.origin.x, mouse.y - frame.origin.y),
+            grab: (lx, ly),
+            origin: frame.origin,
         }
     };
     if let Some(v) = app.vivarium.as_mut() {
         v.drag_moved = false;
+        v.preview_size = None;
+        v.drag_start = mouse;
         v.interact = Some(interact);
     }
     true
@@ -440,7 +440,7 @@ fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
         return;
     };
     match kind {
-        ViviInteract::Move { grab } => {
+        ViviInteract::Move { grab, .. } => {
             if let Some(v) = app.vivarium.as_mut() {
                 unsafe {
                     v.panel.setFrameOrigin(NSPoint::new(mouse.x - grab.0, mouse.y - grab.1));
@@ -449,26 +449,19 @@ fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
         }
         ViviInteract::Resize {
             edge,
-            start_mouse,
             orig_logical,
             orig_origin,
         } => {
-            let (scale, grid, cur) = {
-                let Some(v) = app.vivarium.as_ref() else { return };
-                (
-                    v.cfg.display_scale,
-                    v.cfg.grid,
-                    (v.cfg.logical_w, v.cfg.logical_h, v.cfg.origin_x, v.cfg.origin_y),
-                )
-            };
+            let Some(v) = app.vivarium.as_mut() else { return };
+            let (scale, grid) = (v.cfg.display_scale, v.cfg.grid);
             let min_w = app
                 .vivi_layout
                 .current
                 .min_logical_w(&app.vivi_layout.parts, orig_logical.0);
             let (nw, nh, ox, oy) = vivarium::resize_from_drag(
                 edge,
-                mouse.x - start_mouse.0,
-                mouse.y - start_mouse.1,
+                mouse.x - v.drag_start.x,
+                mouse.y - v.drag_start.y,
                 orig_logical.0,
                 orig_logical.1,
                 orig_origin.0,
@@ -479,42 +472,77 @@ fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
                 min_w,
                 vivarium::MIN_LOGICAL_H,
             );
-            if nw == cur.0 && nh == cur.1 && cur.2 == Some(ox) && cur.3 == Some(oy) {
+            if v.preview_size == Some((nw, nh)) {
                 return;
             }
-            let candidate = app.vivi_layout.cage(vivarium::inner_rect(nw, nh));
-            if app.chars.iter().any(|ch| {
-                ch.affiliation == Affiliation::Vivarium
-                    && habitat::foothold(&candidate, ch.species, ch.vivi_x).is_none()
-            }) {
-                return;
-            }
-            if let Some(v) = app.vivarium.as_mut() {
-                v.cfg.logical_w = nw;
-                v.cfg.logical_h = nh;
-                v.cfg.origin_x = Some(ox);
-                v.cfg.origin_y = Some(oy);
-                v.dirty = true;
-                let (ptw, pth) = v.cfg.point_size();
-                unsafe {
-                    v.panel.setFrameOrigin(NSPoint::new(ox, oy));
-                    v.panel.setContentSize(NSSize::new(ptw, pth));
-                    let _: () = msg_send![&*v.image_view, setFrameSize: NSSize::new(ptw, pth)];
-                }
-            }
-            clamp_all_vivi_mates(app);
+            v.preview_size = Some((nw, nh));
+            // Keep the committed layers and walkable surfaces until mouse-up.
+            set_preview_frame(v, (nw, nh), (ox, oy));
         }
     }
 }
 
-fn end_vivi_interact(app: &mut AppState) {
+fn set_preview_frame(v: &VivariumWindow, size: (u32, u32), origin: (f64, f64)) {
+    let sz = NSSize::new(
+        size.0 as f64 * v.cfg.display_scale,
+        size.1 as f64 * v.cfg.display_scale,
+    );
+    unsafe {
+        let _: () = msg_send![&*v.image_view, setImageScaling: 1isize];
+        v.panel
+            .setFrame_display(NSRect::new(NSPoint::new(origin.0, origin.1), sz), true);
+        let _: () = msg_send![&*v.image_view, setFrameSize: sz];
+    }
+}
+
+fn end_vivi_interact(app: &mut AppState, cancel: bool) {
     let Some(v) = app.vivarium.as_mut() else { return };
-    if v.interact.is_none() {
+    let Some(operation) = v.interact.take() else {
+        return;
+    };
+    let moved = std::mem::take(&mut v.drag_moved);
+    if !moved {
         return;
     }
-    v.interact = None;
-    v.drag_moved = false;
-    persist_vivi_geometry(v);
+    if let ViviInteract::Resize {
+        orig_logical,
+        orig_origin,
+        ..
+    } = operation
+    {
+        let size = v.preview_size.take().unwrap_or(orig_logical);
+        v.resident_dirty = true;
+        if cancel || size == orig_logical {
+            set_preview_frame(v, orig_logical, orig_origin);
+            return;
+        }
+        let candidate = app.vivi_layout.cage(vivarium::inner_rect(size.0, size.1));
+        if app.chars.iter().any(|ch| {
+            ch.affiliation == Affiliation::Vivarium
+                && habitat::foothold(&candidate, ch.species, ch.vivi_x).is_none()
+        }) {
+            set_preview_frame(v, orig_logical, orig_origin);
+            return;
+        }
+        if let Err(e) = vivarium::library::Library::resize(size.0, size.1) {
+            eprintln!("Cannot save cage dimensions: {e}");
+            set_preview_frame(v, orig_logical, orig_origin);
+            return;
+        }
+        (v.cfg.logical_w, v.cfg.logical_h) = size;
+        v.dirty = true;
+        v.layer_back = None;
+        persist_vivi_origin(v);
+        clamp_all_vivi_mates(app);
+    } else if let ViviInteract::Move { origin, .. } = operation {
+        if cancel {
+            unsafe {
+                v.panel.setFrameOrigin(origin);
+            }
+        } else if unsafe { v.panel.frame() }.origin != origin {
+            persist_vivi_origin(v);
+        }
+    }
 }
 
 fn point_in_ns_rect(frame: NSRect, p: NSPoint) -> bool {
@@ -562,7 +590,7 @@ impl VivariumWindow {
     }
 }
 
-fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint, option: bool) -> bool {
+fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint) -> bool {
     if app.editor.is_some() {
         return false;
     }
@@ -574,11 +602,12 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint, option: bool) -> boo
     update_cmd_hit_participation(app);
     for ch in &mut app.chars {
         if ch.light != DragLight::Hover { continue; }
-        let frame = unsafe { ch.panel.frame() };
+        let frame = ch.sprite_frame();
         let grab = (mouse.x - frame.origin.x, mouse.y - frame.origin.y);
         ch.drag_offset = Some(grab);
-        if let Some(v) = app.vivarium.as_mut().filter(|v| v.cfg.enabled) {
+        if let Some(v) = app.vivarium.as_mut() {
             ch.drag_origin = Some((ch.anim_state.clone(), ch.surface.clone(), ch.char_pos));
+            v.drag_start = mouse;
             v.transfer = Some(Transfer::new(
                 ch.resident_id(),
                 Affiliation::Desktop,
@@ -596,14 +625,21 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint, option: bool) -> boo
             v.resident_pointer = None;
             if v.residents.begin(id, v.resident_point(mouse)) {
                 let anchor = v.residents.grab_anchor().unwrap();
+                v.drag_start = mouse;
                 v.transfer = Some(Transfer::new(id, Affiliation::Vivarium, anchor));
                 return true;
             }
             return false;
         }
     }
-    if !app.vivarium.as_ref().is_some_and(|v| v.light == DragLight::Hover) { return false; }
-    let started = try_begin_vivi_interact(app, mouse, option);
+    if !app
+        .vivarium
+        .as_ref()
+        .is_some_and(|v| matches!(v.light, DragLight::Hover | DragLight::Resize(_, false)))
+    {
+        return false;
+    }
+    let started = try_begin_vivi_interact(app, mouse);
     if started {
         update_cmd_hit_participation(app);
     }
@@ -614,7 +650,7 @@ fn pet_pixel_at(ch: &CharState, mouse: NSPoint) -> bool {
     if ch.affiliation != Affiliation::Desktop || !unsafe { ch.panel.isVisible() } {
         return false;
     }
-    let frame = unsafe { ch.panel.frame() };
+    let frame = ch.sprite_frame();
     if !point_in_ns_rect(frame, mouse) {
         return false;
     }
@@ -731,7 +767,9 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         };
         if ch.light != level {
             ch.light = level;
-            set_pet_light(&ch.image_view, level);
+            if let Some(pose) = &ch.last_rendered {
+                ch.show_pose(&pose.sprite_name.clone(), pose.mirror);
+            }
             update_hover_alpha(&ch.panel, &ch.effective_config, level != DragLight::Off);
         }
     }
@@ -741,7 +779,23 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         let hover = v.resident_pointer.and_then(|p| v.residents.pick(p, v.layer_prop_front.as_ref(), v.layer_shelter.as_ref()));
         v.resident_dirty |= v.residents.hover != hover;
         v.residents.hover = hover;
-        v.light = if v.interact.is_some() && v.drag_moved {
+        let edge = match v.interact {
+            Some(ViviInteract::Resize { edge, .. }) => edge,
+            None if over_cage && hover.is_none() => {
+                let f = unsafe { v.panel.frame() };
+                vivarium::hit_resize_edges(
+                    mouse.x - f.origin.x,
+                    mouse.y - f.origin.y,
+                    f.size.width,
+                    f.size.height,
+                    true,
+                )
+            }
+            _ => 0,
+        };
+        v.light = if edge != 0 {
+            DragLight::Resize(edge, v.drag_moved)
+        } else if v.interact.is_some() && v.drag_moved {
             DragLight::Held
         } else if v.interact.is_some() || (over_cage && hover.is_none()) {
             DragLight::Hover
@@ -749,6 +803,88 @@ fn update_cmd_hit_participation(app: &mut AppState) {
             DragLight::Off
         };
     }
+    let mut level = app.vivarium.as_ref().map_or(DragLight::Off, |v| v.light);
+    if app.chars.iter().any(|c| c.drag_moved)
+        || app
+            .vivarium
+            .as_ref()
+            .is_some_and(|v| v.transfer.is_some_and(|t| t.moved))
+    {
+        level = DragLight::Held;
+    } else if app.chars.iter().any(|c| c.light == DragLight::Hover)
+        || app
+            .vivarium
+            .as_ref()
+            .is_some_and(|v| v.residents.hover.is_some() || v.residents.captured().is_some())
+    {
+        level = DragLight::Hover;
+    }
+    set_drag_cursor(level);
+}
+
+/// AppKit did not expose diagonal frame cursors until macOS 15.
+fn diagonal_cursor(rising: bool) -> Retained<objc2_app_kit::NSCursor> {
+    use objc2_app_kit::NSCursor;
+    thread_local! {
+        static PAIR: [Retained<NSCursor>; 2] = [false, true].map(|rising| {
+            let mut rgba = vec![0; 40 * 40 * 4];
+            let ink = |x: i32, y: i32| {
+                let y = if rising { 39 - y } else { y };
+                let tip = |x, y| x >= 5 && y >= 5 && x + y <= 23;
+                tip(x, y) || tip(39 - x, 39 - y)
+                    || ((8..=31).contains(&x) && (x - y).abs() <= 2)
+            };
+            for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (i as i32 % 40, i as i32 / 40);
+                if ink(x, y) {
+                    p.copy_from_slice(&[0, 0, 0, 255]);
+                } else if (-2..=2).any(|a| (-2..=2).any(|b| ink(x + a, y + b))) {
+                    p.fill(255);
+                }
+            }
+            let image = rgba_to_nsimage(&rgba, 40, 40, 20., 20.);
+            NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, NSPoint::new(10., 10.))
+        });
+    }
+    PAIR.with(|pair| pair[rising as usize].clone())
+}
+
+fn set_drag_cursor(level: DragLight) {
+    use objc2_app_kit::{NSCursor, NSCursorFrameResizeDirections as D, NSCursorFrameResizePosition as P};
+    use vivarium::{EDGE_BOTTOM as B, EDGE_LEFT as L, EDGE_RIGHT as R, EDGE_TOP as T};
+    thread_local! { static OWNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    let owned = OWNED.with(|last| last.replace(level != DragLight::Off));
+    let cursor = match level {
+        DragLight::Off if !owned => return,
+        DragLight::Off => NSCursor::arrowCursor(),
+        DragLight::Hover => NSCursor::openHandCursor(),
+        DragLight::Held | DragLight::Landing => NSCursor::closedHandCursor(),
+        DragLight::Resize(edge, _) => {
+            if !objc2::available!(macos = 15.0) {
+                #[allow(deprecated)]
+                if edge.count_ones() == 2 {
+                    diagonal_cursor(edge == (L | B) || edge == (R | T))
+                } else if edge & (L | R) != 0 {
+                    NSCursor::resizeLeftRightCursor()
+                } else {
+                    NSCursor::resizeUpDownCursor()
+                }
+            } else {
+                let position = match edge {
+                    L => P::Left,
+                    R => P::Right,
+                    T => P::Top,
+                    B => P::Bottom,
+                    e if e == L | T => P::TopLeft,
+                    e if e == R | T => P::TopRight,
+                    e if e == L | B => P::BottomLeft,
+                    _ => P::BottomRight,
+                };
+                NSCursor::frameResizeCursorFromPosition_inDirections(position, D::All)
+            }
+        }
+    };
+    cursor.set();
 }
 
 fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
@@ -758,6 +894,9 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
     let Some(mut carry) = v.transfer else {
         return false;
     };
+    if !carry.moved && mouse == v.drag_start {
+        return true;
+    }
     let Some(ch) = app
         .chars
         .iter_mut()
@@ -837,14 +976,6 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
         }
         app.win_cache.ticks_until_refresh = 0;
         ch.char_pos = carry.origin_at((mouse.x, si.height - mouse.y), size);
-        swap_sprite(
-            &ch.image_view,
-            &ch.panel,
-            &ch.assets,
-            &sr.name,
-            sr.mirror,
-            &mut ch.last_panel_sz,
-        );
         ch.last_rendered = None;
         ch.drag_moved = true;
         let foot = (ch.char_pos.0 + size.0 / 2., ch.char_pos.1 + size.1);
@@ -855,15 +986,10 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
         } else {
             DragLight::Held
         };
-        if ch.light != level {
-            ch.light = level;
-            set_pet_light(&ch.image_view, level);
-        }
+        ch.light = level;
+        ch.show_pose(&sr.name, sr.mirror);
+        ch.set_sprite_origin(ch.char_pos.0, si.height - ch.char_pos.1 - size.1);
         unsafe {
-            ch.panel.setFrameOrigin(NSPoint::new(
-                ch.char_pos.0,
-                si.height - ch.char_pos.1 - size.1,
-            ));
             ch.panel.setAlphaValue(1.);
             ch.panel.orderFront(None);
         }
@@ -890,7 +1016,6 @@ fn cancel_transfer(app: &mut AppState) -> bool {
         ch.drag_moved = false;
         ch.landing = false;
         ch.light = DragLight::Off;
-        set_pet_light(&ch.image_view, DragLight::Off);
         if let Some((state, surface, pos)) = ch.drag_origin.take() {
             ch.anim_state = state;
             ch.surface = surface;
@@ -917,6 +1042,9 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
         return true;
     }
     if let Some(v) = app.vivarium.as_mut().filter(|v| v.interact.is_some()) {
+        if !v.drag_moved && mouse == v.drag_start {
+            return true;
+        }
         if !v.drag_moved && v.cfg.z_order == ZOrder::Normal {
             // Raise once within the normal level without activating the accessory.
             unsafe { v.panel.orderFrontRegardless(); }
@@ -932,8 +1060,8 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
     let off = app.chars[drag_idx].drag_offset.unwrap();
     let new_ns_x = mouse.x - off.0;
     let new_ns_y = mouse.y - off.1;
-    unsafe { app.chars[drag_idx].panel.setFrameOrigin(NSPoint::new(new_ns_x, new_ns_y)) };
-    let sz = unsafe { app.chars[drag_idx].panel.frame().size };
+    app.chars[drag_idx].set_sprite_origin(new_ns_x, new_ns_y);
+    let sz = app.chars[drag_idx].sprite_frame().size;
     let si = macos_wm::screen_info_raw_full();
     app.chars[drag_idx].char_pos = (new_ns_x, si.height - new_ns_y - sz.height);
     let foot_x = new_ns_x + sz.width / 2.0;
@@ -951,10 +1079,11 @@ fn handle_left_up(app: &mut AppState) -> bool {
         return true;
     }
     if let Some(carry) = app.vivarium.as_ref().and_then(|v| v.transfer) {
-        if carry.moved {
-            let point = unsafe { NSEvent::mouseLocation() };
-            update_transfer(app, point);
+        if !carry.moved || macos_wm::escape_pressed() {
+            return cancel_transfer(app);
         }
+        let point = unsafe { NSEvent::mouseLocation() };
+        update_transfer(app, point);
         let v = app.vivarium.as_mut().unwrap();
         let Some(carry) = v.transfer.take() else {
             return true;
@@ -989,7 +1118,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
         ch.last_rendered = None;
     }
     if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
-        end_vivi_interact(app);
+        end_vivi_interact(app, macos_wm::escape_pressed());
         update_cmd_hit_participation(app);
         return true;
     }
@@ -1151,6 +1280,7 @@ fn update_nsimage_pixels(img: &NSImage, rgba: &[u8], w: u32, h: u32) -> bool {
 }
 
 fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
+    end_vivi_interact(app, true);
     if app.editor.as_ref().is_some_and(|ed| ed.modified()) {
         return Err(std::io::Error::other(if app.lang == "ja" {
             "編集中の配置を確定またはキャンセルしてから切り替えてください。"
@@ -1209,7 +1339,11 @@ fn present_vivarium(app: &mut AppState) {
     if let Some((active, changed)) = app.sync.tick(
         &app.lang,
         app.vivarium.as_ref().map(|_|&app.vivi_layout.parts),
-        app.editor.as_ref().is_some_and(|e| e.modified()),
+        app.editor.as_ref().is_some_and(|e| e.modified())
+            || app
+                .vivarium
+                .as_ref()
+                .is_some_and(|v| v.interact.is_some() || v.transfer.is_some()),
         residents,
     ) {
         if let Some(id) = active {
@@ -1243,10 +1377,9 @@ fn present_vivarium(app: &mut AppState) {
         }
     }
     if app.vivarium.as_ref().is_some_and(|v| {
-        v.transfer.is_some()
-            && (!v.cfg.enabled
-                || (v.cfg.backing_scale - unsafe { v.panel.backingScaleFactor() }.max(1.)).abs()
-                    > 0.01)
+        v.cfg.enabled
+            && v.transfer.is_some()
+            && (v.cfg.backing_scale - unsafe { v.panel.backingScaleFactor() }.max(1.)).abs() > 0.01
     }) {
         cancel_transfer(app);
     }
@@ -1377,6 +1510,7 @@ fn present_vivarium(app: &mut AppState) {
             h: sh,
             rgba,
             behind: ch.resident.behind_shelter(),
+            pivot: (fx, fy),
             foot_x: ch.vivi_x,
         });
     }
@@ -1404,7 +1538,11 @@ fn present_vivarium(app: &mut AppState) {
             vivi.layer_shelter.as_ref(),
         );
         if vivi.resident_pointer.is_some() {
-            vivi.light = if vivi.residents.hover.is_some() { DragLight::Off } else { DragLight::Hover };
+            if vivi.residents.hover.is_some() {
+                vivi.light = DragLight::Off;
+            } else if !matches!(vivi.light, DragLight::Resize(..)) {
+                vivi.light = DragLight::Hover;
+            }
         }
         if let Some(t) = vivi.transfer.filter(|t| t.moved) {
             if !t.inside() {
@@ -1466,7 +1604,9 @@ fn present_vivarium(app: &mut AppState) {
             }
             let sz = NSSize::new(ptw, pth);
             let cur = vivi.panel.frame().size;
-            if (cur.width - sz.width).abs() > 0.5 || (cur.height - sz.height).abs() > 0.5 {
+            if vivi.preview_size.is_none()
+                && ((cur.width - sz.width).abs() > 0.5 || (cur.height - sz.height).abs() > 0.5)
+            {
                 vivi.panel.setContentSize(sz);
                 let _: () = msg_send![&*vivi.image_view, setFrameSize: sz];
             }
@@ -1509,7 +1649,6 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.landing = false;
     ch.last_rendered = None;
     ch.light = DragLight::Off;
-    set_pet_light(&ch.image_view, DragLight::Off);
     (ch.vivi_x, ch.vivi_y) = (x, y);
     ch.resident = Resident::default();
     if ch.affiliation != Affiliation::Vivarium {
@@ -1585,28 +1724,78 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
     }
 }
 
-/// Update the sprite shown in the character's reusable NSImageView.
-/// `setImage:` fires on every sprite change. `setContentSize` and `setFrameSize`
-/// fire only when the sprite dimensions change (state transitions, not frame loops).
-fn swap_sprite(
-    image_view: &NSImageView,
-    panel: &NSPanel,
-    assets: &SpriteAssets,
-    name: &str,
-    mirror: bool,
-    last_sz: &mut (f64, f64),
-) {
-    if let Some(img) = assets.image(name, mirror) {
-        let new_sz = unsafe { img.size() };
-        unsafe { image_view.setImage(Some(img)); }
-        let new_sz_pair = (new_sz.width, new_sz.height);
-        if new_sz_pair != *last_sz {
-            unsafe {
-                panel.setContentSize(new_sz);
-                let _: () = msg_send![image_view, setFrameSize: new_sz];
-            }
-            *last_sz = new_sz_pair;
+/// The panel may include transparent padding. Keep all placement and hit
+/// testing in the original sprite frame.
+impl CharState {
+    fn sprite_frame(&self) -> NSRect {
+        let mut r = unsafe { self.panel.frame() };
+        r.origin.x += self.inset;
+        r.origin.y += self.inset;
+        r.size.width -= 2. * self.inset;
+        r.size.height -= 2. * self.inset;
+        r
+    }
+
+    fn set_sprite_origin(&self, x: f64, y: f64) {
+        unsafe {
+            self.panel
+                .setFrameOrigin(NSPoint::new(x - self.inset, y - self.inset))
         }
+    }
+
+    fn show_pose(&mut self, name: &str, mirror: bool) {
+        let density = unsafe { self.panel.backingScaleFactor() }.max(1.);
+        if self
+            .display_pose
+            .as_ref()
+            .is_some_and(|(n, m, l, d)| n == name && *m == mirror && *l == self.light && *d == density)
+        {
+            return;
+        }
+        let Some(base) = self.assets.image(name, mirror) else {
+            return;
+        };
+        let origin = self.sprite_frame().origin;
+        let mut size = unsafe { base.size() };
+        let mut pad = 0.;
+        let mut lit = None;
+        if self.light != DragLight::Off {
+            if let Some((sw, sh, src)) = self.assets.cage.native.get(name) {
+                let (w, h) = (
+                    (size.width * density).round() as u32,
+                    (size.height * density).round() as u32,
+                );
+                let mut rgba = vivarium::scale_rgba_triangle(src, *sw, *sh, w, h);
+                if mirror {
+                    rgba = vivarium::mirror_rgba(&rgba, w, h);
+                }
+                let border = crate::drag_light::padding(w, h);
+                pad = border as f64 / density;
+                size.width += 2. * pad;
+                size.height += 2. * pad;
+                let foot = crate::drag_light::carried_foot(w, h);
+                let pixels = crate::drag_light::decorate(&rgba, w, h, self.light, foot);
+                lit = Some(rgba_to_nsimage(
+                    &pixels,
+                    w + 2 * border,
+                    h + 2 * border,
+                    size.width,
+                    size.height,
+                ));
+            }
+        }
+        unsafe {
+            self.image_view.setImage(Some(lit.as_ref().unwrap_or(base)));
+            if self.panel.frame().size != size || self.inset != pad {
+                self.inset = pad;
+                self.panel.setFrame_display(
+                    NSRect::new(NSPoint::new(origin.x - pad, origin.y - pad), size),
+                    false,
+                );
+                let _: () = msg_send![&*self.image_view, setFrameSize: size];
+            }
+        }
+        self.display_pose = Some((name.to_owned(), mirror, self.light, density));
     }
 }
 
@@ -2195,7 +2384,8 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         bubble_state: None,
         bubble_panel: None,
         last_sprite_w: 150.0,
-        last_panel_sz: (init_sz.width, init_sz.height),
+        display_pose: None,
+        inset: 0.,
         last_screen_pos: (start_cx, start_cy),
         last_rendered: None,
         light: DragLight::Off,
@@ -2421,6 +2611,7 @@ define_class!(
             APP.with(|cell| {
                 let mut state = cell.borrow_mut();
                 let Some(app) = state.as_mut() else { return };
+                end_vivi_interact(app, true);
                 cancel_transfer(app);
                 if let Some(v) = app.vivarium.as_mut() {
                     v.cfg.enabled = !v.cfg.enabled;
@@ -2556,37 +2747,6 @@ fn update_hover_alpha(panel: &NSPanel, config: &crate::config::Config, dragging:
     }
 }
 
-/// Set the current interaction highlight on the character image view.
-///
-/// Uses `CIColorControls` (brightness boost) via `NSView.contentFilters`
-/// so the effect respects the sprite's alpha channel and follows the
-/// sprite shape rather than the rectangular bounding box.
-fn set_pet_light(image_view: &NSImageView, level: DragLight) {
-    unsafe {
-        if level != DragLight::Off {
-            // Layer-backing is required for contentFilters to take effect.
-            let _: () = msg_send![image_view, setWantsLayer: true];
-
-            let Some(ci_class) = objc2::runtime::AnyClass::get(c"CIFilter") else { return };
-            let filter_name = NSString::from_str("CIColorControls");
-            let filter: *mut AnyObject = msg_send![ci_class, filterWithName: &*filter_name];
-            if filter.is_null() { return; }
-            let _: () = msg_send![filter, setDefaults];
-            let key = NSString::from_str("inputBrightness");
-            let val = objc2_foundation::NSNumber::new_f64(f64::from(level.brightness()) / 255.);
-            let _: () = msg_send![filter, setValue: &*val forKey: &*key];
-
-            let Some(arr_class) = objc2::runtime::AnyClass::get(c"NSArray") else { return };
-            let arr: *mut AnyObject = msg_send![arr_class, arrayWithObject: filter];
-            let _: () = msg_send![image_view, setContentFilters: arr];
-        } else {
-            let Some(arr_class) = objc2::runtime::AnyClass::get(c"NSArray") else { return };
-            let empty: *mut AnyObject = msg_send![arr_class, array];
-            let _: () = msg_send![image_view, setContentFilters: empty];
-        }
-    }
-}
-
 // ---- ⌘+drag event monitors ----
 
 /// Register global + local monitors for ⌘-drag and hit-testing.
@@ -2598,7 +2758,16 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
             && APP.with(|cell| {
                 cell.try_borrow_mut()
                     .ok()
-                    .and_then(|mut a| a.as_mut().map(cancel_transfer))
+                    .and_then(|mut a| {
+                        a.as_mut().map(|app| {
+                            if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
+                                end_vivi_interact(app, true);
+                                true
+                            } else {
+                                cancel_transfer(app)
+                            }
+                        })
+                    })
                     .unwrap_or(false)
             })
         {
@@ -2631,12 +2800,11 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
         if !flags.contains(NSEventModifierFlags::Command) {
             return;
         }
-        let option = flags.contains(NSEventModifierFlags::Option);
         let mouse_ns = unsafe { NSEvent::mouseLocation() };
         APP.with(|cell| {
             let mut b = cell.borrow_mut();
             let Some(app) = b.as_mut() else { return };
-            handle_cmd_left_down(app, mouse_ns, option);
+            handle_cmd_left_down(app, mouse_ns);
         });
     });
     if let Some(m) = unsafe {
@@ -2688,12 +2856,11 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
         if !flags.contains(NSEventModifierFlags::Command) {
             return ev.as_ptr();
         }
-        let option = flags.contains(NSEventModifierFlags::Option);
         let mouse_ns = unsafe { NSEvent::mouseLocation() };
         APP.with(|cell| {
             let mut b = cell.borrow_mut();
             if let Some(app) = b.as_mut() {
-                handle_cmd_left_down(app, mouse_ns, option);
+                handle_cmd_left_down(app, mouse_ns);
             }
         });
         // Do not consume mouse-down: the panel must become the tracking window
@@ -2753,7 +2920,9 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
                 let app = state.as_mut()?;
                 update_cmd_hit_participation(app);
                 let v = app.vivarium.as_ref()?;
-                if v.light != DragLight::Hover || event.windowNumber() != v.panel.windowNumber() {
+                if !matches!(v.light, DragLight::Hover | DragLight::Resize(_, false))
+                    || event.windowNumber() != v.panel.windowNumber()
+                {
                     return None;
                 }
                 let mt = app._menu_handler.mtm();
@@ -2794,7 +2963,7 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
 
             // Hit-test all character panels.
             let idx = app.chars.iter().position(|ch| {
-                let frame = unsafe { ch.panel.frame() };
+                let frame = ch.sprite_frame();
                 mouse_ns.x >= frame.origin.x
                     && mouse_ns.x < frame.origin.x + frame.size.width
                     && mouse_ns.y >= frame.origin.y
@@ -3383,16 +3552,11 @@ fn tick_char(
         }
     });
 
+    ch.show_pose(&sr.name, sr.mirror);
     let prev = ch.last_rendered.as_ref();
-
-    // Sprite: only swap when name or mirror changed.
-    if prev.map_or(true, |p| p.sprite_name != sr.name || p.mirror != sr.mirror) {
-        swap_sprite(&ch.image_view, &ch.panel, &ch.assets, &sr.name, sr.mirror, &mut ch.last_panel_sz);
-    }
-
     // Position: only move when origin or vertical-offset changed.
     if prev.map_or(true, |p| p.origin != (origin.x, origin.y) || p.y_offset != y_offset) {
-        unsafe { ch.panel.setFrameOrigin(NSPoint::new(origin.x, origin.y + y_offset)) };
+        ch.set_sprite_origin(origin.x, origin.y + y_offset);
     }
 
     // Record the rendered position so surface-lost and jump-launch code can
@@ -3706,7 +3870,7 @@ fn tick() {
 
                     // Show bubble.
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
-                        let char_frame = unsafe { app.chars[i].panel.frame() };
+                        let char_frame = app.chars[i].sprite_frame();
                         let existing   = app.chars[i].bubble_panel.as_ref();
                         let panel = show_bubble(existing, &bs.text, font_sz, char_frame, &si, mt);
                         app.chars[i].bubble_panel = Some(panel);
@@ -3762,7 +3926,7 @@ fn tick() {
         for ch in &app.chars {
             if ch.bubble_state.is_none() { continue; }
             if let Some(bp) = &ch.bubble_panel {
-                let char_frame = unsafe { ch.panel.frame() };
+                let char_frame = ch.sprite_frame();
                 let est_h = 60.0 + BUBBLE_TAIL_H;
                 let tail_at_bottom = char_frame.origin.y + char_frame.size.height
                     + est_h + BUBBLE_MARGIN < si.height;
@@ -3795,9 +3959,13 @@ fn tick() {
                 .as_ref()
                 .is_some_and(|v| v.interact.is_some() || v.residents.captured().is_some());
         if captured
-            && app.vivarium.as_ref().is_some_and(|v| v.transfer.is_some())
             && macos_wm::escape_pressed()
+            && app
+                .vivarium
+                .as_ref()
+                .is_some_and(|v| v.transfer.is_some() || v.interact.is_some())
         {
+            end_vivi_interact(app, true);
             cancel_transfer(app);
         } else if captured && unsafe { NSEvent::pressedMouseButtons() } & 1 == 0 {
             handle_left_up(app);
@@ -3895,6 +4063,7 @@ pub fn run() {
             temporary_normal: false,
             shell_hit: Default::default(),
             transfer: None,
+            drag_start: NSPoint::new(0., 0.),
             residents: ResidentDrag::default(),
             resident_dirty: false,
             resident_pointer: None,
@@ -3914,6 +4083,7 @@ pub fn run() {
             last_blit: Vec::new(),
             backdrop_blur: None,
             interact: None,
+            preview_size: None,
             light: DragLight::Off,
             drawn_light: DragLight::Off,
             drag_moved: false,

@@ -37,8 +37,11 @@ struct Layers {
     front: Framebuffer,
 }
 
+mod resize;
 pub(super) struct Cage {
+    resize: Option<resize::Resize>,
     transfer: Option<Transfer>,
+    transfer_start: (i32, i32),
     residents: ResidentDrag,
     hwnd: HWND,
     desktop: Option<desktop::Desktop>,
@@ -70,6 +73,43 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 });
                 target as isize
             }
+            WM_SETCURSOR if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                let (edge, held) = APP
+                    .with(|cell| {
+                        let state = cell.try_borrow().ok()?;
+                        let c = state.as_ref()?.cage.as_ref()?;
+                        Some(if let Some(r) = c.resize {
+                            (r.edge, r.moved)
+                        } else if let Some(t) = c.transfer {
+                            (0, t.moved)
+                        } else if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+                            (0, GetWindowLongPtrW(hwnd, GWLP_USERDATA) == GLASS_MOVED)
+                        } else {
+                            (c.edge(pt), false)
+                        })
+                    })
+                    .unwrap_or_default();
+                pointer::set(edge, held);
+                1
+            }
+            WM_NCLBUTTONDOWN if wp == HTCAPTION as usize && GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
+                let start = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                let resize = APP.with(|cell| {
+                    let mut state = cell.try_borrow_mut().ok()?;
+                    state.as_mut()?.cage.as_mut()?.start_resize(start)
+                });
+                if let Some(edge) = resize {
+                    SetCapture(hwnd);
+                    pointer::set(edge, false);
+                    return 0;
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_NCRBUTTONDOWN if wp == HTCAPTION as usize && GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 group_menu(hwnd);
                 0
@@ -88,11 +128,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         return false;
                     }
                     let anchor = c.residents.grab_anchor().unwrap();
+                    let mut start = POINT { x: pt.0, y: pt.1 };
+                    ClientToScreen(hwnd, &mut start);
+                    c.transfer_start = (start.x, start.y);
                     c.transfer = Some(Transfer::new(id, Affiliation::Vivarium, anchor));
                     true
                 });
-                if started { SetCapture(hwnd); }
-                else { return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, GetMessagePos() as isize); }
+                if started {
+                    SetCapture(hwnd);
+                } else {
+                    return SendMessageW(
+                        hwnd,
+                        WM_NCLBUTTONDOWN,
+                        HTCAPTION as usize,
+                        GetMessagePos() as isize,
+                    );
+                }
                 0
             }
             WM_MOUSEMOVE | WM_LBUTTONUP
@@ -106,7 +157,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 APP.with(|cell| {
                     if let Ok(mut state) = cell.try_borrow_mut() {
                         if let Some(app) = state.as_mut() {
-                            drag(app, hwnd, pt, msg == WM_LBUTTONUP);
+                            if let Some(c) = app.cage.as_mut().filter(|c| c.resize.is_some()) {
+                                if GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
+                                    c.restore(&mut app.chars);
+                                } else {
+                                    c.preview_resize(pt);
+                                    if msg == WM_LBUTTONUP {
+                                        c.finish_resize(&mut app.chars, true);
+                                    }
+                                }
+                            } else {
+                                drag(app, hwnd, pt, msg == WM_LBUTTONUP);
+                            }
                         }
                     }
                 });
@@ -117,6 +179,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 APP.with(|cell| {
                     if let Ok(mut state) = cell.try_borrow_mut() {
                         if let Some(app) = state.as_mut() {
+                            if let Some(c) = app.cage.as_mut() {
+                                c.finish_resize(&mut app.chars, false);
+                            }
                             cancel(app, hwnd);
                         }
                     }
@@ -149,6 +214,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         d.order_input(hwnd);
                     }
                 });
+                if msg == WM_EXITSIZEMOVE && did_move {
+                    let mut r: RECT = mem::zeroed();
+                    if GetWindowRect(hwnd, &mut r) != 0 {
+                        crate::user_config::write_vivarium_origin(r.left as f64, r.top as f64);
+                    }
+                }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
@@ -257,7 +328,9 @@ impl Cage {
             }
         }
         Some(Self {
+            resize: None,
             transfer: None,
+            transfer_start: (0, 0),
             residents: ResidentDrag::default(),
             hwnd,
             desktop,
@@ -272,10 +345,10 @@ impl Cage {
         })
     }
 
-    pub(super) fn begin_desktop(&mut self, hwnd: HWND, anchor: (f64, f64)) {
-        if self.cfg.enabled {
-            self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
-        }
+    pub(super) fn begin_desktop(&mut self, hwnd: HWND, pt: POINT, anchor: (f64, f64)) {
+        // Keep the original pose and grab offset even with hidden glass.
+        self.transfer_start = (pt.x, pt.y);
+        self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
     }
     pub(super) fn carrying(&self, hwnd: HWND) -> bool {
         self.transfer
@@ -294,6 +367,14 @@ impl Cage {
     }
 
     fn restore(&mut self, chars: &mut [CharState]) {
+        if self.resize.is_some() {
+            self.finish_resize(chars, false);
+            unsafe {
+                if GetCapture() == self.hwnd {
+                    ReleaseCapture();
+                }
+            }
+        }
         let Some(t) = self.transfer.take() else {
             return;
         };
@@ -344,6 +425,16 @@ impl Cage {
         self.last_draw = None;
     }
     pub(super) fn tick(&mut self, chars: &mut [CharState]) {
+        if self.resize.is_some()
+            && unsafe { GetCapture() != self.hwnd || GetAsyncKeyState(VK_ESCAPE as i32) < 0 }
+        {
+            self.restore(chars);
+        }
+        if self.transfer.is_some_and(|t| unsafe {
+            GetCapture() != self.owner(t) || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+        }) {
+            self.restore(chars);
+        }
         if !self.cfg.enabled {
             return;
         }
@@ -357,11 +448,6 @@ impl Cage {
         let mut repaint = self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
-            if self.transfer.is_some_and(|t| {
-                GetCapture() != self.owner(t) || GetAsyncKeyState(VK_ESCAPE as i32) < 0
-            }) {
-                self.restore(chars);
-            }
             if self.cfg.z_order == ZOrder::Desktop && now >= self.next_shell_check {
                 self.next_shell_check = now + std::time::Duration::from_secs(1);
                 if self.desktop.as_ref().is_none_or(|d| !d.attached()) {
@@ -385,13 +471,23 @@ impl Cage {
             let mut cursor = POINT { x: 0, y: 0 };
             GetCursorPos(&mut cursor);
             let ctrl = GetAsyncKeyState(VK_CONTROL as i32) < 0;
-            let interactive = (ctrl && self.desktop.as_ref().is_none_or(|d| PtInRect(&self.rect(), cursor) != 0 && d.empty_at(cursor))) || self.residents.captured().is_some() || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0;
+            let interactive = self.resize.is_some()
+                || (ctrl
+                    && self
+                        .desktop
+                        .as_ref()
+                        .is_none_or(|d| PtInRect(&self.rect(), cursor) != 0 && d.empty_at(cursor)))
+                || self.residents.captured().is_some()
+                || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0;
             if interactive == (style & WS_EX_TRANSPARENT != 0) {
                 SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style ^ WS_EX_TRANSPARENT) as i32);
             }
         }
-        let dpi = windows_wm::window_dpi(self.hwnd) as f64 / 96.;
-        if self.cfg.backing_scale != dpi || self.layers.is_none() {
+        let dpi = self.resize.map_or_else(
+            || windows_wm::window_dpi(self.hwnd) as f64 / 96.,
+            |_| self.cfg.backing_scale,
+        );
+        if self.resize.is_none() && (self.cfg.backing_scale != dpi || self.layers.is_none()) {
             self.cfg.backing_scale = dpi;
             self.layers = None;
             self.restore(chars);
@@ -477,8 +573,17 @@ impl Cage {
                 .drawing_foot(&cage, occ.x, occ.y, ch.facing, time);
             let x = (occ.x * sx - fx).round() as i32;
             let y = (foot * sy - fy).round() as i32;
-            poses.push(ResidentPose { id: ch.hwnd as usize, x, y, w, h, rgba: pixels,
-                behind: occ.behavior.behind_shelter(), foot_x: occ.x });
+            poses.push(ResidentPose {
+                id: ch.hwnd as usize,
+                x,
+                y,
+                w,
+                h,
+                rgba: pixels,
+                behind: occ.behavior.behind_shelter(),
+                pivot: (fx, fy),
+                foot_x: occ.x,
+            });
         }
         let moving_cage = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 };
         let mut point = POINT { x: 0, y: 0 };
@@ -493,13 +598,33 @@ impl Cage {
         let mut poses =
             self.residents
                 .frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
-        let light = if moving_cage {
-            DragLight::Held
+        let light = if let Some(r) = self.resize {
+            pointer::set(r.edge, r.moved);
+            DragLight::Resize(r.edge, r.moved)
+        } else if moving_cage {
+            let moved = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } == GLASS_MOVED;
+            pointer::set(0, moved);
+            if moved { DragLight::Held } else { DragLight::Hover }
         } else if over && self.residents.hover.is_none() && self.residents.captured().is_none() {
-            DragLight::Hover
+            let edge = vivarium::hit_resize_edges(
+                point.x as f64 / dpi,
+                point.y as f64 / dpi,
+                (rect.right - rect.left) as f64 / dpi,
+                (rect.bottom - rect.top) as f64 / dpi,
+                false,
+            );
+            pointer::set(edge, false);
+            if edge == 0 {
+                DragLight::Hover
+            } else {
+                DragLight::Resize(edge, false)
+            }
         } else {
             DragLight::Off
         };
+        if self.residents.hover.is_some() || self.residents.captured().is_some() {
+            pointer::set(0, self.transfer.is_some_and(|t| t.moved));
+        }
         if let Some(t) = self.transfer.filter(|t| t.moved) {
             if !t.inside() {
                 poses.retain(|p| p.id != t.id);
@@ -522,7 +647,7 @@ impl Cage {
         // Hit testing, simulation and shell maintenance still run on every tick.
         // Animated water and drop guides depend on more than the sprite poses.
         let origin = (rect.left, rect.top);
-        let reusable = cage.water_alpha == 0 && self.transfer.is_none();
+        let reusable = cage.water_alpha == 0 && self.transfer.is_none() && self.resize.is_none();
         if reusable && !repaint && layers.presented.as_ref()
             .is_some_and(|frame| frame.matches(origin, light, &poses))
         {
@@ -545,6 +670,30 @@ impl Cage {
         if let Some(t) = self.transfer {
             t.mark_foothold(&mut fb, cfg);
         }
+        let (left, top) = if let Some(r) = self.resize {
+            let w = (r.size.0 as f64 * r.scale).round() as u32;
+            let h = (r.size.1 as f64 * r.scale).round() as u32;
+            if (fb.w, fb.h) != (w, h) {
+                fb.rgba = vivarium::scale_rgba_triangle(&fb.rgba, fb.w, fb.h, w, h);
+                (fb.w, fb.h) = (w, h);
+            }
+            if self.desktop.is_some() {
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        ptr::null_mut(),
+                        r.origin.0,
+                        r.origin.1,
+                        w as i32,
+                        h as i32,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            r.origin
+        } else {
+            origin
+        };
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         let uploaded = unsafe {
             set_layered_content(
@@ -552,8 +701,8 @@ impl Cage {
                 &bgra,
                 fb.w as i32,
                 fb.h as i32,
-                rect.left,
-                rect.top,
+                left,
+                top,
                 255,
             )
         };
@@ -585,8 +734,15 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
         c.transfer = None;
         return false;
     };
-    if release && !t.moved {
+    if unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
         c.restore(&mut app.chars);
+        return true;
+    }
+    // User32 may send WM_MOUSEMOVE at the capture point when the cursor changes.
+    if !t.moved && (release || c.transfer_start == (pt.x, pt.y)) {
+        if release {
+            c.restore(&mut app.chars);
+        }
         return true;
     }
     let r = c.rect();
@@ -594,22 +750,23 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
     let sy = (r.bottom - r.top).max(1) as f64 / c.cfg.logical_h as f64;
     let local = (pt.x - r.left, pt.y - r.top);
     let logical = (local.0 as f64 / sx, local.1 as f64 / sy);
-    let visible = unsafe {
-        PtInRect(&r, pt) != 0 && {
-            let style = GetWindowLongW(c.hwnd, GWL_EXSTYLE);
-            let transparent = WS_EX_TRANSPARENT as i32;
-            if style & transparent != 0 {
-                SetWindowLongW(c.hwnd, GWL_EXSTYLE, style & !transparent);
+    let visible = c.cfg.enabled
+        && unsafe {
+            PtInRect(&r, pt) != 0 && {
+                let style = GetWindowLongW(c.hwnd, GWL_EXSTYLE);
+                let transparent = WS_EX_TRANSPARENT as i32;
+                if style & transparent != 0 {
+                    SetWindowLongW(c.hwnd, GWL_EXSTYLE, style & !transparent);
+                }
+                PICK_THROUGH.with(|w| w.set(ch.hwnd));
+                let hit = WindowFromPoint(pt);
+                PICK_THROUGH.with(|w| w.set(ptr::null_mut()));
+                if style & transparent != 0 {
+                    SetWindowLongW(c.hwnd, GWL_EXSTYLE, style);
+                }
+                hit == c.hwnd && c.desktop.as_ref().is_none_or(|d| d.empty_at(pt))
             }
-            PICK_THROUGH.with(|w| w.set(ch.hwnd));
-            let hit = WindowFromPoint(pt);
-            PICK_THROUGH.with(|w| w.set(ptr::null_mut()));
-            if style & transparent != 0 {
-                SetWindowLongW(c.hwnd, GWL_EXSTYLE, style);
-            }
-            hit == c.hwnd && c.desktop.as_ref().is_none_or(|d| d.empty_at(pt))
-        }
-    };
+        };
     let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
     let layout = c.layout.cage(inner);
     let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
@@ -663,15 +820,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
                 DragLight::Held
             };
             unsafe {
-                set_layered_content(
-                    ch.hwnd,
-                    sprite.pixels(light),
-                    sprite.w,
-                    sprite.h,
-                    x as i32,
-                    y as i32,
-                    alpha,
-                );
+                pointer::draw(ch.hwnd, &sprite, light, x as i32, y as i32, alpha);
                 SetWindowPos(
                     ch.hwnd,
                     HWND_TOP,
@@ -744,7 +893,14 @@ pub(super) fn sync(app: &mut AppState) {
         })
     });
     let parts = app.cage.as_ref().map(|c| &c.layout.parts);
-    if let Some((active, changed)) = app.sync.tick(&app.lang, parts, false, residents) {
+    if let Some((active, changed)) = app.sync.tick(
+        &app.lang,
+        parts,
+        app.cage
+            .as_ref()
+            .is_some_and(|c| c.resize.is_some() || c.transfer.is_some()),
+        residents,
+    ) {
         if let Some(id) = active {
             if let Err(e) = switch(app, id) {
                 app.sync.error(&e)
@@ -926,6 +1082,40 @@ mod tests {
         cage.cfg.backing_scale = 0.;
         step(&mut cage);
         assert_eq!(cage.uploads, 3);
+        // A cancelled preview must not alter geometry or discard cached layers.
+        let rect = cage.rect();
+        use vivarium::{EDGE_BOTTOM as B, EDGE_LEFT as L, EDGE_RIGHT as R, EDGE_TOP as T};
+        let size = (cage.cfg.logical_w, cage.cfg.logical_h);
+        for edge in [L, R, T, B, L | T, L | B, R | T, R | B] {
+            let axis = |lo, hi, low, high| {
+                if edge & low != 0 {
+                    (lo + 1, -1)
+                } else if edge & high != 0 {
+                    (hi - 2, 1)
+                } else {
+                    ((lo + hi) / 2, 0)
+                }
+            };
+            let (x, dx) = axis(rect.left, rect.right, L, R);
+            let (y, dy) = axis(rect.top, rect.bottom, T, B);
+            let point = |distance| POINT { x: x + distance * dx, y: y + distance * dy };
+            assert_eq!(cage.start_resize(point(0)), Some(edge));
+            cage.preview_resize(point(0));
+            assert!(!cage.resize.unwrap().moved);
+            cage.preview_resize(point(1));
+            assert!(cage.resize.unwrap().moved);
+            assert_eq!(cage.resize.unwrap().size, size);
+            cage.preview_resize(point(80));
+            assert_ne!(cage.resize.unwrap().size, size);
+            assert_eq!((cage.cfg.logical_w, cage.cfg.logical_h), size);
+            cage.preview_resize(point(0));
+            assert_eq!(cage.resize.unwrap().size, size);
+            assert!(cage.resize.unwrap().moved);
+            cage.preview_resize(point(80));
+            cage.finish_resize(&mut [], false);
+            assert!(cage.resize.is_none() && cage.layers.is_some());
+            assert_eq!((cage.rect().left, cage.rect().top), (rect.left, rect.top));
+        }
         cage.cfg.habitat = habitat::Habitat::Pond;
         cage.layout = LayoutLoader::preset(cage.cfg.habitat);
         cage.layers = None;

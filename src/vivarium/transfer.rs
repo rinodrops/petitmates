@@ -86,7 +86,7 @@ impl Transfer {
             cfg.display_scale,
             cfg.backing_scale,
         );
-        let (w, h, rgba, _, _) = sprites.cage_rgba(name, mirror, w, h, super::AngleId::Flat)?;
+        let (w, h, rgba, fx, fy) = sprites.cage_rgba(name, mirror, w, h, super::AngleId::Flat)?;
         let (pw, ph) = cfg.pixel_size();
         let pointer = (
             self.point.0 * pw as f64 / cfg.logical_w as f64,
@@ -101,6 +101,7 @@ impl Transfer {
             h,
             rgba,
             behind: false,
+            pivot: (fx, fy),
             foot_x: self.point.0,
         })
     }
