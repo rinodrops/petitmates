@@ -44,7 +44,7 @@ pub(super) struct Files {
 }
 
 fn read(root: &Path, path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(root.join(path)) {
+    match fs::read_to_string(super::exchange::checked(root, path)?) {
         Ok(value) => Ok(Some(value)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -117,10 +117,13 @@ impl Change {
         if !self.check(root)? {
             return Ok(());
         }
-        let path = root.join(&self.path);
+        let path = super::exchange::checked(root, &self.path)?;
         if let Some(data) = &self.after {
             fs::create_dir_all(path.parent().unwrap())?;
-            crate::user_config::atomic_write(&path, data.as_bytes())
+            match &self.before {
+                Some(before) => crate::storage::replace(&path, before.as_bytes(), data.as_bytes()),
+                None => crate::storage::create(&path, data.as_bytes()),
+            }
         } else {
             fs::remove_file(path)
         }

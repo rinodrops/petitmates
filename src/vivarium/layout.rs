@@ -692,9 +692,7 @@ impl LayoutLoader {
             ));
         }
         let contents = toml::to_string_pretty(draft).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&tmp, contents)?;
-        std::fs::rename(&tmp, &path)?;
+        crate::storage::atomic_write(&path, contents.as_bytes())?;
         self.path = path;
         self.last_modified = modified(&self.path);
         self.current = draft.clone();

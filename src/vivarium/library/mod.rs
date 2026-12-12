@@ -6,7 +6,7 @@ use super::{
     BackConfig, BackKind, LayoutLoader, VivariumConfig,
     habitat::{Habitat, logical_width},
 };
-use crate::user_config::atomic_write;
+use crate::storage::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,

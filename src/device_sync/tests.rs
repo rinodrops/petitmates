@@ -303,6 +303,7 @@ fn interrupted_import_replays_without_duplicates_or_overwriting_later_edits() {
     let temp = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let folder = temp.join("exchange");
     fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(temp.join("vivarium/cages")).unwrap();
     let id = Uuid::new_v4();
     exchange::create(&folder, id).unwrap();
     let rev = Revision::new(id, "order/cages", Default::default(), Some(json!([])));
@@ -311,12 +312,12 @@ fn interrupted_import_replays_without_duplicates_or_overwriting_later_edits() {
         revisions: vec![rev.clone()],
         changes: vec![
             Change {
-                path: "one".into(),
+                path: "user.toml".into(),
                 before: None,
                 after: Some("first".into()),
             },
             Change {
-                path: "two".into(),
+                path: "vivarium/cages/2.toml".into(),
                 before: Some("old".into()),
                 after: Some("second".into()),
             },
@@ -332,16 +333,19 @@ fn interrupted_import_replays_without_duplicates_or_overwriting_later_edits() {
         &rev,
     )
     .unwrap();
-    fs::write(temp.join("one"), "first").unwrap();
-    fs::write(temp.join("two"), "unrelated edit").unwrap();
+    fs::write(temp.join("user.toml"), "first").unwrap();
+    fs::write(temp.join("vivarium/cages/2.toml"), "unrelated edit").unwrap();
     assert!(j.replay(&temp, &folder, &path).is_err());
     assert_eq!(
-        fs::read_to_string(temp.join("two")).unwrap(),
+        fs::read_to_string(temp.join("vivarium/cages/2.toml")).unwrap(),
         "unrelated edit"
     );
-    fs::write(temp.join("two"), "old").unwrap();
+    fs::write(temp.join("vivarium/cages/2.toml"), "old").unwrap();
     j.replay(&temp, &folder, &path).unwrap();
-    assert_eq!(fs::read_to_string(temp.join("two")).unwrap(), "second");
+    assert_eq!(
+        fs::read_to_string(temp.join("vivarium/cages/2.toml")).unwrap(),
+        "second"
+    );
     assert_eq!(exchange::history(&folder, id).unwrap().revisions.len(), 1);
     assert!(!path.exists());
     fs::remove_dir_all(temp).unwrap();
@@ -623,4 +627,51 @@ fn syncing_with_settings_open_preserves_edits_and_receives_cages() {
         Some("amber")
     );
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn journal_rejects_unrelated_destinations_before_writing() {
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let folder = root.join("library");
+    fs::create_dir_all(&folder).unwrap();
+    let library = Uuid::new_v4();
+    exchange::create(&folder, library).unwrap();
+    for destination in [
+        "unrelated.txt",
+        "vivarium/cages/not-a-cage.toml",
+        "../user.toml",
+        "device-sync/other/state.json",
+        "startup-pets.json",
+    ] {
+        let journal = exchange::Journal {
+            library,
+            revisions: vec![],
+            active: None,
+            changes: vec![super::local::Change {
+                path: destination.into(),
+                before: None,
+                after: Some("data".into()),
+            }],
+        };
+        let file = root.join("pending.json");
+        exchange::save(&file, &journal).unwrap();
+        assert!(journal.replay(&root, &folder, &file).is_err());
+        assert!(file.exists());
+        assert!(!folder.join("revisions").exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_directories_cannot_redirect_sync() {
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let real = root.join("other");
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("revisions")).unwrap();
+    assert!(exchange::history(&root, Uuid::new_v4()).is_err());
+    std::os::unix::fs::symlink(&real, root.join("device-sync")).unwrap();
+    assert!(exchange::checked(&root, Path::new("device-sync/connections.json")).is_err());
+    assert_eq!(fs::read_dir(real).unwrap().count(), 0);
+    fs::remove_dir_all(root).unwrap();
 }
