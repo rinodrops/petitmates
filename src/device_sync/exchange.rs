@@ -5,7 +5,7 @@ use super::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -17,7 +17,47 @@ pub(super) struct Marker {
     pub id: Uuid,
 }
 
+// A selected root can be a user alias. Entries inside it must not redirect I/O.
+pub(super) fn checked(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    let mut parts = relative.components().peekable();
+    while let Some(component) = parts.next() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(invalid("Invalid library path"));
+        };
+        path.push(name);
+        if let Some(meta) = metadata(&path)?
+            && parts.peek().is_some()
+            && !meta.is_dir()
+        {
+            return Err(invalid("Expected a library directory"));
+        }
+    }
+    Ok(path)
+}
+
+fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("Unexpected directory reparse point"));
+        }
+    }
+    if meta.is_symlink() || !(meta.is_file() || meta.is_dir()) {
+        return Err(invalid("Unexpected library entry"));
+    }
+    Ok(Some(meta))
+}
+
 pub(super) fn read<T: DeserializeOwned>(path: &Path, max: u64) -> io::Result<T> {
+    metadata(path)?;
     let f = fs::File::open(path)?;
     if !f.metadata()?.is_file() {
         return Err(invalid("Expected a regular file"));
@@ -38,20 +78,11 @@ pub(super) fn optional<T: DeserializeOwned>(path: &Path, max: u64) -> io::Result
 }
 pub(super) fn save<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
-    crate::user_config::atomic_write(path, &serde_json::to_vec(v)?)
+    crate::storage::atomic_write(path, &serde_json::to_vec(v)?)
 }
 // Publish a complete file without replacing an existing revision or racing another creator.
 fn publish<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
-    let temporary = dir.join(format!(".{}.tmp", Uuid::new_v4()));
-    let mut f = fs::File::create_new(&temporary)?;
-    let result = (|| {
-        f.write_all(&serde_json::to_vec(value)?)?;
-        f.sync_all()?;
-        drop(f);
-        fs::hard_link(&temporary, dir.join(name))
-    })();
-    let _ = fs::remove_file(temporary);
-    result
+    crate::storage::create(&dir.join(name), &serde_json::to_vec(value)?)
 }
 pub(super) fn marker(folder: &Path) -> io::Result<Option<Uuid>> {
     if let Some(m) = optional::<Marker>(&folder.join(MARKER), 4096)? {
@@ -86,7 +117,7 @@ pub(super) fn create(folder: &Path, id: Uuid) -> io::Result<()> {
 }
 pub(super) fn history(folder: &Path, library: Uuid) -> io::Result<History> {
     let mut history = History::default();
-    let dir = folder.join("revisions");
+    let dir = checked(folder, Path::new("revisions"))?;
     if !dir.try_exists()? {
         return Ok(history);
     }
@@ -131,20 +162,30 @@ impl Journal {
                 "Reconnect the original library to finish synchronizing",
             ));
         }
+        let mut paths = std::collections::BTreeSet::new();
         for change in &self.changes {
-            if change
-                .path
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            {
-                return Err(invalid("Invalid journal path"));
+            let target = &change.path;
+            let layout = target.parent() == Some(Path::new("vivarium/cages"))
+                && target
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some_and(|id| *target == super::cages::layout(id));
+            let known = target == Path::new("user.toml")
+                || target == Path::new("vivarium/cages/library.json")
+                || target == Path::new("device-sync/connections.json")
+                || *target == state_dir(self.library).join("state.json");
+            if (!layout && (!known || change.after.is_none())) || !paths.insert(target) {
+                return Err(invalid("Invalid journal destination"));
             }
             change.check(root)?;
         }
-        let dir = folder.join("revisions");
-        fs::create_dir_all(&dir)?;
         for r in &self.revisions {
             r.validate(self.library)?;
+        }
+        let dir = checked(folder, Path::new("revisions"))?;
+        fs::create_dir_all(&dir)?;
+        for r in &self.revisions {
             let name = format!("{}.json", r.id);
             match publish(&dir, &name, r) {
                 Ok(()) => {}

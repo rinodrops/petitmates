@@ -379,51 +379,42 @@ pub fn user_config_path() -> Option<PathBuf> {
     Some(app_support_dir()?.join("user.toml"))
 }
 
-pub(crate) fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(temporary, path)
+fn ensure_config(path: &Path) -> std::io::Result<()> {
+    if path.try_exists()? {
+        return Ok(());
+    }
+    match crate::storage::create(path, DEFAULT_TOML.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
 }
 
-/// Engine-written Vivarium geometry. Preserves comments and other keys.
+/// Engine-written Vivarium geometry. Preserve comments and unrelated keys.
+#[cfg(target_os = "macos")]
 pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
-    patch_vivarium(|table| {
-        table["origin_x"] = toml_edit::value(origin_x);
-        table["origin_y"] = toml_edit::value(origin_y);
-    });
-}
-
-fn patch_vivarium(edit: impl FnOnce(&mut toml_edit::Table)) {
     let Some(path) = user_config_path() else {
         return;
     };
-    let src = match std::fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(_) => DEFAULT_TOML.to_string(),
-    };
-    let mut doc: toml_edit::DocumentMut = match src.parse() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("[user_config] patch: parse failed: {e}");
-            return;
-        }
-    };
+    if let Err(e) = patch_vivarium(&path, |table| {
+        table["origin_x"] = toml_edit::value(origin_x);
+        table["origin_y"] = toml_edit::value(origin_y);
+    }) {
+        eprintln!("[user_config] Cannot save cage position: {e}");
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn patch_vivarium(path: &Path, edit: impl FnOnce(&mut toml_edit::Table)) -> std::io::Result<()> {
+    ensure_config(path)?;
+    let src = std::fs::read_to_string(path)?;
+    let mut doc: toml_edit::DocumentMut = src.parse().map_err(std::io::Error::other)?;
     if !doc.as_table().contains_key("vivarium") {
         doc["vivarium"] = toml_edit::Item::Table(toml_edit::Table::new());
     }
-    let Some(table) = doc["vivarium"].as_table_mut() else {
-        eprintln!("[user_config] patch: [vivarium] is not a table");
-        return;
-    };
+    let table = doc["vivarium"].as_table_mut()
+        .ok_or_else(|| std::io::Error::other("[vivarium] is not a table"))?;
     edit(table);
-    let tmp = path.with_extension("toml.tmp");
-    if let Err(e) = std::fs::write(&tmp, doc.to_string()) {
-        eprintln!("[user_config] patch: write failed: {e}");
-        return;
-    }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        eprintln!("[user_config] patch: rename failed: {e}");
-    }
+    crate::storage::replace(path, src.as_bytes(), doc.to_string().as_bytes())
 }
 
 // ---- Language resolution ----
@@ -549,10 +540,9 @@ pub fn load() -> UserConfig {
         }
     };
 
-    if !path.exists() {
-        if let Err(e) = std::fs::write(&path, DEFAULT_TOML) {
-            eprintln!("[user_config] failed to write default user.toml: {e}");
-        }
+    if let Err(e) = ensure_config(&path) {
+        eprintln!("[user_config] Cannot initialize user.toml: {e}");
+        warn_config_load_failed(&path, &e.to_string());
         return UserConfig::default();
     }
 
@@ -592,10 +582,7 @@ fn persist_profile_ids(path: &std::path::Path, text: &str, repairs: Vec<(&str, u
         doc["pets"][species][index]["id"] = toml_edit::value(id);
     }
     // Settings may have already migrated or edited the file since this read.
-    if std::fs::read_to_string(path)? == text {
-        atomic_write(path, doc.to_string().as_bytes())?;
-    }
-    Ok(())
+    crate::storage::replace(path, text.as_bytes(), doc.to_string().as_bytes())
 }
 
 fn apply_legacy_mode(cfg: &mut UserConfig, text: &str) {
@@ -667,14 +654,9 @@ pub fn launch_settings_ui(host_dir: Option<&std::path::Path>) {
         }
     };
 
-    if !path.exists() {
-        if let Err(e) = std::fs::write(&path, DEFAULT_TOML) {
-            show_settings_error(
-                "Settings Unavailable",
-                &format!("Could not create user.toml:\n{e}"),
-            );
-            return;
-        }
+    if let Err(e) = ensure_config(&path) {
+        show_settings_error("Settings Unavailable", &format!("Could not open user.toml:\n{e}"));
+        return;
     }
 
     let start_watcher = {
@@ -785,26 +767,37 @@ pub fn open_in_editor() {
     let Some(path) = user_config_path() else {
         return;
     };
-    if !path.exists() {
-        let _ = std::fs::write(&path, DEFAULT_TOML);
+    if let Err(e) = ensure_config(&path) {
+        show_settings_error("Settings Unavailable", &e.to_string());
+        return;
     }
     open_path_in_editor(&path);
 }
 
 fn open_path_in_editor(path: &Path) {
-    let path_str = path.to_string_lossy();
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(path_str.as_ref()).spawn();
+        let _ = Command::new("open").arg(path).spawn();
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", path_str.as_ref()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        use std::{os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // The path is absolute and NUL-terminated. No shell command is constructed.
+        let result = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                windows_sys::w!("open"),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            eprintln!("[user_config] Cannot open the default editor: {}", result as isize);
+        }
     }
 }
 
@@ -858,6 +851,24 @@ fn escape_applescript_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_patch_preserves_comments_and_rejects_stale_or_unreadable_input() {
+        let path = std::env::temp_dir().join(format!("{}.toml", uuid::Uuid::new_v4()));
+        let set = |table: &mut toml_edit::Table| table["origin_x"] = toml_edit::value(20.0);
+        for bad in [b"\xff".as_slice(), b"[unfinished", b"vivarium = 1"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(patch_vivarium(&path, set).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+        }
+        let src = "# Keep\n[display]\nscale = 2\n[vivarium]\norigin_y = 42.0\n";
+        std::fs::write(&path, src).unwrap();
+        patch_vivarium(&path, set).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with(src));
+        assert!(patch_vivarium(&path, |_| std::fs::write(&path, "# New").unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# New");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn startup_keys_survive_profile_edits_and_keep_anonymous_slots_separate() {

@@ -147,7 +147,8 @@ impl Engine {
         let marker = exchange::marker(&folder)?;
         let links_path = Path::new("device-sync/connections.json");
         let mut links: BTreeMap<PathBuf, Uuid> =
-            exchange::optional(&root.join(links_path), LOCAL_LIMIT)?.unwrap_or_default();
+            exchange::optional(&exchange::checked(root, links_path)?, LOCAL_LIMIT)?
+                .unwrap_or_default();
         if marker.is_none() && links.contains_key(&folder) {
             return Err(invalid("Waiting for the original library marker"));
         }
@@ -167,15 +168,19 @@ impl Engine {
         let lib = *lib;
         let dir = exchange::state_dir(lib);
         let state_path = dir.join("state.json");
-        let journal_path = root.join(dir.join("pending.json"));
+        let journal_path = exchange::checked(root, &dir.join("pending.json"))?;
+        let lock_path = exchange::checked(root, Path::new("vivarium/cages/library.lock"))?;
         let lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(root.join("vivarium/cages/library.lock"))?;
+            .open(lock_path)?;
         lock.lock()?;
         let mut active = None;
         if let Some(j) = exchange::optional::<Journal>(&journal_path, LOCAL_LIMIT)? {
+            if j.library != lib {
+                return Err(invalid("Pending import belongs to a different library"));
+            }
             if req.settings_open && j.changes.iter().any(|c| c.path == Path::new("user.toml")) {
                 return Err(io::Error::other(if ja {
                     "設定を閉じると、中断された個体の同期を再開します。"

@@ -114,7 +114,7 @@ fn record(key: Option<&str>, placement: Affiliation, only_new: bool) {
             return Ok(());
         }
         if history.0.insert(key.to_owned(), placement) != Some(placement) {
-            crate::user_config::atomic_write(&path, &serde_json::to_vec_pretty(&history.0)?)?;
+            crate::storage::atomic_write(&path, &serde_json::to_vec_pretty(&history.0)?)?;
         }
         Ok(())
     });

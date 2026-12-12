@@ -22,7 +22,7 @@ const NAMES: [[&str; 2]; 3] = [
     ["Pond and basking bank", "浅瀬・陸場"],
     ["Skulls and cork", "頭骨とコルク"],
 ];
-fn layout(id: u64) -> PathBuf {
+pub(super) fn layout(id: u64) -> PathBuf {
     PathBuf::from(format!("vivarium/cages/{id}.toml"))
 }
 fn preset(n: u64) -> Uuid {
