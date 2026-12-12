@@ -760,6 +760,7 @@ pub fn background(cfg: &mut VivariumConfig, name: &str) {
 }
 
 pub fn open(app: &mut AppState, mt: MainThreadMarker) {
+    super::end_vivi_interact(app, true);
     cancel_transfer(app);
     if let Some(ed) = &app.editor {
         ed.panel.makeKeyAndOrderFront(None);

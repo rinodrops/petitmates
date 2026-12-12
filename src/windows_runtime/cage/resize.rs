@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Resize {
     pub edge: u8,
+    pub moved: bool,
     start: POINT,
     original: RECT,
     pub scale: f64,
@@ -35,6 +36,7 @@ impl Cage {
         let r = self.rect();
         self.resize = Some(Resize {
             edge,
+            moved: false,
             start,
             original: r,
             scale: self.cfg.display_scale * self.cfg.backing_scale,
@@ -47,6 +49,14 @@ impl Cage {
 
     pub(super) fn preview_resize(&mut self, pt: POINT) {
         let Some(r) = &mut self.resize else { return };
+        // The edge brightens on motion, before the next grid boundary.
+        if !r.moved {
+            if (pt.x, pt.y) == (r.start.x, r.start.y) {
+                return;
+            }
+            r.moved = true;
+            self.last_draw = None;
+        }
         let min_w = self
             .layout
             .current
@@ -76,7 +86,7 @@ impl Cage {
         let Some(r) = self.resize.take() else { return };
         self.last_draw = None;
         let mut origin = (r.original.left, r.original.top);
-        if commit && r.size != (self.cfg.logical_w, self.cfg.logical_h) {
+        if commit && r.moved && r.size != (self.cfg.logical_w, self.cfg.logical_h) {
             let cage = self.layout.cage(vivarium::inner_rect(r.size.0, r.size.1));
             let feet = chars
                 .iter()

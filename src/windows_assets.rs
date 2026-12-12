@@ -69,7 +69,9 @@ impl Sprite {
                     *channel = (u16::from(*channel) * 255 / alpha).min(255) as u8;
                 }
             }
-            let lit = crate::drag_light::decorate(&straight, self.w as u32, self.h as u32, level);
+            let (w, h) = (self.w as u32, self.h as u32);
+            let foot = crate::drag_light::carried_foot(w, h);
+            let lit = crate::drag_light::decorate(&straight, w, h, level, foot);
             crate::vivarium::rgba_to_bgra_premul(&lit)
         });
         (pixels, crate::drag_light::padding(self.w as u32, self.h as u32) as i32)

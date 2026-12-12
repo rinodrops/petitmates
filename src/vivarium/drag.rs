@@ -12,6 +12,9 @@ pub struct ResidentPose {
     pub h: u32,
     pub rgba: Rc<[u8]>,
     pub behind: bool,
+    /// Rotation pivot in sprite pixels, relative to the unpadded top left.
+    pub pivot: (f64, f64),
+    /// Foot position in logical cage coordinates for drop targeting.
     pub foot_x: f64,
 }
 
@@ -68,7 +71,12 @@ struct Grab {
     moved: bool,
 }
 
-type LitSprite = (Rc<[u8]>, DragLight, Rc<[u8]>);
+struct LitSprite {
+    source: Rc<[u8]>,
+    level: DragLight,
+    pivot: (f64, f64),
+    pixels: Rc<[u8]>,
+}
 
 #[derive(Default)]
 pub struct ResidentDrag {
@@ -125,20 +133,23 @@ impl ResidentDrag {
     }
 
     pub fn light_pose(&mut self, p: &mut ResidentPose, level: DragLight) {
-        if !self
-            .lit
-            .as_ref()
-            .is_some_and(|(src, l, _)| Rc::ptr_eq(src, &p.rgba) && *l == level)
-        {
-            let rgba = crate::drag_light::decorate(&p.rgba, p.w, p.h, level);
-            self.lit = Some((p.rgba.clone(), level, rgba.into()));
+        if !self.lit.as_ref().is_some_and(|cached| {
+            Rc::ptr_eq(&cached.source, &p.rgba) && cached.level == level && cached.pivot == p.pivot
+        }) {
+            let rgba = crate::drag_light::decorate(&p.rgba, p.w, p.h, level, p.pivot);
+            self.lit = Some(LitSprite {
+                source: p.rgba.clone(),
+                level,
+                pivot: p.pivot,
+                pixels: rgba.into(),
+            });
         }
         let pad = crate::drag_light::padding(p.w, p.h);
         p.x -= pad as i32;
         p.y -= pad as i32;
         p.w += pad * 2;
         p.h += pad * 2;
-        p.rgba = self.lit.as_ref().unwrap().2.clone();
+        p.rgba = self.lit.as_ref().unwrap().pixels.clone();
     }
 
     pub fn begin(&mut self, id: usize, start: (i32, i32)) -> bool {
@@ -180,7 +191,8 @@ impl ResidentDrag {
                 point.1 - g.start.1,
             ),
         );
-        g.moved |= g.delta != (0, 0);
+        // The pointer may move even when the glass limits the sprite.
+        g.moved |= point != g.start;
     }
 
     pub fn held_foot_x(&self, sx: f64) -> Option<f64> {
@@ -265,6 +277,7 @@ mod tests {
             h: 1,
             rgba: Rc::from([10, 20, 30, 255, 0, 0, 0, 0]),
             behind,
+            pivot: (1., 1.),
             foot_x: 2.5,
         }
     }
@@ -321,6 +334,33 @@ mod tests {
         assert_eq!(drag.held_foot_x(2.), Some(7.5));
         drag.cancel();
         assert_eq!(drag.captured(), None);
+    }
+
+    #[test]
+    fn a_drag_against_the_glass_lights_the_pet_without_moving_its_foot() {
+        let mut drag = ResidentDrag::default();
+        let original = vec![pose(1, false)];
+        let inner = InnerRect { x: 4, y: 5, w: 20, h: 20 };
+        drag.frame(original.clone(), None, None, None);
+        assert!(drag.begin(1, (4, 5)));
+        drag.move_to((4, 5), inner, 1., 1.);
+        let hover = drag.frame(original.clone(), None, None, None);
+        drag.move_to((3, 5), inner, 1., 1.);
+        let held = drag.frame(original.clone(), None, None, None);
+        assert_ne!(held[0].rgba, hover[0].rgba);
+        assert_eq!(drag.held_foot_x(1.), Some(original[0].foot_x));
+        assert_eq!(drag.pick((3, 5), None, None), None);
+    }
+
+    #[test]
+    fn a_new_pivot_invalidates_the_ring_even_with_identical_pixels() {
+        let mut drag = ResidentDrag::default();
+        let mut original = pose(1, false);
+        let mut first = original.clone();
+        drag.light_pose(&mut first, DragLight::Held);
+        original.pivot.0 += 1.;
+        drag.light_pose(&mut original, DragLight::Held);
+        assert!(!Rc::ptr_eq(&first.rgba, &original.rgba));
     }
 
     #[test]

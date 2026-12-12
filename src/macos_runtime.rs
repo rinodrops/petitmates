@@ -157,6 +157,7 @@ struct VivariumWindow {
     temporary_normal: bool,
     shell_hit: std::cell::Cell<Option<(isize, Instant, macos_wm::DesktopSurface)>>,
     transfer: Option<Transfer>,
+    drag_start: NSPoint,
     residents: ResidentDrag,
     resident_dirty: bool,
     resident_pointer: Option<(i32, i32)>,
@@ -186,10 +187,12 @@ struct VivariumWindow {
 
 #[derive(Clone, Copy)]
 enum ViviInteract {
-    Move { grab: (f64, f64) },
+    Move {
+        grab: (f64, f64),
+        origin: NSPoint,
+    },
     Resize {
         edge: u8,
-        start_mouse: (f64, f64),
         orig_logical: (u32, u32),
         orig_origin: (f64, f64),
     },
@@ -414,18 +417,19 @@ fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint) -> bool {
     let interact = if edge != 0 {
         ViviInteract::Resize {
             edge,
-            start_mouse: (mouse.x, mouse.y),
             orig_logical,
             orig_origin: (frame.origin.x, frame.origin.y),
         }
     } else {
         ViviInteract::Move {
-            grab: (mouse.x - frame.origin.x, mouse.y - frame.origin.y),
+            grab: (lx, ly),
+            origin: frame.origin,
         }
     };
     if let Some(v) = app.vivarium.as_mut() {
         v.drag_moved = false;
         v.preview_size = None;
+        v.drag_start = mouse;
         v.interact = Some(interact);
     }
     true
@@ -436,7 +440,7 @@ fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
         return;
     };
     match kind {
-        ViviInteract::Move { grab } => {
+        ViviInteract::Move { grab, .. } => {
             if let Some(v) = app.vivarium.as_mut() {
                 unsafe {
                     v.panel.setFrameOrigin(NSPoint::new(mouse.x - grab.0, mouse.y - grab.1));
@@ -445,7 +449,6 @@ fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
         }
         ViviInteract::Resize {
             edge,
-            start_mouse,
             orig_logical,
             orig_origin,
         } => {
@@ -457,8 +460,8 @@ fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
                 .min_logical_w(&app.vivi_layout.parts, orig_logical.0);
             let (nw, nh, ox, oy) = vivarium::resize_from_drag(
                 edge,
-                mouse.x - start_mouse.0,
-                mouse.y - start_mouse.1,
+                mouse.x - v.drag_start.x,
+                mouse.y - v.drag_start.y,
                 orig_logical.0,
                 orig_logical.1,
                 orig_origin.0,
@@ -531,8 +534,14 @@ fn end_vivi_interact(app: &mut AppState, cancel: bool) {
         v.layer_back = None;
         persist_vivi_origin(v);
         clamp_all_vivi_mates(app);
-    } else {
-        persist_vivi_origin(v);
+    } else if let ViviInteract::Move { origin, .. } = operation {
+        if cancel {
+            unsafe {
+                v.panel.setFrameOrigin(origin);
+            }
+        } else if unsafe { v.panel.frame() }.origin != origin {
+            persist_vivi_origin(v);
+        }
     }
 }
 
@@ -596,8 +605,9 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint) -> bool {
         let frame = ch.sprite_frame();
         let grab = (mouse.x - frame.origin.x, mouse.y - frame.origin.y);
         ch.drag_offset = Some(grab);
-        if let Some(v) = app.vivarium.as_mut().filter(|v| v.cfg.enabled) {
+        if let Some(v) = app.vivarium.as_mut() {
             ch.drag_origin = Some((ch.anim_state.clone(), ch.surface.clone(), ch.char_pos));
+            v.drag_start = mouse;
             v.transfer = Some(Transfer::new(
                 ch.resident_id(),
                 Affiliation::Desktop,
@@ -615,6 +625,7 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint) -> bool {
             v.resident_pointer = None;
             if v.residents.begin(id, v.resident_point(mouse)) {
                 let anchor = v.residents.grab_anchor().unwrap();
+                v.drag_start = mouse;
                 v.transfer = Some(Transfer::new(id, Affiliation::Vivarium, anchor));
                 return true;
             }
@@ -883,6 +894,9 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
     let Some(mut carry) = v.transfer else {
         return false;
     };
+    if !carry.moved && mouse == v.drag_start {
+        return true;
+    }
     let Some(ch) = app
         .chars
         .iter_mut()
@@ -1028,6 +1042,9 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
         return true;
     }
     if let Some(v) = app.vivarium.as_mut().filter(|v| v.interact.is_some()) {
+        if !v.drag_moved && mouse == v.drag_start {
+            return true;
+        }
         if !v.drag_moved && v.cfg.z_order == ZOrder::Normal {
             // Raise once within the normal level without activating the accessory.
             unsafe { v.panel.orderFrontRegardless(); }
@@ -1062,7 +1079,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
         return true;
     }
     if let Some(carry) = app.vivarium.as_ref().and_then(|v| v.transfer) {
-        if !carry.moved {
+        if !carry.moved || macos_wm::escape_pressed() {
             return cancel_transfer(app);
         }
         let point = unsafe { NSEvent::mouseLocation() };
@@ -1101,7 +1118,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
         ch.last_rendered = None;
     }
     if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
-        end_vivi_interact(app, false);
+        end_vivi_interact(app, macos_wm::escape_pressed());
         update_cmd_hit_participation(app);
         return true;
     }
@@ -1360,10 +1377,9 @@ fn present_vivarium(app: &mut AppState) {
         }
     }
     if app.vivarium.as_ref().is_some_and(|v| {
-        v.transfer.is_some()
-            && (!v.cfg.enabled
-                || (v.cfg.backing_scale - unsafe { v.panel.backingScaleFactor() }.max(1.)).abs()
-                    > 0.01)
+        v.cfg.enabled
+            && v.transfer.is_some()
+            && (v.cfg.backing_scale - unsafe { v.panel.backingScaleFactor() }.max(1.)).abs() > 0.01
     }) {
         cancel_transfer(app);
     }
@@ -1494,6 +1510,7 @@ fn present_vivarium(app: &mut AppState) {
             h: sh,
             rgba,
             behind: ch.resident.behind_shelter(),
+            pivot: (fx, fy),
             foot_x: ch.vivi_x,
         });
     }
@@ -1756,7 +1773,8 @@ impl CharState {
                 pad = border as f64 / density;
                 size.width += 2. * pad;
                 size.height += 2. * pad;
-                let pixels = crate::drag_light::decorate(&rgba, w, h, self.light);
+                let foot = crate::drag_light::carried_foot(w, h);
+                let pixels = crate::drag_light::decorate(&rgba, w, h, self.light, foot);
                 lit = Some(rgba_to_nsimage(
                     &pixels,
                     w + 2 * border,
@@ -2593,6 +2611,7 @@ define_class!(
             APP.with(|cell| {
                 let mut state = cell.borrow_mut();
                 let Some(app) = state.as_mut() else { return };
+                end_vivi_interact(app, true);
                 cancel_transfer(app);
                 if let Some(v) = app.vivarium.as_mut() {
                     v.cfg.enabled = !v.cfg.enabled;
@@ -2741,11 +2760,7 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
                     .ok()
                     .and_then(|mut a| {
                         a.as_mut().map(|app| {
-                            if app
-                                .vivarium
-                                .as_ref()
-                                .is_some_and(|v| matches!(v.interact, Some(ViviInteract::Resize { .. })))
-                            {
+                            if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
                                 end_vivi_interact(app, true);
                                 true
                             } else {
@@ -3945,9 +3960,10 @@ fn tick() {
                 .is_some_and(|v| v.interact.is_some() || v.residents.captured().is_some());
         if captured
             && macos_wm::escape_pressed()
-            && app.vivarium.as_ref().is_some_and(|v| {
-                v.transfer.is_some() || matches!(v.interact, Some(ViviInteract::Resize { .. }))
-            })
+            && app
+                .vivarium
+                .as_ref()
+                .is_some_and(|v| v.transfer.is_some() || v.interact.is_some())
         {
             end_vivi_interact(app, true);
             cancel_transfer(app);
@@ -4047,6 +4063,7 @@ pub fn run() {
             temporary_normal: false,
             shell_hit: Default::default(),
             transfer: None,
+            drag_start: NSPoint::new(0., 0.),
             residents: ResidentDrag::default(),
             resident_dirty: false,
             resident_pointer: None,

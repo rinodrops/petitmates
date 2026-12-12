@@ -13,29 +13,31 @@ pub fn padding(w: u32, h: u32) -> u32 {
     (w.max(h) / 9).clamp(5, 96)
 }
 
+/// A carried Free Roam sprite lands at its bottom center. The point in
+/// s-hang-corner's manifest is a window grip, not a foot.
+pub fn carried_foot(w: u32, h: u32) -> (f64, f64) {
+    (w as f64 * 0.5, h as f64)
+}
+
 /// Two-pass chamfer distance, in thirds of a pixel. Work is linear in the
 /// sprite area even for a high-density display. Cache the result per pose.
-pub fn decorate(src: &[u8], w: u32, h: u32, level: DragLight) -> Vec<u8> {
+pub fn decorate(src: &[u8], w: u32, h: u32, level: DragLight, foot: (f64, f64)) -> Vec<u8> {
     let pad = padding(w, h) as usize;
     let (w, h) = (w as usize, h as usize);
     let (width, height) = (w + 2 * pad, h + 2 * pad);
     let mut distance = vec![255u8; width * height];
-    let mut bounds = (width, height, 0, 0);
+    let (mut left, mut right) = (width, 0);
     for (i, p) in src.chunks_exact(4).enumerate() {
         if p[3] <= 8 {
             continue;
         }
         let (x, y) = (pad + i % w, pad + i / w);
-        bounds = (
-            bounds.0.min(x),
-            bounds.1.min(y),
-            bounds.2.max(x),
-            bounds.3.max(y),
-        );
+        left = left.min(x);
+        right = right.max(x);
         distance[y * width + x] = 0;
     }
     let mut pixels = vec![0; width * height * 4];
-    if bounds.0 > bounds.2 {
+    if left > right {
         return pixels;
     }
     for back in [false, true] {
@@ -56,15 +58,19 @@ pub fn decorate(src: &[u8], w: u32, h: u32, level: DragLight) -> Vec<u8> {
     }
     let held = matches!(level, DragLight::Held | DragLight::Landing);
     let unit = (w.max(h) as f32 / 115.).clamp(0.9, 7.);
-    let toe = bounds.3 as f32;
-    let cx = (bounds.0 + bounds.2) as f32 / 2.;
-    let rx = (bounds.2 - bounds.0 + 1) as f32 * 0.51;
+    // Rotation can shift the contact point well away from the silhouette's
+    // center. Keep the outer rim inside the padded bitmap on either side.
+    let cx = foot.0 as f32 + pad as f32;
+    let toe = foot.1 as f32 + pad as f32;
+    let room = cx.min(width as f32 - cx) - 1.;
+    let rx = ((right - left + 1) as f32 * 0.51).min(room / 1.13).max(1.);
     let ry = (pad as f32 * 0.56).max(2.);
     for (i, d) in distance.into_iter().enumerate() {
         let (x, y) = (i % width, i / width);
         let p = &mut pixels[i * 4..i * 4 + 4];
-        if held && (y as f32 - toe).abs() <= ry + 2. * unit {
-            let r = (((x as f32 - cx) / rx).powi(2) + ((y as f32 - toe) / ry).powi(2)).sqrt();
+        if held && (y as f32 + 0.5 - toe).abs() <= ry * 1.13 {
+            let r = (((x as f32 + 0.5 - cx) / rx).powi(2) + ((y as f32 + 0.5 - toe) / ry).powi(2))
+                .sqrt();
             if r <= 1.13 {
                 p.copy_from_slice(if r > 1.04 {
                     &[242, 255, 255, 237]
@@ -105,6 +111,34 @@ pub fn decorate(src: &[u8], w: u32, h: u32, level: DragLight) -> Vec<u8> {
 mod tests {
     use super::*;
     #[test]
+    fn ring_tracks_the_rotation_pivot_in_both_directions() {
+        for angle in [-30_f64, 30.] {
+            // The visible patch sits far above the feet. It must not pull
+            // the ring upwards, even when the bitmap is rotated.
+            let mut src = vec![0; 112 * 80 * 4];
+            for x in 4..108 {
+                src[(x + 112 * 6) * 4 + 3] = 255;
+            }
+            let (w, h, pose, fx, fy) =
+                crate::vivarium::rotate_rgba_about_foot(&src, 112, 80, angle.to_radians());
+            let buf = decorate(&pose, w, h, DragLight::Held, (fx, fy));
+            let pad = padding(w, h);
+            let stride = w + 2 * pad;
+            let mut rect = (stride, h + 2 * pad, 0, 0);
+            for (i, p) in buf.chunks_exact(4).enumerate() {
+                if p == [242, 255, 255, 237] {
+                    let (x, y) = (i as u32 % stride, i as u32 / stride);
+                    rect = (rect.0.min(x), rect.1.min(y), rect.2.max(x), rect.3.max(y));
+                }
+            }
+            assert!(rect.0 > 0 && rect.2 < stride - 1 && rect.2 > rect.0);
+            let center = |a, b| (a + b + 1u32) as f64 * 0.5 - pad as f64;
+            assert!((center(rect.0, rect.2) - fx).abs() <= 1.);
+            assert!((center(rect.1, rect.3) - fy).abs() <= 1.);
+        }
+    }
+
+    #[test]
     fn only_moving_pets_get_a_ring() {
         let mut src = vec![0; 100 * 60 * 4];
         src[4 * (50 * 100 + 50)..][..4].copy_from_slice(&[10, 28, 34, 255]);
@@ -112,7 +146,7 @@ mod tests {
         let pad = padding(100, 60) as usize;
         let at = |x, y| 4 * ((y + pad) * (100 + 2 * pad) + x + pad);
         for level in [DragLight::Hover, DragLight::Held, DragLight::Landing] {
-            let buf = decorate(&src, 100, 60, level);
+            let buf = decorate(&src, 100, 60, level, (30., 50.));
             assert_eq!(&buf[at(50, 50)..][..4], &[10, 28, 34, 255]);
             assert_eq!(buf[at(30, 50) + 3] > 0, level != DragLight::Hover);
             assert_eq!(buf[at(51, 50) + 3], 255);

@@ -733,7 +733,12 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
     // position set by WM_MOUSEMOVE.
     if ch.drag_offset.is_some() {
         ch.last_tick = Instant::now(); // keep dt fresh so release doesn't jump
-        let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
+        // Until the first movement keep the same pose that was hit.
+        let pose = match &ch.drag_origin {
+            Some((pose, _, _)) if !ch.drag_moved => pose,
+            _ => &ch.anim_state,
+        };
+        let sr = sprite_for_state(pose, ch.facing, &ch.assets.animations);
         let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
         let (px, py) = (ch.char_pos.0 as i32, ch.char_pos.1 as i32);
         if density_changed {
@@ -1366,7 +1371,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
             }
             WM_SETCURSOR if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
-                pointer::set(0, GetCapture() == hwnd);
+                let held = GetCapture() == hwnd
+                    && APP.with(|cell| {
+                        let Ok(state) = cell.try_borrow() else {
+                            return false;
+                        };
+                        state.as_ref().is_some_and(|app| {
+                            app.cage.as_ref().is_some_and(|c| c.carrying(hwnd))
+                                || app.chars.iter().any(|ch| ch.hwnd == hwnd && ch.drag_moved)
+                        })
+                    });
+                pointer::set(0, held);
                 1
             }
             WM_LBUTTONDOWN => {

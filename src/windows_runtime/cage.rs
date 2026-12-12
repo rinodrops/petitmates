@@ -76,14 +76,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_SETCURSOR if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
-                let edge = APP
+                let (edge, held) = APP
                     .with(|cell| {
                         let state = cell.try_borrow().ok()?;
                         let c = state.as_ref()?.cage.as_ref()?;
-                        Some(c.resize.map_or_else(|| c.edge(pt), |r| r.edge))
+                        Some(if let Some(r) = c.resize {
+                            (r.edge, r.moved)
+                        } else if let Some(t) = c.transfer {
+                            (0, t.moved)
+                        } else if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+                            (0, GetWindowLongPtrW(hwnd, GWLP_USERDATA) == GLASS_MOVED)
+                        } else {
+                            (c.edge(pt), false)
+                        })
                     })
-                    .unwrap_or(0);
-                pointer::set(edge, GetCapture() == hwnd);
+                    .unwrap_or_default();
+                pointer::set(edge, held);
                 1
             }
             WM_NCLBUTTONDOWN if wp == HTCAPTION as usize && GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
@@ -150,9 +158,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Ok(mut state) = cell.try_borrow_mut() {
                         if let Some(app) = state.as_mut() {
                             if let Some(c) = app.cage.as_mut().filter(|c| c.resize.is_some()) {
-                                c.preview_resize(pt);
-                                if msg == WM_LBUTTONUP {
-                                    c.finish_resize(&mut app.chars, true);
+                                if GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
+                                    c.restore(&mut app.chars);
+                                } else {
+                                    c.preview_resize(pt);
+                                    if msg == WM_LBUTTONUP {
+                                        c.finish_resize(&mut app.chars, true);
+                                    }
                                 }
                             } else {
                                 drag(app, hwnd, pt, msg == WM_LBUTTONUP);
@@ -334,10 +346,9 @@ impl Cage {
     }
 
     pub(super) fn begin_desktop(&mut self, hwnd: HWND, pt: POINT, anchor: (f64, f64)) {
-        if self.cfg.enabled {
-            self.transfer_start = (pt.x, pt.y);
-            self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
-        }
+        // Keep the original pose and grab offset even with hidden glass.
+        self.transfer_start = (pt.x, pt.y);
+        self.transfer = Some(Transfer::new(hwnd as usize, Affiliation::Desktop, anchor));
     }
     pub(super) fn carrying(&self, hwnd: HWND) -> bool {
         self.transfer
@@ -414,6 +425,16 @@ impl Cage {
         self.last_draw = None;
     }
     pub(super) fn tick(&mut self, chars: &mut [CharState]) {
+        if self.resize.is_some()
+            && unsafe { GetCapture() != self.hwnd || GetAsyncKeyState(VK_ESCAPE as i32) < 0 }
+        {
+            self.restore(chars);
+        }
+        if self.transfer.is_some_and(|t| unsafe {
+            GetCapture() != self.owner(t) || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+        }) {
+            self.restore(chars);
+        }
         if !self.cfg.enabled {
             return;
         }
@@ -427,18 +448,6 @@ impl Cage {
         let mut repaint = self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
-            if self.resize.is_some() && (GetCapture() != self.hwnd || GetAsyncKeyState(VK_ESCAPE as i32) < 0)
-            {
-                self.finish_resize(chars, false);
-                if GetCapture() == self.hwnd {
-                    ReleaseCapture();
-                }
-            }
-            if self.transfer.is_some_and(|t| {
-                GetCapture() != self.owner(t) || GetAsyncKeyState(VK_ESCAPE as i32) < 0
-            }) {
-                self.restore(chars);
-            }
             if self.cfg.z_order == ZOrder::Desktop && now >= self.next_shell_check {
                 self.next_shell_check = now + std::time::Duration::from_secs(1);
                 if self.desktop.as_ref().is_none_or(|d| !d.attached()) {
@@ -564,8 +573,17 @@ impl Cage {
                 .drawing_foot(&cage, occ.x, occ.y, ch.facing, time);
             let x = (occ.x * sx - fx).round() as i32;
             let y = (foot * sy - fy).round() as i32;
-            poses.push(ResidentPose { id: ch.hwnd as usize, x, y, w, h, rgba: pixels,
-                behind: occ.behavior.behind_shelter(), foot_x: occ.x });
+            poses.push(ResidentPose {
+                id: ch.hwnd as usize,
+                x,
+                y,
+                w,
+                h,
+                rgba: pixels,
+                behind: occ.behavior.behind_shelter(),
+                pivot: (fx, fy),
+                foot_x: occ.x,
+            });
         }
         let moving_cage = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 };
         let mut point = POINT { x: 0, y: 0 };
@@ -581,9 +599,8 @@ impl Cage {
             self.residents
                 .frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
         let light = if let Some(r) = self.resize {
-            let moved = r.size != (cfg.logical_w, cfg.logical_h);
-            pointer::set(r.edge, moved);
-            DragLight::Resize(r.edge, moved)
+            pointer::set(r.edge, r.moved);
+            DragLight::Resize(r.edge, r.moved)
         } else if moving_cage {
             let moved = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } == GLASS_MOVED;
             pointer::set(0, moved);
@@ -717,6 +734,10 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
         c.transfer = None;
         return false;
     };
+    if unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
+        c.restore(&mut app.chars);
+        return true;
+    }
     // User32 may send WM_MOUSEMOVE at the capture point when the cursor changes.
     if !t.moved && (release || c.transfer_start == (pt.x, pt.y)) {
         if release {
@@ -729,22 +750,23 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
     let sy = (r.bottom - r.top).max(1) as f64 / c.cfg.logical_h as f64;
     let local = (pt.x - r.left, pt.y - r.top);
     let logical = (local.0 as f64 / sx, local.1 as f64 / sy);
-    let visible = unsafe {
-        PtInRect(&r, pt) != 0 && {
-            let style = GetWindowLongW(c.hwnd, GWL_EXSTYLE);
-            let transparent = WS_EX_TRANSPARENT as i32;
-            if style & transparent != 0 {
-                SetWindowLongW(c.hwnd, GWL_EXSTYLE, style & !transparent);
+    let visible = c.cfg.enabled
+        && unsafe {
+            PtInRect(&r, pt) != 0 && {
+                let style = GetWindowLongW(c.hwnd, GWL_EXSTYLE);
+                let transparent = WS_EX_TRANSPARENT as i32;
+                if style & transparent != 0 {
+                    SetWindowLongW(c.hwnd, GWL_EXSTYLE, style & !transparent);
+                }
+                PICK_THROUGH.with(|w| w.set(ch.hwnd));
+                let hit = WindowFromPoint(pt);
+                PICK_THROUGH.with(|w| w.set(ptr::null_mut()));
+                if style & transparent != 0 {
+                    SetWindowLongW(c.hwnd, GWL_EXSTYLE, style);
+                }
+                hit == c.hwnd && c.desktop.as_ref().is_none_or(|d| d.empty_at(pt))
             }
-            PICK_THROUGH.with(|w| w.set(ch.hwnd));
-            let hit = WindowFromPoint(pt);
-            PICK_THROUGH.with(|w| w.set(ptr::null_mut()));
-            if style & transparent != 0 {
-                SetWindowLongW(c.hwnd, GWL_EXSTYLE, style);
-            }
-            hit == c.hwnd && c.desktop.as_ref().is_none_or(|d| d.empty_at(pt))
-        }
-    };
+        };
     let inner = vivarium::inner_rect(c.cfg.logical_w, c.cfg.logical_h);
     let layout = c.layout.cage(inner);
     let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
@@ -1062,24 +1084,34 @@ mod tests {
         assert_eq!(cage.uploads, 3);
         // A cancelled preview must not alter geometry or discard cached layers.
         let rect = cage.rect();
-        let start = POINT {
-            x: rect.left + 1,
-            y: rect.top + 1,
-        };
+        use vivarium::{EDGE_BOTTOM as B, EDGE_LEFT as L, EDGE_RIGHT as R, EDGE_TOP as T};
         let size = (cage.cfg.logical_w, cage.cfg.logical_h);
-        for _ in 0..2 {
-            assert_eq!(
-                cage.start_resize(start),
-                Some(vivarium::EDGE_TOP | vivarium::EDGE_LEFT)
-            );
-            cage.preview_resize(start);
+        for edge in [L, R, T, B, L | T, L | B, R | T, R | B] {
+            let axis = |lo, hi, low, high| {
+                if edge & low != 0 {
+                    (lo + 1, -1)
+                } else if edge & high != 0 {
+                    (hi - 2, 1)
+                } else {
+                    ((lo + hi) / 2, 0)
+                }
+            };
+            let (x, dx) = axis(rect.left, rect.right, L, R);
+            let (y, dy) = axis(rect.top, rect.bottom, T, B);
+            let point = |distance| POINT { x: x + distance * dx, y: y + distance * dy };
+            assert_eq!(cage.start_resize(point(0)), Some(edge));
+            cage.preview_resize(point(0));
+            assert!(!cage.resize.unwrap().moved);
+            cage.preview_resize(point(1));
+            assert!(cage.resize.unwrap().moved);
             assert_eq!(cage.resize.unwrap().size, size);
-            cage.preview_resize(POINT {
-                x: start.x - 80,
-                y: start.y - 80,
-            });
+            cage.preview_resize(point(80));
             assert_ne!(cage.resize.unwrap().size, size);
             assert_eq!((cage.cfg.logical_w, cage.cfg.logical_h), size);
+            cage.preview_resize(point(0));
+            assert_eq!(cage.resize.unwrap().size, size);
+            assert!(cage.resize.unwrap().moved);
+            cage.preview_resize(point(80));
             cage.finish_resize(&mut [], false);
             assert!(cage.resize.is_none() && cage.layers.is_some());
             assert_eq!((cage.rect().left, cage.rect().top), (rect.left, rect.top));
