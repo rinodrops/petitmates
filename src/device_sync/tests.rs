@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 use uuid::Uuid;
 
-fn fixture(root: &Path, active: u64) {
+pub(super) fn fixture(root: &Path, active: u64) {
     let dir = root.join("vivarium/cages");
     fs::create_dir_all(&dir).unwrap();
     let mut lib = Library {

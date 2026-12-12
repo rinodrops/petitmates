@@ -38,7 +38,7 @@ impl Host {
     pub fn new() -> io::Result<Self> {
         let session = Uuid::new_v4();
         let dir = std::env::temp_dir().join(format!("petitmates-settings-{session}"));
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
