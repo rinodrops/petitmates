@@ -81,6 +81,8 @@ impl SavedCage {
                         .into_iter()
                         .flatten()
                         .any(|n| !(0.0..=1.0).contains(&n))
+                    || !(v::layout::BEAM_MIN..=v::layout::BEAM_MAX).contains(&i.beam_deg)
+                    || (i.part != "basking_lamp" && i.beam_deg != v::layout::BEAM_DEFAULT)
                     || i.angle_deg.abs() > 180.
             })
         {

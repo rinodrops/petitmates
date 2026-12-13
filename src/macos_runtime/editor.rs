@@ -130,12 +130,26 @@ impl Editor {
         max: f64,
         unit: &str,
     ) {
-        label(&self.view, self.mt, title, rect(18., y + 22., 186., 18.));
+        // Keep the full-size picker visible when a lamp adds a third slider.
+        let paired = self.session.selected_beam().is_some() && matches!(tag, SCALE | ANGLE);
+        let width = if paired { (CONTENT_W - 20.) / 2. } else { CONTENT_W };
+        let left = if paired && tag == ANGLE {
+            MARGIN + width + 20.
+        } else {
+            MARGIN
+        };
+        let title_width = if paired || tag == BEAM { 112. } else { 186. };
+        label(
+            &self.view,
+            self.mt,
+            title,
+            rect(left + 2., y + 22., title_width, 18.),
+        );
         let output = label(
             &self.view,
             self.mt,
             &format_value(value, unit),
-            rect(PANEL_W - 90., y + 22., 72., 18.),
+            rect(left + width - 74., y + 22., 72., 18.),
         );
         self.readouts.push((tag, output));
         let slider = unsafe {
@@ -150,7 +164,7 @@ impl Editor {
         };
         slider.setTrackFillColor(Some(&green()));
         slider.setTag(tag);
-        slider.setFrame(rect(MARGIN, y, CONTENT_W, 21.));
+        slider.setFrame(rect(left, y, width, 21.));
         slider.setContinuous(true);
         unsafe {
             let _: () = msg_send![&*slider,setAccessibilityLabel:&*ns(title)];
@@ -261,6 +275,7 @@ impl Editor {
                     let scale = inst.scale;
                     let angle = inst.angle_deg;
                     let flipped = inst.flip_x;
+                    let beam = self.session.selected_beam();
                     let size = label(
                         &self.view,
                         mt,
@@ -282,12 +297,41 @@ impl Editor {
                         target,
                         ANGLE,
                         jp(ja, "角度", "Angle"),
-                        103.,
+                        if beam.is_some() { 149. } else { 103. },
                         angle,
                         -180.,
                         180.,
                         "°",
                     );
+                    if let Some(degrees) = beam {
+                        self.row(
+                            target,
+                            BEAM,
+                            jp(ja, "光の広がり", "Beam spread"),
+                            103.,
+                            degrees as f64,
+                            BEAM_MIN as f64,
+                            BEAM_MAX as f64,
+                            "°",
+                        );
+                        for (i, (tag, name)) in [
+                            (BEAM_FOCUS, jp(ja, "集光", "Spot")),
+                            (BEAM_NORMAL, jp(ja, "標準", "Standard")),
+                            (BEAM_DIFFUSE, jp(ja, "拡散", "Flood")),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            button(
+                                &self.view,
+                                mt,
+                                target,
+                                tag,
+                                name,
+                                rect(133. + i as f64 * 82., 122., 78., 24.),
+                            );
+                        }
+                    }
                     let title = jp(ja, "左右反転", "Flip horizontally");
                     label(&self.view, mt, title, rect(18., 78., 99., 20.));
                     let switch_x = if ja { 118. } else { 130. };
@@ -646,7 +690,7 @@ pub fn action(app: &mut AppState, sender: &AnyObject) {
                 let n: isize = msg_send![sender, state];
                 n as f64
             }
-            TERRAIN..=23 | SCALE | ANGLE => msg_send![sender, doubleValue],
+            TERRAIN..=23 | SCALE | ANGLE | BEAM => msg_send![sender, doubleValue],
             _ => 0.,
         }
     };
@@ -667,10 +711,10 @@ pub fn action(app: &mut AppState, sender: &AnyObject) {
     }
     v.dirty = true;
     match tag {
-        TERRAIN..=23 | SCALE | ANGLE => {
+        TERRAIN..=23 | SCALE | ANGLE | BEAM => {
             let unit = match tag {
                 SCALE => "%",
-                ANGLE => "°",
+                ANGLE | BEAM => "°",
                 _ => "cm",
             };
             for (key, label) in &ed.readouts {

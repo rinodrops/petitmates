@@ -14,22 +14,8 @@ pub(super) struct Editor {
     window: LibraryWindow,
     ready: bool,
     pub(super) dirty: bool,
-    base: Option<(vivarium::BackConfig, Framebuffer, Framebuffer)>,
 }
 impl Editor {
-    pub(super) fn layers(&mut self, cfg: &VivariumConfig, look: &LookConfig) -> (Framebuffer, Framebuffer) {
-        if self
-            .base
-            .as_ref()
-            .is_none_or(|(name, b, _)| name != &cfg.back || (b.w, b.h) != cfg.pixel_size())
-        {
-            let (back, glass) = vivarium::static_layers(cfg, look);
-            self.base = Some((cfg.back.clone(), back, glass));
-        }
-        let (_, back, glass) = self.base.as_ref().unwrap();
-        (back.clone(), glass.clone())
-    }
-
     fn update(&mut self, parts: &vivarium::PartCatalog, error: Option<&str>) {
         if !self.ready {
             return;
@@ -66,7 +52,7 @@ impl Editor {
                 let item = &s.draft.instances[i];
                 view["selection"] = json!({
                     "index": i, "size": s.dimensions(parts), "scale": (item.scale * 100.).round(),
-                    "angle": item.angle_deg, "flip": item.flip_x,
+                    "angle": item.angle_deg, "flip": item.flip_x, "beam": s.selected_beam(),
                 });
             }
         } else if s.tab == 1 {
@@ -138,7 +124,6 @@ impl Cage {
             window,
             ready: false,
             dirty: true,
-            base: None,
         });
         // The desktop visual lives under Explorer. Temporarily use the input popup
         // itself for drawing and put it back at its configured level on exit.
@@ -252,7 +237,7 @@ impl Cage {
                         .change(tag, value, &self.layout.parts)
                         .err()
                         .map(String::from);
-                    e.dirty |= matches!(tag, TERRAIN..=POOL_SIDE | SCALE..=FLIP | BG..);
+                    e.dirty |= matches!(tag, TERRAIN..=POOL_SIDE | SCALE..=BEAM_DIFFUSE | BG..);
                 }
             }
             changed = true;

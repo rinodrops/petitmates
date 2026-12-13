@@ -478,6 +478,7 @@ mod tests {
 
     fn placed(id: &str, pose: Pose) -> PlacedInstance {
         PlacedInstance {
+            beam_deg: super::super::layout::BEAM_DEFAULT,
             entrance_x: None,
             index: 0,
             wall_x: None,
@@ -621,6 +622,7 @@ mod tests {
             },
             instances: vec![
                 Instance {
+                    beam_deg: super::super::layout::BEAM_DEFAULT,
                     group: None,
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,
@@ -636,6 +638,7 @@ mod tests {
                     layer: Layer::Back,
                 },
                 Instance {
+                    beam_deg: super::super::layout::BEAM_DEFAULT,
                     group: None,
                     mount: super::super::layout::Mount::Floor,
                     min_width_cm: 0,

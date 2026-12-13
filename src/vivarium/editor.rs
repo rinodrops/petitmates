@@ -17,6 +17,11 @@ pub const SCALE: isize = 30;
 pub const ANGLE: isize = 31;
 pub const REMOVE: isize = 32;
 pub const FLIP: isize = 33;
+pub const BEAM: isize = 34;
+pub const BEAM_FOCUS: isize = 35;
+pub const BEAM_NORMAL: isize = 36;
+pub const BEAM_DIFFUSE: isize = 37;
+pub use layout::{BEAM_DEFAULT, BEAM_MAX, BEAM_MIN};
 pub const CANCEL: isize = 40;
 pub const APPLY: isize = 41;
 pub const BG: isize = 50;
@@ -125,7 +130,16 @@ pub fn jp(ja: bool, a: &'static str, b: &'static str) -> &'static str {
     if ja { a } else { b }
 }
 
+// The editor can change lighting every frame while the backdrop and glass stay fixed.
+struct StaticLayers {
+    background: vivarium::BackConfig,
+    look: vivarium::LookConfig,
+    back: vivarium::Framebuffer,
+    glass: vivarium::Framebuffer,
+}
+
 pub struct Session {
+    layers: Option<StaticLayers>,
     pub ja: bool,
     pub draft: vivarium::LayoutConfig,
     original: vivarium::LayoutConfig,
@@ -151,6 +165,7 @@ impl Session {
         let active_bg = draft.background.as_deref().unwrap_or(&inherited_bg);
         let bg_page = BACKDROPS.iter().position(|b| b.id == active_bg).unwrap_or(0) / BG_PAGE_SIZE;
         Self {
+            layers: None,
             ja,
             inherited_bg,
             cage_focus: false,
@@ -171,6 +186,28 @@ impl Session {
             bg_page,
         }
     }
+    pub fn layers(
+        &mut self,
+        cfg: &VivariumConfig,
+        look: &vivarium::LookConfig,
+    ) -> (vivarium::Framebuffer, vivarium::Framebuffer) {
+        if self.layers.as_ref().is_none_or(|layers| {
+            layers.background != cfg.back
+                || !layers.look.glass_eq(look)
+                || (layers.back.w, layers.back.h) != cfg.pixel_size()
+        }) {
+            let (back, glass) = vivarium::static_layers(cfg, look);
+            self.layers = Some(StaticLayers {
+                background: cfg.back.clone(),
+                look: look.clone(),
+                back,
+                glass,
+            });
+        }
+        let layers = self.layers.as_ref().unwrap();
+        (layers.back.clone(), layers.glass.clone())
+    }
+
     pub fn active_bg(&self) -> &str {
         self.draft.background.as_deref().unwrap_or(&self.inherited_bg)
     }
@@ -186,6 +223,10 @@ impl Session {
             p.dest_w as f64 * inst.scale / PX_PER_CM,
             p.dest_h as f64 * inst.scale / PX_PER_CM
         )
+    }
+    pub fn selected_beam(&self) -> Option<u8> {
+        let item = self.draft.instances.get(self.selected?)?;
+        (item.part == "basking_lamp").then_some(item.beam_deg)
     }
     pub fn terrain_values(&self, parts: &vivarium::PartCatalog) -> Option<[f64; 4]> {
         let b = self.draft.bank.as_ref()?;
@@ -254,6 +295,18 @@ impl Session {
                     };
                     self.selected = None;
                     self.drag = None;
+                }
+            }
+            BEAM..=BEAM_DIFFUSE => {
+                if let Some(item) = self.selected.and_then(|i| self.draft.instances.get_mut(i))
+                    && item.part == "basking_lamp"
+                {
+                    item.beam_deg = match tag {
+                        BEAM_FOCUS => BEAM_MIN,
+                        BEAM_NORMAL => BEAM_DEFAULT,
+                        BEAM_DIFFUSE => BEAM_MAX,
+                        _ => (value.round() as u8).clamp(BEAM_MIN, BEAM_MAX),
+                    };
                 }
             }
             FLIP => {
@@ -547,6 +600,55 @@ mod tests {
 
     fn residents() -> impl Iterator<Item = (usize, &'static str, f64)> {
         [(0, "bearded_dragon", 1039.), (1, "pond_turtle", 390.)].into_iter()
+    }
+
+    #[test]
+    fn lamp_spread_is_visual_only_and_survives_reopening() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("lamp.toml");
+        let pond = Habitat::Pond;
+        fs::write(&path, pond.builtin()).unwrap();
+        let load = || vivarium::LayoutLoader::saved(path.clone(), pond).unwrap();
+        let mut loader = load();
+        let cfg = VivariumConfig {
+            habitat: pond,
+            logical_w: 1280,
+            logical_h: 480,
+            ..Default::default()
+        };
+        let mut editor = Session::new(&mut loader, &cfg, true);
+        let old = editor.preview.clone();
+        let builds = || vivarium::occupancy::WALK_BUILDS.with(|n| n.get());
+        let before = builds();
+        let index = |id: &str| old.placed.iter().find(|p| p.part_id == id).unwrap().index;
+        editor.selected = Some(index("uvb_tube"));
+        assert_eq!(editor.selected_beam(), None);
+        editor.change(BEAM_FOCUS, 0., &loader.parts).unwrap();
+        assert!(!editor.modified());
+        editor.selected = Some(index("basking_lamp"));
+        assert_eq!(editor.selected_beam(), Some(50));
+        for (tag, value, expected) in [
+            (BEAM_FOCUS, 0., 10),
+            (BEAM_DIFFUSE, 0., 90),
+            (BEAM_NORMAL, 0., 50),
+            (BEAM, -5., 10),
+            (BEAM, 200., 90),
+            (BEAM, 67.9, 68),
+        ] {
+            editor.change(tag, value, &loader.parts).unwrap();
+            editor.refresh(&loader.parts);
+            assert_eq!(editor.selected_beam(), Some(expected));
+            assert!(Rc::ptr_eq(&old.occupancy, &editor.preview.occupancy));
+            assert_eq!(old.lamp, editor.preview.lamp);
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), pond.builtin());
+        assert!(editor.apply(&mut loader, pond, residents()).unwrap().is_empty());
+        assert_eq!(builds(), before);
+        let saved = load();
+        assert_eq!(saved.current.instances[index("basking_lamp")].beam_deg, 68);
+        assert_eq!(fs::read_to_string(&path).unwrap().matches("beam_deg").count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

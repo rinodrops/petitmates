@@ -1521,7 +1521,10 @@ fn present_vivarium(app: &mut AppState) {
             || !vivi.layers_look.as_ref().is_some_and(|old| old.glass_eq(&look))
             || !vivi.layers_layout.as_ref().is_some_and(|old| old == &layout);
         if rebuild {
-            let (mut back, glass) = vivarium::static_layers(&cfg, &look);
+            let (mut back, glass) = match &mut app.editor {
+                Some(e) => e.session.layers(&cfg, &look),
+                None => vivarium::static_layers(&cfg, &look),
+            };
             let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts);
             vivarium::over_layer(&mut back, &prop_back);
             vivi.layer_back = Some(back);

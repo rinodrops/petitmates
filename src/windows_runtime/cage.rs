@@ -641,7 +641,7 @@ impl Cage {
         };
         let layers = self.layers.get_or_insert_with(|| {
             let (mut back, glass) = match &mut self.editor {
-                Some(e) => e.layers(cfg, &self.look),
+                Some(e) => e.state.layers(cfg, &self.look),
                 None => vivarium::static_layers(cfg, &self.look),
             };
             let (props, shelter, front) =

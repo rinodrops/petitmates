@@ -84,6 +84,47 @@ pub fn static_layers(cfg: &VivariumConfig, look: &LookConfig) -> (Framebuffer, F
     (back, glass)
 }
 
+/// Draw behind the furnishings and residents, once per baked layer.
+/// The cross section is sampled once, so extra rays do not add work per pixel.
+fn draw_basking_beam(fb: &mut Framebuffer, cage: &CageLayout, sx: f64, sy: f64) {
+    let Some((center, top)) = cage.lamp else { return };
+    let fixture = cage.placed.iter().find(|p| p.part_id == "basking_lamp");
+    let angle = fixture.map_or(super::layout::BEAM_DEFAULT, |p| p.beam_deg) as f64;
+    let aperture = fixture.map_or(32., |p| 0.34 * p.pose.sw);
+    let slope = (angle.to_radians() * 0.5).tan();
+    let standard = (super::layout::BEAM_DEFAULT as f64 * 0.5).to_radians().tan();
+    let inner = cage.inner;
+    let bottom = (inner.y + inner.h) as f64;
+    let rays = [
+        (-0.77, 0.105, 0.84), (-0.51, 0.19, 0.40), (-0.24, 0.11, 0.28),
+        (0.12, 0.23, 0.60), (0.52, 0.14, 0.91), (0.76, 0.09, 0.41),
+    ];
+    let mut profile = [0_f64; 512];
+    let bell = |u: f64| (1. - u.abs()).max(0.).powi(2) * (1. + 2. * u.abs());
+    for (i, sample) in profile.iter_mut().enumerate() {
+        let u = (i as f64 + 0.5) / 256. - 1.;
+        *sample = 0.88 * bell(u);
+        for (offset, width, power) in rays {
+            *sample += power * bell((u - offset) / width);
+        }
+    }
+    for y in (top.max(inner.y as f64) * sy).ceil() as u32..(bottom * sy) as u32 {
+        let depth = (y as f64 + 0.5) / sy - top;
+        let radius = aperture + depth * slope;
+        let focus = ((aperture + depth * standard) / radius).sqrt();
+        let fade = (1. - 0.75 * depth / (bottom - top)).max(0.);
+        let strength = 64. * focus * fade;
+        let start = ((center - radius).max(inner.x as f64) * sx).ceil() as u32;
+        let end = ((center + radius).min((inner.x + inner.w) as f64) * sx) as u32;
+        for x in start..end {
+            let u = ((x as f64 + 0.5) / sx - center) / radius;
+            let i = ((u + 1.) * 256.) as usize;
+            let alpha = (profile[i.min(511)] * strength).round() as u8;
+            over(fb, x, y, 255, 226, 156, alpha);
+        }
+    }
+}
+
 /// Bake back/front prop images at framebuffer size. Call on resize / hot-reload.
 pub fn bake_prop_layers(
     cfg: &VivariumConfig,
@@ -100,21 +141,7 @@ pub fn bake_prop_layers(
     };
     let mut front = back.clone();
     let mut shelter = None;
-    if let Some((center, top)) = cage.lamp {
-        // The light stays in the enclosure when the supporting prop moves.
-        let bottom = (cage.inner.y + cage.inner.h) as f64;
-        let height = (bottom - top).max(1.0);
-        for y in (top.max(cage.inner.y as f64) * sy) as u32..(bottom * sy) as u32 {
-            let depth = (y as f64 / sy - top) / height;
-            let radius = 24.0 + 96.0 * depth;
-            let left = ((center - radius).max(cage.inner.x as f64) * sx) as u32;
-            let right = ((center + radius).min((cage.inner.x + cage.inner.w) as f64) * sx) as u32;
-            for x in left..right {
-                let falloff = (1.0 - ((x as f64 / sx - center) / radius).abs()).max(0.0);
-                over(&mut back, x, y, 255, 210, 137, (falloff * 50.0) as u8);
-            }
-        }
-    }
+    draw_basking_beam(&mut back, cage, sx, sy);
     if let Some((part, pose)) = cage.bank.as_deref() {
         blit_placed_prop(&mut back, part, *pose, sx, sy);
     }
@@ -814,6 +841,30 @@ mod tests {
         let a = fb.rgba[i + 3] as u16;
         let pr = (fb.rgba[i] as u16 * a) / 255;
         (pr + dst as u16 * (255 - a) / 255) as u8
+    }
+
+    #[test]
+    fn wider_lamp_beams_dim_the_center_and_reach_farther() {
+        let parts = load_part_catalog();
+        let mut layout: LayoutConfig = toml::from_str(super::super::habitat::Habitat::Pond.builtin()).unwrap();
+        let inner = inner_rect(1280, 480);
+        let mut sample = |degrees| {
+            let lamp = layout.instances.iter_mut().find(|i| i.part == "basking_lamp").unwrap();
+            lamp.beam_deg = degrees;
+            let cage = resolve_layout(inner, &layout, &parts);
+            let (x, y) = cage.lamp.unwrap();
+            let mut fb = Framebuffer { w: 1280, h: 480, rgba: vec![0; 1280 * 480 * 4] };
+            draw_basking_beam(&mut fb, &cage, 1., 1.);
+            let row = y as u32 + 180;
+            assert_eq!(alpha_at(&fb, x as u32, y as u32 - 1), 0);
+            let width = (0..fb.w).filter(|&col| alpha_at(&fb, col, row) > 0).count();
+            (width, alpha_at(&fb, x as u32, row))
+        };
+        let (spot_w, spot_a) = sample(10);
+        let (normal_w, normal_a) = sample(50);
+        let (flood_w, flood_a) = sample(90);
+        assert!(spot_w < normal_w && normal_w < flood_w);
+        assert!(spot_a > normal_a && normal_a > flood_a);
     }
 
     #[test]

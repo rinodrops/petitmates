@@ -150,6 +150,9 @@ pub enum Mount {
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Instance {
+    /// Full cone angle, independent of the fixture's rotation and the pet's heat target.
+    #[serde(default = "default_beam", skip_serializing_if = "is_default_beam")]
+    pub beam_deg: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u64>,
     pub part: String,
@@ -178,12 +181,24 @@ pub struct Instance {
     pub layer: Layer,
 }
 
+pub const BEAM_MIN: u8 = 10;
+pub const BEAM_DEFAULT: u8 = 50;
+pub const BEAM_MAX: u8 = 90;
+
+fn default_beam() -> u8 { BEAM_DEFAULT }
+fn is_default_beam(angle: &u8) -> bool { *angle == BEAM_DEFAULT }
+
 fn default_scale() -> f64 {
     1.0
 }
 
 impl Instance {
     fn clamp(&mut self, has_bank: bool) {
+        self.beam_deg = if self.part == "basking_lamp" {
+            self.beam_deg.clamp(BEAM_MIN, BEAM_MAX)
+        } else {
+            BEAM_DEFAULT
+        };
         self.x = self.x.max(0.0);
         // Bank props may be embedded slightly below the bottom of a shallow bed.
         if !has_bank || self.mount != Mount::Floor {
@@ -342,6 +357,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
         },
         instances: vec![
             Instance {
+                beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
                 min_width_cm: 0,
@@ -357,6 +373,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 layer: Layer::Back,
             },
             Instance {
+                beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
                 min_width_cm: 0,
@@ -552,6 +569,7 @@ impl Pose {
 
 #[derive(Debug, Clone)]
 pub struct PlacedInstance {
+    pub beam_deg: u8,
     pub entrance_x: Option<f64>,
     pub wall_x: Option<f64>,
     #[allow(dead_code)]
@@ -862,6 +880,7 @@ pub fn assemble(
             // Overlap the final tile so neither glass side is painted over.
             let left = inner.x + offset.min(inner.w.saturating_sub(tile_w));
             placed.push(PlacedInstance {
+                beam_deg: BEAM_DEFAULT,
                 entrance_x: None,
                 wall_x: None,
                 index: placed.len(),
@@ -895,6 +914,7 @@ pub fn assemble(
             turtle_landings.push(x);
         }
         placed.push(PlacedInstance {
+            beam_deg: inst.beam_deg,
             entrance_x: part.entrance_x,
             wall_x: (inst.mount == Mount::Wall).then_some(match inst.h_anchor {
                 HAnchor::Right => (inner.x + inner.w) as f64,

@@ -134,6 +134,9 @@
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 8px;
       }
+      .grid:not(.background) {
+        grid-template-rows: 123px 123px;
+      }
       .card {
         height: 123px;
         padding: 3px 8px 4px;
@@ -187,6 +190,25 @@
         grid-template-rows: 20px 23px;
         height: 46px;
         margin: 0 2px;
+      }
+      .paired {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+      }
+      .beam {
+        position: relative;
+      }
+      .beam-presets {
+        position: absolute;
+        display: flex;
+        gap: 4px;
+        left: 117px;
+        top: -2px;
+      }
+      .beam-presets button {
+        width: 78px;
+        height: 24px;
       }
       output {
         font-variant-numeric: tabular-nums;
@@ -433,8 +455,28 @@
         if (!bg && v.selection) {
           const s = v.selection;
           node(body, "div", s.size, "size");
-          range(body, t("倍率", "Scale"), 30, s.scale, 50, 150, "%");
-          range(body, t("角度", "Angle"), 31, s.angle, -180, 180, "°");
+          const transforms =
+            s.beam == null ? body : node(body, "div", "", "paired");
+          range(transforms, t("倍率", "Scale"), 30, s.scale, 50, 150, "%");
+          range(transforms, t("角度", "Angle"), 31, s.angle, -180, 180, "°");
+          if (s.beam != null) {
+            const beam = node(body, "div", "", "beam");
+            range(
+              beam,
+              t("光の広がり", "Beam spread"),
+              34,
+              s.beam,
+              10,
+              90,
+              "°",
+            );
+            const presets = node(beam, "div", "", "beam-presets");
+            [
+              t("集光", "Spot"),
+              t("標準", "Standard"),
+              t("拡散", "Flood"),
+            ].forEach((name, i) => button(presets, name, () => send(35 + i)));
+          }
           const a = node(body, "div", "", "actions"),
             label = node(a, "label", t("左右反転", "Flip horizontally"));
           const flip = node(label, "input");

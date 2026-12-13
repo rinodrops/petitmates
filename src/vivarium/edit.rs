@@ -117,6 +117,7 @@ pub fn add(cfg: &mut AssemblyConfig, id: &str, parts: &PartCatalog) -> Option<us
     };
     let index = cfg.instances.len();
     let inst = Instance {
+        beam_deg: super::layout::BEAM_DEFAULT,
         group,
         part: id.into(),
         mount,
@@ -251,6 +252,7 @@ pub fn walk_changed(a: &AssemblyConfig, b: &AssemblyConfig, parts: &PartCatalog)
                 let mut inst = i.clone();
                 inst.group = None;
                 inst.turtle_landing = None;
+                inst.beam_deg = super::layout::BEAM_DEFAULT;
                 inst
             })
             .collect::<Vec<_>>()
