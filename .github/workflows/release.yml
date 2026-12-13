@@ -124,7 +124,13 @@ jobs:
           ref: 00db3d539dff76664fa3110e1e4d73c702262a5f
           path: settings
 
-      - uses: extractions/setup-just@v2
+      - uses: extractions/setup-just@v4
+
+      - name: Expose Git Bash utilities to just
+        if: runner.os == 'Windows'
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source)
+          "$gitRoot\usr\bin" >> $env:GITHUB_PATH
 
       - name: Install build dependencies
         if: runner.os == 'Linux'
