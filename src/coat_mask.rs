@@ -46,6 +46,9 @@ pub fn tint_builtin(image: &mut RgbaImage, png: &[u8], sprite: &str, coat: Coat)
     if coat.is_original() {
         return;
     }
+    if matches!(coat, Coat::WhiteSand) {
+        return coat::tint_image(image, sprite, coat);
+    }
     if let Some(mask) = lookup(image, png, sprite, coat::is_turtle(coat)) {
         coat::apply_tint(image, runs(mask), coat);
     } else {
@@ -71,7 +74,7 @@ impl TintPreview {
     pub fn render(&self, coat: Option<Coat>) -> RgbaImage {
         let mut image = self.image.clone();
         if let Some(coat) = coat.filter(|coat| !coat.is_original()) {
-            if let Some(mask) = self.mask {
+            if let Some(mask) = self.mask.filter(|_| !matches!(coat, Coat::WhiteSand)) {
                 coat::apply_tint(&mut image, runs(mask), coat);
             } else {
                 coat::tint_image(&mut image, "s-stand", coat);

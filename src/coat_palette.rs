@@ -92,7 +92,8 @@ impl Region {
     #[allow(dead_code)] // Used by the desktop app, not the Settings host.
     pub fn random(self, rng: &mut impl rand::Rng) -> RegionColor {
         let palette = catalog(self);
-        let color = &palette[rng.random_range(0..palette.len())];
+        // Named special coats are opt-in. Keep the original random sequence.
+        let color = &palette[rng.random_range(0..10)];
         self.color(Some(&color.id), None)
     }
 }
@@ -108,6 +109,9 @@ fn legacy(hue: Option<f64>, base: [u16; 3]) -> RegionColor {
 }
 
 pub fn dragon(value: Option<&str>, hue: Option<f64>) -> Coat {
+    if value == Some("white_sand") {
+        return Coat::WhiteSand;
+    }
     Coat::DragonColor(Region::Dragon.color(value, hue))
 }
 
@@ -134,7 +138,12 @@ mod tests {
         let mut rng = rand::rngs::SmallRng::seed_from_u64(3);
         for region in [Region::Dragon, Region::Shell, Region::Skin] {
             let catalog = catalog(region);
-            assert_eq!(catalog.len(), 10);
+            if matches!(region, Region::Dragon) {
+                assert_eq!(catalog[10].id, "white_sand");
+            } else {
+                assert_eq!(catalog.len(), 10);
+            }
+            let catalog = &catalog[..10];
             let base = catalog[0].hsv[0];
             assert!(
                 catalog

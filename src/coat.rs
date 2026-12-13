@@ -5,6 +5,9 @@
 //! take separate hues. Walk and vertical-climb poses with a painted mask use
 //! that mask for the shell.
 
+#[path = "white_sand.rs"]
+mod white_sand;
+
 use image::{Rgba, RgbaImage};
 
 pub const DRAGON_HUE: f64 = 38.0;
@@ -13,6 +16,7 @@ pub const SKIN_HUE: f64 = 46.0;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Coat {
+    WhiteSand,
     Dragon { hue: f64 },
     Turtle { shell: f64, skin: f64 },
     DragonColor(RegionColor),
@@ -66,6 +70,7 @@ fn map_tone(value: f64, base: f64, target: f64) -> f64 {
 impl Coat {
     pub fn is_original(self) -> bool {
         match self {
+            Coat::WhiteSand => false,
             Coat::Dragon { hue } => (hue - DRAGON_HUE).abs() < 0.5,
             Coat::Turtle { shell, skin } => {
                 (shell - SHELL_HUE).abs() < 0.5 && (skin - SKIN_HUE).abs() < 0.5
@@ -96,6 +101,9 @@ pub fn tint_png(png: &[u8], sprite: &str, coat: Coat) -> Vec<u8> {
 pub fn tint_image(img: &mut RgbaImage, sprite: &str, coat: Coat) {
     if coat.is_original() {
         return;
+    }
+    if matches!(coat, Coat::WhiteSand) {
+        return white_sand::paint(img, sprite);
     }
     let regions = tint_regions(img, sprite, is_turtle(coat));
     apply_tint(img, region_runs(&regions), coat);
@@ -148,6 +156,7 @@ pub(crate) fn apply_tint(
     coat: Coat,
 ) {
     let (primary, secondary) = match coat {
+        Coat::WhiteSand => unreachable!("White Sand uses pose masks"),
         Coat::Dragon { hue } => (RegionColor::Legacy { hue, base: DRAGON_HUE }, RegionColor::Original),
         Coat::Turtle { shell, skin } => (
             RegionColor::Legacy { hue: shell, base: SHELL_HUE },
