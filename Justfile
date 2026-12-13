@@ -16,6 +16,8 @@ win_target_dir  := if os() == "windows" { "target" } else { "/tmp/pm-win" }
 win_python      := if os() == "windows" { "python" } else { "python3" }
 win_gnu         := "x86_64-pc-windows-gnu"
 win_msvc_arm64  := "aarch64-pc-windows-msvc"
+win_arch        := if os() + "-" + arch() == "windows-aarch64" { "arm64" } else { "x86_64" }
+win_target      := if win_arch == "arm64" { win_msvc_arm64 } else { win_gnu }
 dev_target_dir  := env_var_or_default("CARGO_TARGET_DIR", "target")
 
 default: help
@@ -145,10 +147,10 @@ install: darwin-build-arm64
 # Windows
 # ---------------------------------------------------------------------------
 
-# Keep the existing x64 cross-build commands available on macOS and Linux.
-win-build: win-build-x86_64
+# Build native Arm64 on Windows Arm and preserve x64 cross-builds on macOS and Linux.
+win-build: (_win-build win_arch win_target)
 
-win-zip: win-zip-x86_64
+win-zip: win-build (_win-zip win_arch)
 
 win-build-x86_64: (_win-build "x86_64" win_gnu)
 
@@ -158,7 +160,8 @@ win-zip-x86_64: win-build-x86_64 (_win-zip "x86_64")
 
 win-zip-arm64: win-build-arm64 (_win-zip "arm64")
 
-win-release: win-zip-x86_64 win-zip-arm64
+# Each release runner packages the target supported by its local toolchain.
+win-release: win-zip
 
 win-test-arm64: _settings-icons
     cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates
