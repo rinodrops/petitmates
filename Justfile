@@ -160,10 +160,10 @@ win-zip-arm64: win-build-arm64 (_win-zip "arm64")
 
 win-release: win-zip-x86_64 win-zip-arm64
 
-win-test-arm64: _settings-icons _ico
+win-test-arm64: _settings-icons
     cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates
 
-_win-build arch target: _settings-icons _ico
+_win-build arch target: _settings-icons
     cargo build --locked --release --target {{target}} --target-dir "{{win_target_dir}}" --bins --features settings-host
     {{win_python}} scripts/windows_package.py stage {{arch}} "{{win_target_dir}}/{{target}}/release"
 
@@ -248,17 +248,6 @@ _icns icns_out:
     ICNS_OUT_ABS="$(cd "$(dirname "{{icns_out}}")" && pwd)/$(basename "{{icns_out}}")"
     iconutil -c icns "${ICONSET}" -o "${ICNS_OUT_ABS}"
     rm -rf "${ICONSET_WORK}"
-
-_ico:
-    #!/usr/bin/env bash
-    if [ ! -f "assets/appicon.png" ]; then
-        echo "Note: assets/appicon.png not found — skipping .ico generation."
-        exit 0
-    fi
-    set -euo pipefail
-    magick "assets/appicon.png" \
-        -define icon:auto-resize=256,128,64,48,32,16 \
-        "assets/appicon.ico"
 
 _require-dmgbuild:
     #!/usr/bin/env bash

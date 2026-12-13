@@ -103,7 +103,7 @@ windows-sys = { version = "0.59", features = [
 [build-dependencies]
 winresource = "0.1.34"
 crc32fast = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # Xcode 27 beta: dyld rejects stripped proc-macro dylibs with "mis-aligned
 # LINKEDIT string pool".  Disabling strip for build-override avoids the issue;
