@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,10 +97,17 @@ def windows(target, version):
     arch = target.removeprefix("windows-")
     channel = "win-arm64" if arch == "arm64" else "win-x64"
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
-        packed = Path(tmp)
+        packed = Path(tmp) / "packed"
+        source = Path(tmp) / "source"
+        source.mkdir()
+        binaries = ["Petit Mates.exe", "Settings.exe"]
+        if arch == "x86_64":
+            binaries.append("WebView2Loader.dll")
+        for name in binaries:
+            shutil.copyfile(DIST / target / name, source / name)
         run("vpk", *([] if os.name == "nt" else ["[win]"]), "pack",
             "--packId", "PetitMates", "--packTitle", "Petit Mates", "--packVersion", version,
-            "--packDir", DIST / target, "--mainExe", "Petit Mates.exe", "--channel", channel,
+            "--packDir", source, "--mainExe", "Petit Mates.exe", "--channel", channel,
             "--runtime", channel, "--noInst", "--delta", "None", "--outputDir", packed)
         archive = packed / f"PetitMates-{channel}-Portable.zip"
         with ZipFile(archive) as z:
@@ -107,7 +115,7 @@ def windows(target, version):
                         "current/Petit Mates.exe", "current/Settings.exe"}
             if not required.issubset(z.namelist()):
                 raise ValueError("Incomplete portable package")
-            for name in ("Petit Mates.exe", "Settings.exe"):
+            for name in binaries:
                 if hashlib.sha256(z.read("current/" + name)).hexdigest() != digest(DIST / target / name):
                     raise ValueError(f"Wrong packaged binary: {name}")
         full = packed / f"PetitMates-{version}-{channel}-full.nupkg"

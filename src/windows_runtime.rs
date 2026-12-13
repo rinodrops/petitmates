@@ -1630,15 +1630,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         }
                     });
                     tick_all();
-                if crate::update::enabled() {
-                    let before = crate::update::available();
-                    let ja = APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"));
-                    crate::update::tick(ja, || APP.with_borrow_mut(|s| {
-                        s.as_mut().is_none_or(|a| a.cage.as_ref().is_some_and(|c| c.editing())
-                            || a.library.running() || a.sync.update_blocked())
-                    }));
-                    if before != crate::update::available() { update_tray_icon(hwnd); }
-                }
                 }
                 0
             }
@@ -1710,6 +1701,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_TIMER if wp == TIMER_TICK => {
                 tick_all();
+                if crate::update::enabled() {
+                    let before = crate::update::available();
+                    let ja = APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"));
+                    crate::update::tick(ja, || APP.with_borrow_mut(|s| {
+                        s.as_mut().is_none_or(|a| a.cage.as_ref().is_some_and(|c| c.editing())
+                            || a.library.running() || a.sync.update_blocked())
+                    }));
+                    if before != crate::update::available() { update_tray_icon(hwnd); }
+                }
                 0
             }
             WM_TRAY => {

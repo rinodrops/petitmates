@@ -303,6 +303,44 @@ pub(crate) fn tick(ja: bool, busy: impl Fn() -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn candidate() -> State {
+        State {
+            prefs: Preferences::default(),
+            phase: Phase::Prompt,
+            next: Instant::now() + Duration::from_secs(30),
+            offer: Some(Release {
+                version: "2.0.1".into(),
+                target: feed::target(),
+                file: "candidate".into(),
+                notes: "test".into(),
+                sha256: "0".repeat(64),
+                size: 100,
+            }),
+        }
+    }
+
+    #[test]
+    fn editing_or_deferring_keeps_the_offer_without_starting_install() {
+        let mut s = candidate();
+        assert!(matches!(s.poll(&|| true).unwrap(), Event::Blocked));
+        assert!(matches!(s.phase, Phase::Idle));
+        s.phase = Phase::Prompt;
+        assert!(matches!(s.poll(&|| false).unwrap(), Event::Ask));
+        s.decide(false).unwrap();
+        assert!(s.offer.is_some());
+        assert!(matches!(s.phase, Phase::Idle));
+    }
+
+    #[test]
+    fn interrupted_check_cannot_trigger_installation() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let mut s = candidate();
+        s.phase = Phase::Checking(rx, false);
+        assert!(s.poll(&|| false).is_err());
+        assert_eq!(s.prefs.last_success, 0);
+    }
+
     #[test]
     fn schedule_respects_success_backoff_and_local_opt_out() {
         let mut p = Preferences::default();

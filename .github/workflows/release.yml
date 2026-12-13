@@ -96,7 +96,11 @@ jobs:
 
       - name: Build and notarize (${{ matrix.arch }})
         working-directory: petitmates
-        run: just darwin-zip-${{ matrix.arch }}
+        run: just darwin-notarize-${{ matrix.arch }}
+
+      - name: Sign macOS update
+        working-directory: petitmates
+        run: just _darwin-update-${{ matrix.arch }}
         env:
           PM_UPDATE_PRIVATE_KEY: ${{ secrets.PM_UPDATE_PRIVATE_KEY }}
 
@@ -179,7 +183,11 @@ jobs:
 
       - name: Build Windows package
         working-directory: petitmates
-        run: just win-release-${{ matrix.arch }}
+        run: just win-build-${{ matrix.arch }}
+
+      - name: Package and sign Windows update
+        working-directory: petitmates
+        run: just _win-publish ${{ matrix.arch }}
         env:
           PM_UPDATE_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.PM_UPDATE_PRIVATE_KEY || env.PM_UPDATE_TEST_KEY }}
 

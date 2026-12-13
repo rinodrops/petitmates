@@ -41,21 +41,56 @@ pub(super) fn install((manager, info): Ready) -> Result<(), String> {
 
 pub(super) fn dialog(title: &str, detail: &str, ask: bool, ja: bool) -> bool {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
-    let mut body = detail.to_string();
-    if ask {
-        body.push_str(if ja {
-            "\n\nダウンロードして再起動しますか？"
-        } else {
-            "\n\nDownload and restart now?"
-        });
+    use windows_sys::Win32::UI::Controls::*;
+    let heading = wide(title);
+    let content = wide(detail);
+    if !ask {
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                content.as_ptr(),
+                heading.as_ptr(),
+                MB_OK | MB_SETFOREGROUND,
+            );
+        }
+        return false;
     }
-    let flags = if ask { MB_YESNO | MB_DEFBUTTON2 } else { MB_OK };
+    let later = wide(if ja { "あとで" } else { "Later" });
+    let accept = wide(if ja {
+        "ダウンロードして再起動"
+    } else {
+        "Download and Restart"
+    });
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: 101,
+            pszButtonText: later.as_ptr(),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: 102,
+            pszButtonText: accept.as_ptr(),
+        },
+    ];
+    let mut choice = 0;
+    // All UTF-16 buffers live through the synchronous call. Escape always defers.
     unsafe {
-        MessageBoxW(
+        let config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
+            pszWindowTitle: heading.as_ptr(),
+            pszMainInstruction: heading.as_ptr(),
+            pszContent: content.as_ptr(),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: 101,
+            ..std::mem::zeroed()
+        };
+        TaskDialogIndirect(
+            &config,
+            &mut choice,
             std::ptr::null_mut(),
-            wide(&body).as_ptr(),
-            wide(title).as_ptr(),
-            flags | MB_SETFOREGROUND,
-        ) == IDYES
+            std::ptr::null_mut(),
+        ) == 0
+            && choice == 102
     }
 }

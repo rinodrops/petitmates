@@ -122,14 +122,18 @@ darwin-dmg-x86_64: darwin-build-x86_64
     @echo "Package: dist/{{pkg_name}}-v{{version}}-darwin-x86_64.dmg"
 
 # Sparkle zip — must be built from a notarized and stapled .app.
-darwin-zip-arm64: darwin-notarize-arm64
+darwin-zip-arm64: darwin-notarize-arm64 _darwin-update-arm64
+
+_darwin-update-arm64:
     ditto -c -k --keepParent \
         "dist/darwin-arm64/{{app_name}}.app" \
         "dist/{{pkg_name}}-v{{version}}-darwin-arm64.zip"
     @echo "Package: dist/{{pkg_name}}-v{{version}}-darwin-arm64.zip"
     python3 scripts/desktop_update.py publish darwin-arm64 "{{version}}"
 
-darwin-zip-x86_64: darwin-notarize-x86_64
+darwin-zip-x86_64: darwin-notarize-x86_64 _darwin-update-x86_64
+
+_darwin-update-x86_64:
     ditto -c -k --keepParent \
         "dist/darwin-x86_64/{{app_name}}.app" \
         "dist/{{pkg_name}}-v{{version}}-darwin-x86_64.zip"
