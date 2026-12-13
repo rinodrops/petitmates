@@ -163,8 +163,9 @@ win-zip-arm64: win-build-arm64 (_win-zip "arm64")
 # Each release runner packages the target supported by its local toolchain.
 win-release: win-zip
 
-win-test-arm64: _settings-icons
+win-test-arm64: win-build-arm64
     cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates
+    SETTINGS_BINARY="dist/windows-arm64/Settings.exe" cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates packaged_settings_uses_one_zoom_control -- --ignored
 
 _win-build arch target: _settings-icons
     cargo build --locked --release --target {{target}} --target-dir "{{win_target_dir}}" --bins --features settings-host
