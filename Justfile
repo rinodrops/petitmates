@@ -12,7 +12,10 @@ rust_target_x86   := "x86_64-apple-darwin"
 
 settings_dir    := env_var_or_default("SETTINGS_DIR", "../settings")
 export SETTINGS_SCHEMA := justfile_directory() + "/schema.toml"
-win_target_dir  := "/tmp/pm-win"
+win_target_dir  := if os() == "windows" { "target" } else { "/tmp/pm-win" }
+win_python      := if os() == "windows" { "python" } else { "python3" }
+win_gnu         := "x86_64-pc-windows-gnu"
+win_msvc_arm64  := "aarch64-pc-windows-msvc"
 dev_target_dir  := env_var_or_default("CARGO_TARGET_DIR", "target")
 
 default: help
@@ -142,27 +145,30 @@ install: darwin-build-arm64
 # Windows
 # ---------------------------------------------------------------------------
 
-win-build: _settings-icons
-    just _ico
-    CARGO_TARGET_DIR="{{win_target_dir}}" \
-        cargo build --release --target x86_64-pc-windows-gnu --bins --features settings-host
-    mkdir -p "dist/windows-x86_64"
-    cp "{{win_target_dir}}/x86_64-pc-windows-gnu/release/{{exe_name}}.exe" \
-        "dist/windows-x86_64/{{app_name}}.exe"
-    cp "{{win_target_dir}}/x86_64-pc-windows-gnu/release/settings.exe" \
-        "dist/windows-x86_64/Settings.exe"
-    cp "$(cargo metadata --locked --format-version 1 | python3 -c 'import json, pathlib, sys; print(next(pathlib.Path(p["manifest_path"]).parent / "x64/WebView2Loader.dll" for p in json.load(sys.stdin)["packages"] if p["name"] == "webview2-com-sys"))')" "dist/windows-x86_64/WebView2Loader.dll"
-    @echo "Windows build: dist/windows-x86_64"
+# Keep the existing x64 cross-build commands available on macOS and Linux.
+win-build: win-build-x86_64
 
-win-zip: win-build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ZIP="dist/{{pkg_name}}-v{{version}}-windows-x86_64.zip"
-    rm -f "${ZIP}"
-    cd "dist/windows-x86_64" && zip "../$(basename "${ZIP}")" "{{app_name}}.exe" "Settings.exe" "WebView2Loader.dll"
-    echo "Package: ${ZIP}"
+win-zip: win-zip-x86_64
 
-win-release: win-zip
+win-build-x86_64: (_win-build "x86_64" win_gnu)
+
+win-build-arm64: (_win-build "arm64" win_msvc_arm64)
+
+win-zip-x86_64: win-build-x86_64 (_win-zip "x86_64")
+
+win-zip-arm64: win-build-arm64 (_win-zip "arm64")
+
+win-release: win-zip-x86_64 win-zip-arm64
+
+win-test-arm64: _settings-icons _ico
+    cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates
+
+_win-build arch target: _settings-icons _ico
+    cargo build --locked --release --target {{target}} --target-dir "{{win_target_dir}}" --bins --features settings-host
+    {{win_python}} scripts/windows_package.py stage {{arch}} "{{win_target_dir}}/{{target}}/release"
+
+_win-zip arch:
+    {{win_python}} scripts/windows_package.py zip {{arch}} "dist/{{pkg_name}}-v{{version}}-windows-{{arch}}.zip"
 
 # ---------------------------------------------------------------------------
 # Utilities

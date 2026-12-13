@@ -93,7 +93,7 @@ fn main() {
     std::fs::write(out_path, code).unwrap();
 
     // ----------------------------------------------------------------
-    // Windows resources (.ico files embedded via windres)
+    // Windows resources (icons and compatibility manifest)
     // appicon.ico already contains 16 – 256 px layers, so it works as
     // the exe/Explorer icon AND as the system-tray icon at all sizes.
     //
@@ -105,7 +105,6 @@ fn main() {
     // ----------------------------------------------------------------
     let ico_path = out.join("pm_appicon.ico");
     let rc_path  = out.join("pm_resource.rc");
-    let o_path   = out.join("pm_resource.o");
 
     std::fs::copy(base.join("appicon.ico"), &ico_path).unwrap();
 
@@ -127,16 +126,11 @@ fn main() {
     );
     std::fs::write(&rc_path, rc_src).unwrap();
 
-    let windres = if cfg!(target_os = "windows") { "windres" } else { "x86_64-w64-mingw32-windres" };
-    let status  = std::process::Command::new(windres)
-        .arg("-i").arg(&rc_path)
-        .arg("-o").arg(&o_path)
-        .arg("--output-format=coff")
-        .status()
-        .expect("windres not found — install mingw-w64 (brew install mingw-w64)");
-    assert!(status.success(), "windres failed");
-
-    println!("cargo:rustc-link-arg={}", o_path.display());
+    // Use the target toolchain's resource format, including MSVC on Arm64.
+    winresource::WindowsResource::new()
+        .set_resource_file(rc_path.to_str().expect("Invalid resource file path"))
+        .compile()
+        .expect("Failed to compile Windows icons and manifest");
 }
 
 /// Store runs of up to 64 pixels in one byte (two region bits and six length bits).

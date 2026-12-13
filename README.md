@@ -85,7 +85,7 @@ Characters occasionally say something. A small speech bubble appears above them 
 | Platform | Requirement                                                 |
 | -------- | ----------------------------------------------------------- |
 | macOS    | macOS 13 Ventura or later (Apple Silicon or Intel)          |
-| Windows  | Windows 11, x86-64                                          |
+| Windows  | Windows 11, x86-64 / Arm64                                  |
 
 Screen Recording permission is **not** required. Characters navigate using public window geometry APIs only.
 
@@ -101,8 +101,10 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 ### Windows
 
-1. Download **`Petit-Mates-vX.X.X-windows-x86_64.zip`** from [Releases](https://github.com/rinodrops/petitmates/releases/latest).
-2. Extract the ZIP and keep **`WebView2Loader.dll`** and **`Settings.exe`** next to **`Petit Mates.exe`**.
+1. Download the ZIP for your PC from [Releases](https://github.com/rinodrops/petitmates/releases/latest).
+   - **`Petit-Mates-vX.X.X-windows-x86_64.zip`** for Intel or AMD
+   - **`Petit-Mates-vX.X.X-windows-arm64.zip`** for Arm processors such as Snapdragon
+2. Extract all files into one folder. Keep **`Settings.exe`** next to **`Petit Mates.exe`**. The x64 package also includes **`WebView2Loader.dll`**.
 3. Run **`Petit Mates.exe`**. A system tray icon appears.
 
 ## Usage
