@@ -582,6 +582,15 @@ impl Cage {
         if self.last_draw.is_some() && dt < 1. / 12. {
             return;
         }
+        if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
+            && self.editor.is_none()
+            && let Some(zoom) = crate::user_config::take_zoom()
+        {
+            self.cfg.display_scale = zoom;
+            self.residents.cancel();
+            self.layers = None;
+            self.last_draw = None;
+        }
         let mut repaint = self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
@@ -937,21 +946,13 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
             );
             let (x, y) = ch.char_pos;
             let alpha = if t.inside() { 0 } else { 255 };
-            let screen = windows_wm::screen_at(pt);
             if !t.inside() {
                 if was_inside || release {
                     windows_wm::list_windows_into(&mut app.win_cache.wins);
                 }
                 app.win_cache.ticks_until_refresh = 0;
             }
-            let snap = !t.inside()
-                && windows_wm::find_drop_surface(
-                    x + sprite.w as f64 / 2.,
-                    y + sprite.h as f64,
-                    &app.win_cache.wins,
-                    &screen,
-                )
-                .is_some();
+            let snap = !t.inside() && desktop_target(ch, pt, &app.win_cache.wins).1.is_some();
             let light = if snap {
                 DragLight::Landing
             } else {
@@ -988,7 +989,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
                 }
                 ch.aquatic = None;
                 ch.anim_state = State::Grabbed;
-                release_desktop(ch, pt);
+                release_desktop(ch, pt, &app.win_cache.wins);
                 ch.last_tick = Instant::now();
             }
         }
@@ -998,6 +999,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
 
 pub(super) fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.drag_origin = None;
+    ch.pending_drop = false;
     ch.aquatic = None;
     ch.snap_highlight = false;
     ch.drag_moved = false;
@@ -1199,6 +1201,9 @@ mod tests {
             LayoutLoader::preset(habitat::Habitat::Dry),
             LookConfig::default(),
         ).unwrap();
+        cage.tick(&mut []);
+        assert_eq!(cage.uploads, 0);
+        assert!(cage.last_draw.is_none());
         // Keep the native window hidden for the entire test.
         cage.cfg.enabled = true;
         let step = |c: &mut Cage| {

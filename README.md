@@ -109,7 +109,7 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 ### Menu Bar / System Tray
 
-- **Settings…** — Edit display, characters, individual pets, speech, and weather. When Settings closes after saving changes, Petit Mates restarts to apply them. On Windows, choose **OK** to save and close.
+- **Settings…** — Edit display, characters, individual pets, speech, and weather. Most saved changes restart Petit Mates when Settings closes. Changing only Vivarium Zoom keeps all current pets in place. On Windows, choose **OK** to save and close.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
 - **Pets** — Add a pet to Free Roam or move pets together.
 - **Vivarium** — Show or hide the vivarium for this session and open the Vivarium Library.
@@ -162,6 +162,8 @@ Enable **Settings → Display → Startup pet placement → Restore last placeme
 ### Editing a vivarium on macOS and Windows 11
 
 Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the vivarium to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** checks the routes for the current residents, saves the layout, and resumes the animals. If a turtle cannot surface and reach land or a bearded dragon lacks a connected dry path, the editor stays open so you can adjust the layout. **Cancel** or closing the panel restores the previous layout.
+
+In **Settings → Display → Vivarium Zoom**, drag the value or type a multiplier from 0.25× to 2× (25–200%). The default is 0.5× (50%). Zoom scales the glass, props, and residents together on this device. It preserves the saved dimensions, walking surfaces, and Free Roam pet size. Hiding the vivarium pauses its residents until you show it again.
 
 The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize.
 

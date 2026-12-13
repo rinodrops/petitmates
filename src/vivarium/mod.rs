@@ -110,6 +110,9 @@ fn default_backing_scale() -> f64 {
     1.0
 }
 
+pub const MIN_ZOOM: f64 = 0.25;
+pub const MAX_ZOOM: f64 = 2.;
+pub const DEFAULT_ZOOM: f64 = 0.5;
 pub const GRID: u32 = 16;
 pub const MIN_LOGICAL_W: u32 = 320;
 pub const MIN_LOGICAL_H: u32 = 240;
@@ -128,7 +131,7 @@ impl Default for VivariumConfig {
             restore_startup_placement: false,
             z_order: ZOrder::Normal,
             habitat: habitat::Habitat::Dry,
-            display_scale: 0.5,
+            display_scale: DEFAULT_ZOOM,
             logical_w: 1280,
             logical_h: 640,
             origin_x: None,
@@ -143,7 +146,7 @@ impl Default for VivariumConfig {
 impl VivariumConfig {
     pub fn clamp(&mut self) {
         let g = self.grid.max(1);
-        self.display_scale = self.display_scale.clamp(0.25, 2.0);
+        self.display_scale = self.display_scale.clamp(MIN_ZOOM, MAX_ZOOM);
         self.logical_w = snap_dim(self.logical_w, g, MIN_LOGICAL_W, MAX_LOGICAL_W);
         self.logical_h = snap_dim(self.logical_h, g, MIN_LOGICAL_H, MAX_LOGICAL_H);
         self.back.opacity = self.back.opacity.clamp(0.0, 1.0);
@@ -686,6 +689,37 @@ mod tests {
         let sit_body = sit_w as f64 / 467.0;
         let lie_body = lie_w as f64 / 549.0;
         assert!((sit_body - lie_body).abs() < 0.002);
+    }
+
+    #[test]
+    fn local_zoom_scales_the_pond_and_residents_without_rebuilding_footholds() {
+        let mut cfg = VivariumConfig {
+            logical_w: habitat::logical_width(120),
+            logical_h: 480,
+            habitat: habitat::Habitat::Pond,
+            ..Default::default()
+        };
+        let mut layout = LayoutLoader::preset(cfg.habitat);
+        let original = layout.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+        for zoom in [0.25, 0.5, 0.625, 1., 2.] {
+            for dpi in [1., 1.5, 2.] {
+                cfg.display_scale = zoom;
+                cfg.backing_scale = dpi;
+                cfg.clamp();
+                let (width, height) = cfg.pixel_size();
+                assert_eq!(width as f64, 1280. * zoom * dpi);
+                assert_eq!(height as f64, 480. * zoom * dpi);
+                let cage = layout.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+                assert!(std::rc::Rc::ptr_eq(&original, &cage));
+                for species in ["pond_turtle", "bearded_dragon"] {
+                    let body = habitat::body_size(species);
+                    let (w, _) = mate_dest_size(512., 320., body, 512., zoom, dpi);
+                    assert!((w as f64 - width as f64 * body as f64 / 1280.).abs() <= 0.5);
+                    let (x, y) = startup::foothold(species, &cfg, &cage, None).unwrap();
+                    assert_eq!(cage.depth_at(x, y) > 1., species == "pond_turtle");
+                }
+            }
+        }
     }
 
     #[test]

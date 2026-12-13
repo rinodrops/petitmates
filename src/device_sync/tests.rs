@@ -595,7 +595,7 @@ fn syncing_with_settings_open_preserves_edits_and_receives_cages() {
     let source = mac.join("user.toml");
     fs::write(
         &source,
-        "[pets]\npond_turtle=[{id='a',name='Kai',shell_color='green'}]\n",
+        "[vivarium]\ndisplay_scale = 1.25\norigin_x = 90.0\n[pets]\npond_turtle=[{id='a',name='Kai',shell_color='green'}]\n",
     )
     .unwrap();
     connect(&mut sender, &mac, &a);
@@ -640,12 +640,15 @@ fn syncing_with_settings_open_preserves_edits_and_receives_cages() {
         .unwrap()
         .replace("scale = 1", "scale = 2")
         .replace("scale=1", "scale=2");
+    let saved = format!("{saved}\n[vivarium]\ndisplay_scale = 0.625\norigin_x = -200.0\n");
     fs::write(win.join("user.toml"), saved).unwrap();
     let outcome = run(&mut receiver, &win, &b, json!({}));
     assert_eq!(outcome.view["pending"], json!([]));
     let settings: toml::Value =
         toml::from_str(&fs::read_to_string(win.join("user.toml")).unwrap()).unwrap();
     assert_eq!(settings["display"]["scale"].as_integer(), Some(2));
+    assert_eq!(settings["vivarium"]["display_scale"].as_float(), Some(0.625));
+    assert_eq!(settings["vivarium"]["origin_x"].as_float(), Some(-200.));
     assert_eq!(
         settings["pets"]["pond_turtle"][0]["shell_color"].as_str(),
         Some("amber")

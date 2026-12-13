@@ -19,7 +19,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::behavior::{Side, Surface};
+use crate::behavior::Surface;
 use crate::physics::PhysicsScreen;
 
 // Re-export shared geometry from physics so call sites can use `windows_wm::WinInfo` etc.
@@ -36,11 +36,6 @@ const MIN_WIN_H: f64 = 150.0;
 /// Fraction of screen/usable area above which a window is treated as
 /// fullscreen and excluded.
 const FULLSCREEN_FRAC: f64 = 0.95;
-
-/// Snap tolerance (px): how close a character anchor must be to a surface
-/// edge to register as "on" that surface.
-#[allow(dead_code)]
-const SNAP: f64 = 8.0;
 
 // ---- Types ----
 
@@ -245,14 +240,6 @@ pub fn list_windows_into(buf: &mut Vec<WinInfo>) {
     unsafe { EnumWindows(Some(enum_proc), &mut ctx as *mut EnumCtx as LPARAM) };
 }
 
-/// Returns visible, non-minimised, non-system windows that are valid Petit
-/// Mates surface candidates.
-pub fn list_windows() -> Vec<WinInfo> {
-    let mut result = Vec::new();
-    list_windows_into(&mut result);
-    result
-}
-
 /// Returns current position and size of the given window HWND without a full
 /// enumeration.  Returns `None` if the window no longer exists or is not
 /// visible.
@@ -276,137 +263,16 @@ pub fn host_win_info(hwnd_id: u32) -> Option<WinInfo> {
     })
 }
 
-const WALL_DROP_SNAP: f64 = 60.0;
-
-// ---- Surface detection ----
-
-/// Given an anchor point in screen coordinates, return the best-matching
-/// `Surface`. Priority: upper corners > window top > window walls > desktop
-/// floor.
-/// Used by the drag-and-drop handler (Phase 2).
-#[allow(dead_code)]
-pub fn find_surface_near(
-    cx: f64,
-    cy: f64,
-    wins: &[WinInfo],
-    si: &ScreenInfo,
-) -> Option<Surface> {
-    for win in wins.iter().filter(|win| si.overlaps(win)) {
-        let on_left  = (cx - win.x).abs() < SNAP;
-        let on_right = (cx - win.right()).abs() < SNAP;
-        let on_top   = (cy - win.y).abs() < SNAP;
-        let in_x = cx > win.x - SNAP && cx < win.right() + SNAP;
-        let in_y = cy > win.y - SNAP && cy < win.bottom() + SNAP;
-
-        if on_top && on_right {
-            return Some(Surface::WindowUpperCorner { win_id: win.id, side: Side::Right });
-        }
-        if on_top && on_left {
-            return Some(Surface::WindowUpperCorner { win_id: win.id, side: Side::Left });
-        }
-        if on_top && in_x {
-            return Some(Surface::WindowTop { win_id: win.id, x_local: cx - win.x });
-        }
-        if on_right && in_y {
-            return Some(Surface::WindowWall { win_id: win.id, side: Side::Right, y_local: cy - win.y });
-        }
-        if on_left && in_y {
-            return Some(Surface::WindowWall { win_id: win.id, side: Side::Left, y_local: cy - win.y });
-        }
-    }
-
-    if (cy - si.floor_y()).abs() < SNAP {
-        return Some(Surface::Desktop { x: cx });
-    }
-
-    None
-}
-
-/// Surface finder for drag-release.
-///
-/// First tries the normal SNAP-based edge detection.  If that yields nothing,
-/// falls back to a broader search: find the window whose top edge is closest
-/// to `cy` among windows that contain `cx` in their horizontal range.  This
-/// handles the common case where the user drops the character somewhere above
-/// or inside a window rather than precisely on its edge.
-///
-/// `cy` should be the **foot** of the sprite (top-left Y + sprite height) so
-/// that "dropping above a window" produces a `WindowTop` landing rather than
-/// missing the window entirely.
-pub fn find_surface_for_drop(
-    cx: f64,
-    cy: f64,
-    wins: &[WinInfo],
-    si: &ScreenInfo,
-) -> Option<Surface> {
-    // 1. Precise edge snap (same as normal tick landing).
-    if let Some(s) = find_surface_near(cx, cy, wins, si) {
-        return Some(s);
-    }
-
-    // 2. Wider wall proximity: nearest wall edge within WALL_DROP_SNAP.
-    //    Checked before the window-top fallback so side walls take priority
-    //    when the user explicitly drops near an edge.
-    let mut best_wall: Option<(f64, Surface)> = None;
-    for win in wins.iter().filter(|win| si.overlaps(win)) {
-        let in_y = cy >= win.y && cy <= win.bottom();
-        if !in_y { continue; }
-        let dist_r = (cx - win.right()).abs();
-        let dist_l = (cx - win.x).abs();
-        if dist_r < WALL_DROP_SNAP && best_wall.as_ref().map_or(true, |(d, _)| dist_r < *d) {
-            best_wall = Some((dist_r, Surface::WindowWall {
-                win_id: win.id, side: Side::Right, y_local: cy - win.y,
-            }));
-        }
-        if dist_l < WALL_DROP_SNAP && best_wall.as_ref().map_or(true, |(d, _)| dist_l < *d) {
-            best_wall = Some((dist_l, Surface::WindowWall {
-                win_id: win.id, side: Side::Left, y_local: cy - win.y,
-            }));
-        }
-    }
-    if let Some((_, s)) = best_wall {
-        return Some(s);
-    }
-
-    // 3. Broad fallback: closest window top within the x-range of the sprite centre.
-    //    We consider any window whose top is above cy (the foot) or at most
-    //    300 px below it, so that "dropped slightly above" and "dropped inside"
-    //    both resolve to that window's top edge.
-    let best_win = wins.iter()
-        .filter(|w| si.overlaps(w))
-        .filter(|w| cx >= w.x - SNAP && cx <= w.right() + SNAP) // x-range
-        .filter(|w| cy >= w.y - 300.0 && cy <= w.bottom() + SNAP) // y-range (foot near/inside window)
-        .min_by(|a, b| {
-            // Prefer the window whose top is closest to cy (foot of sprite).
-            let da = (cy - a.y).abs();
-            let db = (cy - b.y).abs();
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-    if let Some(win) = best_win {
-        let x_local = (cx - win.x).clamp(0.0, win.w);
-        return Some(Surface::WindowTop { win_id: win.id, x_local });
-    }
-
-    // 4. Desktop floor fallback.
-    if cy >= si.floor_y() - 300.0 {
-        return Some(Surface::Desktop { x: cx });
-    }
-
-    None
-}
-
-/// Like `find_surface_for_drop` but returns only what a drag-hover preview
-/// should highlight (same logic, used during WM_MOUSEMOVE).
 pub fn find_drop_surface(
-    cx: f64,
-    cy: f64,
+    x: f64,
+    y: f64,
     wins: &[WinInfo],
     si: &ScreenInfo,
+    dpi: u32,
 ) -> Option<Surface> {
-    find_surface_for_drop(cx, cy, wins, si)
+    let local = wins.iter().filter(|win| si.overlaps(win));
+    crate::physics::drop_surface(x, y, local, si.floor_y(), f64::from(dpi) / 96.)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -429,7 +295,7 @@ mod tests {
             w: 800.,
             h: 400.,
         };
-        let surface = find_surface_for_drop(700., -96., &[lower], &screen).unwrap();
+        let surface = find_drop_surface(700., -96., &[lower], &screen, 192).unwrap();
         assert!(matches!(surface, Surface::Desktop { x: 700. }));
         let ctx = physics::surface_context(
             &surface,
@@ -445,7 +311,7 @@ mod tests {
         assert!(!ctx.1);
         let spanning = WinInfo { y: -270., ..lower };
         assert!(matches!(
-            find_drop_surface(700., -270., &[spanning], &screen),
+            find_drop_surface(700., -270., &[spanning], &screen, 192),
             Some(Surface::WindowTop {
                 win_id: 1,
                 x_local: 400.
