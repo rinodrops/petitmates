@@ -113,6 +113,8 @@ Release builds check for updates once a day. An arrow on the menu bar or tray ic
 
 Use **Check for Updates…** to check manually. **Automatically Check for Updates** applies to this device only. Install the first version with this feature manually.
 
+[Release signing instructions for maintainers](docs/desktop-updates.md)
+
 ## Usage
 
 ### Menu Bar / System Tray

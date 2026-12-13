@@ -23,6 +23,8 @@ pub(super) struct Release {
     pub target: String,
     pub file: String,
     pub notes: String,
+    #[serde(default)]
+    pub notes_ja: String,
     pub sha256: String,
     pub size: u64,
 }
@@ -85,6 +87,7 @@ fn verify(
         || release.sha256.len() != 64
         || !release.sha256.bytes().all(|c| c.is_ascii_hexdigit())
         || release.notes.contains('\0')
+        || release.notes_ja.contains('\0')
     {
         return Err("unexpected update metadata".into());
     }

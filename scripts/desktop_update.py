@@ -146,6 +146,13 @@ def appcast(target, version, package, seed):
     run(tool, "--ed-key-file", "-", "--verify", path, input=seed)
 
 
+def notes(path, version):
+    text = Path(path).read_text(encoding="utf-8")
+    section = text.partition(f"### v{version}\n")[2].split("\n### ")[0].strip()
+    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", section).replace("**", "").replace("`", "")
+    return plain if len(plain) <= 1400 else plain[:1399] + "…"
+
+
 def publish(target, version):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -161,9 +168,9 @@ def publish(target, version):
     else:
         package = DIST / f"Petit-Mates-v{version}-{target}.zip"
         appcast(target, version, package, seed)
-    notes = Path("README.md").read_text(encoding="utf-8").partition(f"### v{version}\n")[2].split("\n### ")[0].strip()
+    english = notes("README.md", version) or f"{ORIGIN}/tag/v{version}"
     payload = json.dumps(dict(version=version, target=target, file=package.name,
-                         notes=notes[:2000] or f"{ORIGIN}/tag/v{version}",
+                         notes=english, notes_ja=notes("README.ja.md", version) or english,
                          sha256=digest(package), size=package.stat().st_size), separators=(",", ":")).encode()
     envelope = dict(payload=base64.b64encode(payload).decode(),
                     signature=base64.b64encode(key.sign(payload)).decode())

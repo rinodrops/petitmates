@@ -18,7 +18,7 @@ pub(super) fn prepare(r: Release) -> Result<(), String> {
     let class = driver().ok_or("missing update driver")?;
     let url = NSString::from_str(&format!("{ORIGIN}/download/v{}/{}", r.version, r.file));
     let version = NSString::from_str(&r.version);
-    let ok: bool = unsafe { msg_send![class,startVersion:&*version, url:&*url] };
+    let ok: bool = unsafe { msg_send![class, startVersion: &*version, url: &*url] };
     if ok {
         Ok(())
     } else {

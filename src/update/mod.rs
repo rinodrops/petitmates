@@ -273,7 +273,12 @@ pub(crate) fn tick(ja: bool, busy: impl Fn() -> bool) {
         Event::Ask => {
             let r = STATE.with_borrow(|s| s.offer.clone().unwrap());
             let title = format!("Petit Mates  v{CURRENT} → v{}", r.version);
-            let approved = platform::dialog(&title, &r.notes, true, ja);
+            let notes = if ja && !r.notes_ja.is_empty() {
+                &r.notes_ja
+            } else {
+                &r.notes
+            };
+            let approved = platform::dialog(&title, notes, true, ja);
             STATE.with_borrow_mut(|s| s.decide(approved)).is_err()
         }
         Event::Blocked => {
@@ -313,6 +318,7 @@ mod tests {
                 target: feed::target(),
                 file: "candidate".into(),
                 notes: "test".into(),
+                notes_ja: "localized".into(),
                 sha256: "0".repeat(64),
                 size: 100,
             }),
