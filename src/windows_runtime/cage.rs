@@ -38,6 +38,7 @@ struct Layers {
 }
 
 mod resize;
+mod editor;
 /// A fraction of the undecorated glass, independent of the current display.
 #[derive(Clone, Copy)]
 struct GlassGrab(f64, f64);
@@ -63,6 +64,7 @@ impl GlassGrab {
 }
 
 pub(super) struct Cage {
+    editor: Option<editor::Editor>,
     glass_grab: Option<GlassGrab>,
     resize: Option<resize::Resize>,
     transfer: Option<Transfer>,
@@ -82,7 +84,33 @@ pub(super) struct Cage {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        let editing = || APP.with(|cell| {
+            let Ok(state) = cell.try_borrow() else { return false };
+            state.as_ref().and_then(|app| app.cage.as_ref()).is_some_and(Cage::editing)
+        });
         match msg {
+            WM_NCHITTEST if editing() => HTCLIENT as isize,
+            WM_SETCURSOR if editing() => {
+                SetCursor(LoadCursorW(ptr::null_mut(), IDC_ARROW));
+                1
+            }
+            WM_RBUTTONDOWN | WM_NCRBUTTONDOWN if editing() => 0,
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_CAPTURECHANGED | WM_CANCELMODE
+                if editing() => {
+                if msg != WM_MOUSEMOVE || GetCapture() == hwnd {
+                    let grab = APP.with(|cell| {
+                        let mut b = cell.borrow_mut();
+                        b.as_mut().and_then(|a| a.cage.as_mut()).is_some_and(|c| c.editor_input(msg, lp))
+                    });
+                    if grab {
+                        SetCapture(hwnd);
+                    }
+                    if matches!(msg, WM_LBUTTONUP | WM_CANCELMODE) && GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                }
+                0
+            }
             WM_NCHITTEST if PICK_THROUGH.with(|w| !w.get().is_null()) => HTCLIENT as LRESULT,
             WM_NCHITTEST if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
@@ -380,6 +408,7 @@ impl Cage {
             }
         }
         Some(Self {
+            editor: None,
             glass_grab: None,
             resize: None,
             transfer: None,
@@ -556,7 +585,7 @@ impl Cage {
         let mut repaint = self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
-            if self.cfg.z_order == ZOrder::Desktop && now >= self.next_shell_check {
+            if self.editor.is_none() && self.cfg.z_order == ZOrder::Desktop && now >= self.next_shell_check {
                 self.next_shell_check = now + std::time::Duration::from_secs(1);
                 if self.desktop.as_ref().is_none_or(|d| !d.attached()) {
                     // Explorer may have restarted. Reset layered attributes so the
@@ -579,7 +608,7 @@ impl Cage {
             let mut cursor = POINT { x: 0, y: 0 };
             GetCursorPos(&mut cursor);
             let ctrl = GetAsyncKeyState(VK_CONTROL as i32) < 0;
-            let interactive = self.resize.is_some()
+            let interactive = self.editor.is_some() || self.resize.is_some()
                 || (ctrl
                     && self
                         .desktop
@@ -594,11 +623,27 @@ impl Cage {
         repaint |= self.refresh_geometry();
         let dpi = self.cfg.backing_scale;
         let rect = self.rect();
-        let cfg = &self.cfg;
+        let mut frame_cfg = self.cfg.clone();
+        let cfg = &mut frame_cfg;
         let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
-        let cage = self.layout.cage(inner);
+        let cage = if let Some(e) = &mut self.editor {
+            if !e.dirty && !repaint && self.layers.is_some() {
+                return;
+            }
+            e.state.refresh(&self.layout.parts);
+            vivarium::library::apply_background(cfg, &e.state.draft);
+            e.dirty = false;
+            self.layers = None;
+            e.state.preview.clone()
+        } else {
+            vivarium::library::apply_background(cfg, &self.layout.current);
+            self.layout.cage(inner)
+        };
         let layers = self.layers.get_or_insert_with(|| {
-            let (mut back, glass) = vivarium::static_layers(cfg, &self.look);
+            let (mut back, glass) = match &mut self.editor {
+                Some(e) => e.state.layers(cfg, &self.look),
+                None => vivarium::static_layers(cfg, &self.look),
+            };
             let (props, shelter, front) =
                 vivarium::bake_prop_layers(cfg, &cage, &self.layout.parts);
             vivarium::over_layer(&mut back, &props);
@@ -628,7 +673,7 @@ impl Cage {
             let Some(occ) = &mut ch.occupant else {
                 continue;
             };
-            if self.residents.captured() != Some(ch.hwnd as usize) {
+            if self.editor.is_none() && self.residents.captured() != Some(ch.hwnd as usize) {
                 occ.behavior.tick(
                     ch.species,
                     &cage,
@@ -677,7 +722,7 @@ impl Cage {
         let moving_cage = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 };
         let mut point = POINT { x: 0, y: 0 };
         let over = unsafe {
-            !moving_cage && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
+            self.editor.is_none() && !moving_cage && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
                 && GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.hwnd
         };
         let pointer = over.then(|| {
@@ -756,6 +801,9 @@ impl Cage {
             time,
             light,
         );
+        if let Some(e) = &self.editor {
+            e.state.outline(&mut fb, cfg, &self.layout.parts);
+        }
         if let Some(t) = self.transfer {
             t.mark_foothold(&mut fb, cfg);
         }
@@ -840,7 +888,7 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
     let sy = (r.bottom - r.top).max(1) as f64 / c.cfg.logical_h as f64;
     let local = (pt.x - r.left, pt.y - r.top);
     let logical = (local.0 as f64 / sx, local.1 as f64 / sy);
-    let visible = c.cfg.enabled
+    let visible = c.cfg.enabled && !c.editing()
         && unsafe {
             PtInRect(&r, pt) != 0 && {
                 let style = GetWindowLongW(c.hwnd, GWL_EXSTYLE);
@@ -988,7 +1036,7 @@ pub(super) fn sync(app: &mut AppState) {
         parts,
         app.cage
             .as_ref()
-            .is_some_and(|c| c.resize.is_some() || c.transfer.is_some()),
+            .is_some_and(|c| c.editing() || c.resize.is_some() || c.transfer.is_some()),
         residents,
     ) {
         if let Some(id) = active {
@@ -1007,6 +1055,13 @@ pub(super) fn switch(app: &mut AppState, id: u64) -> std::io::Result<()> {
         .cage
         .as_mut()
         .ok_or_else(|| std::io::Error::other("Cage window unavailable"))?;
+    if c.editing() {
+        return Err(std::io::Error::other(if app.lang == "ja" {
+            "編集中の配置を確定またはキャンセルしてから切り替えてください。"
+        } else {
+            "Apply or cancel the editor changes before switching."
+        }));
+    }
     let residents = app.chars.iter().enumerate().filter_map(|(i, ch)| {
         ch.occupant.as_ref().map(|o| {
             (

@@ -8,8 +8,8 @@ pub mod habitat;
 pub(crate) mod drag;
 pub(crate) mod transfer;
 pub(crate) mod sprites;
-#[cfg(target_os = "macos")]
 pub mod edit;
+pub(crate) mod editor;
 mod compose;
 pub(crate) mod layout;
 mod look;
@@ -60,7 +60,7 @@ pub enum BackKind {
     Image,
 }
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct BackConfig {
     pub kind: BackKind,

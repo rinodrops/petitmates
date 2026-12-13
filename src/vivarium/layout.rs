@@ -150,6 +150,9 @@ pub enum Mount {
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Instance {
+    /// Full cone angle, independent of the fixture's rotation and the pet's heat target.
+    #[serde(default = "default_beam", skip_serializing_if = "is_default_beam")]
+    pub beam_deg: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u64>,
     pub part: String,
@@ -178,12 +181,24 @@ pub struct Instance {
     pub layer: Layer,
 }
 
+pub const BEAM_MIN: u8 = 10;
+pub const BEAM_DEFAULT: u8 = 50;
+pub const BEAM_MAX: u8 = 90;
+
+fn default_beam() -> u8 { BEAM_DEFAULT }
+fn is_default_beam(angle: &u8) -> bool { *angle == BEAM_DEFAULT }
+
 fn default_scale() -> f64 {
     1.0
 }
 
 impl Instance {
     fn clamp(&mut self, has_bank: bool) {
+        self.beam_deg = if self.part == "basking_lamp" {
+            self.beam_deg.clamp(BEAM_MIN, BEAM_MAX)
+        } else {
+            BEAM_DEFAULT
+        };
         self.x = self.x.max(0.0);
         // Bank props may be embedded slightly below the bottom of a shallow bed.
         if !has_bank || self.mount != Mount::Floor {
@@ -342,6 +357,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
         },
         instances: vec![
             Instance {
+                beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
                 min_width_cm: 0,
@@ -357,6 +373,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 layer: Layer::Back,
             },
             Instance {
+                beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
                 min_width_cm: 0,
@@ -472,18 +489,24 @@ fn load_part_from_dir(dir: &Path, id: &str) -> Option<Part> {
 }
 
 pub fn load_part_catalog() -> PartCatalog {
+    load_parts(|_| true)
+}
+
+pub(super) fn load_parts(include: impl Fn(&str) -> bool) -> PartCatalog {
     let mut parts = PartCatalog::new();
-    if let Some(p) = parse_part("soil01", SOIL_TOML, SOIL_PNG) {
+    if include("soil01") && let Some(p) = parse_part("soil01", SOIL_TOML, SOIL_PNG) {
         parts.insert("soil01".into(), p);
     }
-    if let Some(p) = parse_part("wood1", WOOD_TOML, WOOD_PNG) {
+    if include("wood1") && let Some(p) = parse_part("wood1", WOOD_TOML, WOOD_PNG) {
         parts.insert("wood1".into(), p);
     }
     let root = prop_root();
     #[cfg(windows)]
     if !root.is_dir() {
         for &(id, spec, png) in crate::windows_assets::embedded::VIVARIUM_PARTS {
-            if let Some(part) = parse_part(id, spec, png) { parts.insert(id.into(), part); }
+            if include(id) && let Some(part) = parse_part(id, spec, png) {
+                parts.insert(id.into(), part);
+            }
         }
         return parts;
     }
@@ -496,7 +519,7 @@ pub fn load_part_catalog() -> PartCatalog {
             let Some(id) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if let Some(p) = load_part_from_dir(&path, id) {
+            if include(id) && let Some(p) = load_part_from_dir(&path, id) {
                 parts.insert(id.to_string(), p);
             }
         }
@@ -546,6 +569,7 @@ impl Pose {
 
 #[derive(Debug, Clone)]
 pub struct PlacedInstance {
+    pub beam_deg: u8,
     pub entrance_x: Option<f64>,
     pub wall_x: Option<f64>,
     #[allow(dead_code)]
@@ -669,7 +693,6 @@ impl LayoutLoader {
         )
     }
 
-    #[cfg(target_os = "macos")]
     pub fn save(
         &mut self,
         draft: &AssemblyConfig,
@@ -686,13 +709,18 @@ impl LayoutLoader {
             .write(true)
             .open(path.with_extension("lock"))?;
         lock.try_lock().map_err(std::io::Error::other)?;
+        let original = if path == self.path { Some(std::fs::read(&path)?) } else { None };
         if modified(&self.path) != self.last_modified || (path != self.path && path.exists()) {
             return Err(std::io::Error::other(
                 "Layout changed on disk. Reopen the editor before saving.",
             ));
         }
         let contents = toml::to_string_pretty(draft).map_err(std::io::Error::other)?;
-        crate::storage::atomic_write(&path, contents.as_bytes())?;
+        if let Some(original) = original {
+            crate::storage::replace(&path, &original, contents.as_bytes())?;
+        } else {
+            crate::storage::create(&path, contents.as_bytes())?;
+        }
         self.path = path;
         self.last_modified = modified(&self.path);
         self.current = draft.clone();
@@ -852,6 +880,7 @@ pub fn assemble(
             // Overlap the final tile so neither glass side is painted over.
             let left = inner.x + offset.min(inner.w.saturating_sub(tile_w));
             placed.push(PlacedInstance {
+                beam_deg: BEAM_DEFAULT,
                 entrance_x: None,
                 wall_x: None,
                 index: placed.len(),
@@ -885,6 +914,7 @@ pub fn assemble(
             turtle_landings.push(x);
         }
         placed.push(PlacedInstance {
+            beam_deg: inst.beam_deg,
             entrance_x: part.entrance_x,
             wall_x: (inst.mount == Mount::Wall).then_some(match inst.h_anchor {
                 HAnchor::Right => (inner.x + inner.w) as f64,
@@ -1044,7 +1074,6 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn editor_saves_once_and_preserves_concurrent_user_edits() {
         use super::super::habitat::Habitat;

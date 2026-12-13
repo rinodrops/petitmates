@@ -5,7 +5,7 @@ mod editor;
 mod pet_menu;
 use crate::drag_light::DragLight;
 use crate::vivarium::drag::{ResidentDrag, ResidentPose};
-use crate::vivarium::habitat::{self, Habitat, Resident};
+use crate::vivarium::habitat::{self, Resident};
 use crate::vivarium::transfer::{Destination, Transfer};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -1283,7 +1283,7 @@ fn update_nsimage_pixels(img: &NSImage, rgba: &[u8], w: u32, h: u32) -> bool {
 
 fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
     end_vivi_interact(app, true);
-    if app.editor.as_ref().is_some_and(|ed| ed.modified()) {
+    if app.editor.as_ref().is_some_and(|ed| ed.session.modified()) {
         return Err(std::io::Error::other(if app.lang == "ja" {
             "編集中の配置を確定またはキャンセルしてから切り替えてください。"
         } else {
@@ -1341,7 +1341,7 @@ fn present_vivarium(app: &mut AppState) {
     if let Some((active, changed)) = app.sync.tick(
         &app.lang,
         app.vivarium.as_ref().map(|_|&app.vivi_layout.parts),
-        app.editor.as_ref().is_some_and(|e| e.modified())
+        app.editor.as_ref().is_some_and(|e| e.session.modified())
             || app
                 .vivarium
                 .as_ref()
@@ -1419,15 +1419,13 @@ fn present_vivarium(app: &mut AppState) {
     let layout = app
         .editor
         .as_ref()
-        .map_or(&app.vivi_layout.current, |e| &e.draft)
+        .map_or(&app.vivi_layout.current, |e| &e.session.draft)
         .clone();
-    if let Some(name) = &layout.background {
-        editor::background(&mut cfg, name);
-    }
+    vivarium::library::apply_background(&mut cfg, &layout);
     let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
     let cage = if let Some(e) = &mut app.editor {
-        e.refresh(&app.vivi_layout.parts);
-        e.preview.clone()
+        e.session.refresh(&app.vivi_layout.parts);
+        e.session.preview.clone()
     } else {
         app.vivi_layout.cage(inner)
     };
@@ -1523,7 +1521,10 @@ fn present_vivarium(app: &mut AppState) {
             || !vivi.layers_look.as_ref().is_some_and(|old| old.glass_eq(&look))
             || !vivi.layers_layout.as_ref().is_some_and(|old| old == &layout);
         if rebuild {
-            let (mut back, glass) = vivarium::static_layers(&cfg, &look);
+            let (mut back, glass) = match &mut app.editor {
+                Some(e) => e.session.layers(&cfg, &look),
+                None => vivarium::static_layers(&cfg, &look),
+            };
             let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts);
             vivarium::over_layer(&mut back, &prop_back);
             vivi.layer_back = Some(back);
@@ -1588,7 +1589,7 @@ fn present_vivarium(app: &mut AppState) {
         }
         vivi.drawn_light = vivi.light;
         if let Some(e) = &app.editor {
-            e.outline(&mut fb, &cfg, parts);
+            e.session.outline(&mut fb, &cfg, parts);
         }
         let reused = vivi
             .cage_img

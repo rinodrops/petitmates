@@ -26,6 +26,19 @@ impl LibraryWindow {
         self.open_panel(lang, "--cage-library")
     }
     pub(crate) fn open_panel(&mut self, lang: &str, flag: &str) -> Result<()> {
+        self.launch(lang, flag, &[])
+    }
+    #[cfg(windows)]
+    pub(crate) fn open_editor(&mut self, lang: &str, x: i32, y: i32) -> Result<()> {
+        self.launch(lang, "--vivarium-editor", &[x.to_string(), y.to_string()])
+    }
+    #[cfg(windows)]
+    pub(crate) fn running(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+    fn launch(&mut self, lang: &str, flag: &str, args: &[String]) -> Result<()> {
         if let Some(child) = &mut self.child {
             if child.try_wait()?.is_none() {
                 return self.send(&json!({"focus":true}));
@@ -34,6 +47,7 @@ impl LibraryWindow {
         let mut child = Command::new(std::env::current_exe()?)
             .arg(flag)
             .arg(lang)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -139,13 +153,7 @@ impl Cards {
                 use super::Habitat;
                 let mut templates = Vec::new();
                 for habitat in [Habitat::Pond, Habitat::Dry, Habitat::Shelters] {
-                    let image = thumbnail(
-                        1280,
-                        480,
-                        &Default::default(),
-                        habitat.builtin(),
-                        &self.parts,
-                    )?;
+                    let image = thumbnail(1280, 480, &Default::default(), habitat.builtin(), &self.parts)?;
                     templates.push(json!({"habitat":habitat,"image":image}));
                 }
                 Ok(json!({"templates":templates}))
@@ -175,11 +183,15 @@ impl Cards {
         }
     }
 }
-pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
+pub fn run(lang: &str, mode: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let sync = mode == "--sync-status";
+    let editor = mode == "--vivarium-editor";
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let ja = lang == "ja";
     let builder = WindowBuilder::new()
-        .with_title(if sync {
+        .with_title(if editor {
+            if ja { "ケージを編集" } else { "Edit Vivarium" }
+        } else if sync {
             if ja { "同期状況" } else { "Sync Status" }
         } else if ja {
             "ケージ一覧"
@@ -197,9 +209,31 @@ pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error
             .with_title_hidden(true)
             .with_fullsize_content_view(true)
     };
+    #[cfg(windows)]
+    let builder = if editor {
+        let coords = std::env::args()
+            .skip(3)
+            .filter_map(|a| a.parse::<i32>().ok())
+            .collect::<Vec<_>>();
+        let size = LogicalSize::new(480., 565.);
+        let builder = builder
+            .with_inner_size(size)
+            .with_min_inner_size(size)
+            .with_resizable(false)
+            .with_always_on_top(true);
+        if let [x, y] = coords.as_slice() {
+            builder.with_position(tao::dpi::PhysicalPosition::new(*x, *y))
+        } else {
+            builder
+        }
+    } else {
+        builder
+    };
     let window = builder.build(&events)?;
     let proxy = events.create_proxy();
-    let mut context = wry::WebContext::new(Some(super::directory()?.join(if sync {
+    let mut context = wry::WebContext::new(Some(super::directory()?.join(if editor {
+        "editor-webview"
+    } else if sync {
         "sync-webview"
     } else {
         "webview"
@@ -213,7 +247,16 @@ pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error
         } else {
             "window.japanese=false"
         })
-        .with_html(if sync {
+        .with_html(if editor {
+            #[cfg(windows)]
+            {
+                include_str!("editor.html")
+            }
+            #[cfg(not(windows))]
+            {
+                unreachable!()
+            }
+        } else if sync {
             include_str!("../../device_sync/status.html")
         } else {
             include_str!("window.html")
@@ -225,11 +268,7 @@ pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error
         .build(&window)?;
     let proxy = events.create_proxy();
     std::thread::spawn(move || {
-        for line in io::stdin()
-            .lock()
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
+        for line in io::stdin().lock().lines().map_while(std::result::Result::ok) {
             if let Ok(v) = serde_json::from_str(&line) {
                 if proxy.send_event(Message::Parent(v)).is_err() {
                     return;
@@ -239,13 +278,33 @@ pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error
         let _ = proxy.send_event(Message::Close);
     });
     let mut cards = Cards {
-        parts: if sync {
+        parts: if sync || editor {
             Default::default()
         } else {
             super::super::load_part_catalog()
         },
         images: HashMap::new(),
     };
+    #[cfg(windows)]
+    let thumbnails = editor.then(|| {
+        // Decoding a background must not block panel events or the parent's pipe.
+        let proxy = events.create_proxy();
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut sent = std::collections::HashSet::new();
+            for id in rx {
+                if sent.insert(id.clone())
+                    && let Some(src) = editor_image(&id)
+                {
+                    let image = json!({"thumbnail": id, "src": src});
+                    if proxy.send_event(Message::Parent(image)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        tx
+    });
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let response: Result<Value> = match event {
@@ -260,15 +319,28 @@ pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error
             Event::UserEvent(Message::Parent(v)) if v["focus"] == true => {
                 window.set_minimized(false);
                 window.set_focus();
-                if sync {
+                if sync || editor {
                     Ok(Value::Null)
                 } else {
                     cards.snapshot()
                 }
             }
             Event::UserEvent(Message::Parent(v)) if v["switched"] == true => cards.snapshot(),
+            #[cfg(windows)]
+            Event::UserEvent(Message::Parent(v)) if editor => {
+                if let (Some(tx), Some(page)) = (&thumbnails, v["cards"].as_array()) {
+                    for id in page
+                        .iter()
+                        .filter_map(|card| card["id"].as_str())
+                        .filter(|id| !id.is_empty())
+                    {
+                        let _ = tx.send(id.to_owned());
+                    }
+                }
+                Ok(v)
+            }
             Event::UserEvent(Message::Parent(v)) => Ok(v),
-            Event::UserEvent(Message::Ui(s)) if sync => {
+            Event::UserEvent(Message::Ui(s)) if sync || editor => {
                 writeln!(io::stdout().lock(), "{s}").map(|_| Value::Null)
             }
             Event::UserEvent(Message::Ui(s)) => serde_json::from_str(&s)
@@ -281,4 +353,21 @@ pub fn run(lang: &str, sync: bool) -> std::result::Result<(), Box<dyn std::error
             let _ = web.evaluate_script(&format!("window.updateLibrary({value})"));
         }
     })
+}
+
+#[cfg(windows)]
+fn editor_image(id: &str) -> Option<String> {
+    use crate::vivarium::{backdrops, edit, editor, layout};
+    // The child only decodes thumbnails for the visible page, once per session.
+    let image = if let Some(bg) = backdrops::ALL.iter().find(|bg| bg.id == id) {
+        image::load_from_memory(bg.jpeg?)
+            .ok()?
+            .resize_to_fill(408, 272, image::imageops::FilterType::Triangle)
+            .to_rgba8()
+    } else {
+        let front = edit::facade(id);
+        let parts = layout::load_parts(|part| part == id || Some(part) == front);
+        editor::art(&parts, id)?
+    };
+    super::png_url(&image, image.width(), image.height()).ok()
 }

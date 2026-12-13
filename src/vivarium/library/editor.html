@@ -1,0 +1,597 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(white, #272727);
+        --ink: light-dark(#191b19, #f6f6f6);
+        --tile: light-dark(#ededed, #404040);
+        --green: #405f4c;
+        --accent: light-dark(var(--green), #9fcbb1);
+        --muted: light-dark(#717171, #cecece);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          500 13px/1.45 "Segoe UI",
+          "Yu Gothic UI",
+          sans-serif;
+        user-select: none;
+      }
+      main {
+        position: relative;
+        max-width: 480px;
+        margin: auto;
+        height: 565px;
+        padding: 18px 16px 10px;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+        color: inherit;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+      button,
+      select {
+        border: 0;
+        background: var(--tile);
+        border-radius: 6px;
+        height: 25px;
+        padding: 0 8px;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      button:disabled {
+        opacity: 0.44;
+        cursor: default;
+      }
+      button:not(:disabled):hover,
+      select:hover {
+        filter: brightness(0.94);
+      }
+      button:active {
+        filter: brightness(0.87);
+      }
+      .primary,
+      [aria-pressed="true"] {
+        color: white;
+        background: var(--green);
+      }
+      .segment {
+        display: flex;
+        align-items: stretch;
+        background: var(--tile);
+        border-radius: 6px;
+        height: 25px;
+      }
+      .segment button {
+        flex: 1;
+        white-space: nowrap;
+        font-weight: 600;
+        position: relative;
+      }
+      .segment
+        button[aria-pressed="false"]
+        + button[aria-pressed="false"]:before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 5px;
+        height: 15px;
+        border-left: 1px solid #9996;
+      }
+      #tabs {
+        margin: 0 8px;
+      }
+      .toolbar {
+        margin: 14px 2px 10px;
+        height: 25px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .toolbar > label {
+        min-width: 115px;
+        font-weight: 500;
+      }
+      select {
+        width: 177px;
+        height: 25px;
+      }
+      .pager {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 119px;
+        font-variant-numeric: tabular-nums;
+      }
+      .pager button {
+        width: 35px;
+        font-size: 19px;
+        line-height: 20px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .grid:not(.background) {
+        grid-template-rows: 123px 123px;
+      }
+      .card {
+        height: 123px;
+        padding: 3px 8px 4px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        font-size: 11.5px;
+        line-height: 15px;
+        text-align: left;
+        align-items: stretch;
+      }
+      .card span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .card img,
+      .checker {
+        display: block;
+        height: 84px;
+        width: 100%;
+        object-fit: contain;
+        margin-bottom: 2px;
+        flex: none;
+      }
+      .background {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .background .card {
+        height: 168px;
+      }
+      .background img,
+      .checker {
+        height: auto;
+        aspect-ratio: 3/2;
+        margin-bottom: 5px;
+      }
+      .checker {
+        background: repeating-conic-gradient(#ddd 0 25%, #f0f0f0 0 50%) 0 0/16px
+          16px;
+      }
+      .size {
+        height: 25px;
+        margin: 4px 2px 0;
+        font-weight: 600;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        grid-template-rows: 20px 23px;
+        height: 46px;
+        margin: 0 2px;
+      }
+      .paired {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+      }
+      .beam {
+        position: relative;
+      }
+      .beam-presets {
+        position: absolute;
+        display: flex;
+        gap: 4px;
+        left: 117px;
+        top: -2px;
+      }
+      .beam-presets button {
+        width: 78px;
+        height: 24px;
+      }
+      output {
+        font-variant-numeric: tabular-nums;
+        width: 70px;
+        text-align: left;
+      }
+      input[type="range"]::-webkit-slider-runnable-track {
+        height: 6px;
+        border-radius: 4px;
+        background: linear-gradient(
+          to right,
+          var(--accent) var(--fill),
+          var(--tile) var(--fill)
+        );
+      }
+      input[type="range"]::-webkit-slider-thumb {
+        appearance: none;
+        width: 20px;
+        height: 15px;
+        border-radius: 12px;
+        background: white;
+        box-shadow: 0 1px 5px #0003;
+        margin-top: -5px;
+      }
+      input[type="range"] {
+        appearance: none;
+        background: transparent;
+        margin: 0;
+        width: 100%;
+        height: 20px;
+        grid-column: 1/-1;
+      }
+      .actions,
+      .pool {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 2px;
+      }
+      .actions label {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 136px;
+        justify-content: space-between;
+      }
+      input[role="switch"] {
+        appearance: none;
+        position: relative;
+        width: 46px;
+        height: 22px;
+        border-radius: 20px;
+        background: #9999;
+        margin: 0;
+      }
+      input[role="switch"]:checked {
+        background: #007aff;
+      }
+      input[role="switch"]:after {
+        content: "";
+        position: absolute;
+        background: white;
+        box-shadow: 0 1px 2px #0003;
+        border-radius: 12px;
+        width: 24px;
+        height: 18px;
+        top: 2px;
+        left: 2px;
+      }
+      input[role="switch"]:checked:after {
+        left: 20px;
+      }
+      .actions {
+        margin-top: -3px;
+      }
+      .actions button {
+        min-width: 152px;
+      }
+      .water {
+        padding-top: 24px;
+      }
+      .water .row {
+        margin-bottom: 26px;
+      }
+      .pool {
+        margin-top: 19px;
+        gap: 32px;
+      }
+      .pool > span {
+        width: 115px;
+      }
+      .pool .segment {
+        width: 156px;
+      }
+      #status {
+        position: absolute;
+        bottom: 40px;
+        left: 17px;
+        right: 17px;
+        font-size: 12.5px;
+        line-height: 16px;
+        overflow-wrap: anywhere;
+        max-height: 40px;
+        overflow: auto;
+      }
+      .error {
+        color: light-dark(#9d2725, #ffb1a9);
+      }
+      footer {
+        position: absolute;
+        bottom: 10px;
+        right: 16px;
+        display: flex;
+        gap: 8px;
+      }
+      footer button {
+        min-width: 96px;
+        font-weight: 600;
+      }
+      footer .primary {
+        min-width: 82px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav id="tabs" class="segment"></nav>
+      <section></section>
+      <div id="status" role="status"></div>
+      <footer></footer>
+    </main>
+    <script>
+      "use strict";
+      const ja = window.japanese,
+        t = (a, b) => (ja ? a : b),
+        q = (s) => document.querySelector(s);
+      document.documentElement.lang = ja ? "ja" : "en";
+      const send = (tag, value = 0) =>
+        window.ipc.postMessage(JSON.stringify({ tag, value: Number(value) }));
+      const images = new Map();
+      function node(parent, tag, text = "", cls = "") {
+        const el = document.createElement(tag);
+        el.className = cls;
+        el.textContent = text;
+        parent.append(el);
+        return el;
+      }
+      function button(parent, title, action, active) {
+        const b = node(parent, "button", title);
+        b.onclick = action;
+        if (active !== undefined)
+          b.setAttribute("aria-pressed", String(active));
+        return b;
+      }
+      function segment(parent, items, current, tag) {
+        parent.replaceChildren();
+        items.forEach((title, n) =>
+          button(parent, title, () => send(tag, n), current === n),
+        );
+      }
+      function page(bar, v, bg) {
+        if (v.pages <= 1) return;
+        const p = node(bar, "div", "", "pager");
+        const left = button(p, "‹", () => send(bg ? 13 : 11));
+        left.disabled = v.page === 0;
+        left.setAttribute("aria-label", t("前のページ", "Previous page"));
+        node(p, "span", v.page + 1 + "/" + v.pages);
+        const right = button(p, "›", () => send(bg ? 14 : 12));
+        right.disabled = v.page + 1 >= v.pages;
+        right.setAttribute("aria-label", t("次のページ", "Next page"));
+      }
+      let sliding = false,
+        lastView;
+      function range(parent, title, tag, val, min, max, unit) {
+        const row = node(parent, "label", "", "row");
+        node(row, "span", title);
+        const out = node(row, "output");
+        const input = node(row, "input");
+        input.type = "range";
+        input.min = min;
+        input.max = max;
+        input.step = unit === "cm" ? 0.1 : 1;
+        input.value = val;
+        const read = () => {
+          input.style.setProperty(
+            "--fill",
+            ((Number(input.value) - min) / (max - min)) * 100 + "%",
+          );
+          out.value =
+            Number(input.value).toFixed(unit === "cm" ? 1 : 0) +
+            (unit === "cm" ? " " : "") +
+            unit;
+        };
+        read();
+        input.onpointerdown = () => (sliding = true);
+        input.oninput = () => {
+          read();
+          send(tag, input.value);
+        };
+        input.setAttribute("aria-label", title);
+      }
+      window.addEventListener("pointerup", () => {
+        if (sliding) {
+          sliding = false;
+          send(0);
+        }
+      });
+      window.addEventListener("pointercancel", () => {
+        sliding = false;
+        send(0);
+      });
+      function picker(body, v) {
+        const bg = v.tab === 2,
+          bar = node(body, "div", "", "toolbar");
+        const title = node(
+          bar,
+          "label",
+          bg
+            ? t("背景を選ぶ", "Choose a background")
+            : t("素材を選ぶ", "Choose a prop"),
+        );
+        if (!bg) {
+          const sel = node(bar, "select");
+          title.htmlFor = sel.id = "category";
+          v.categories.forEach((name) => node(sel, "option", name));
+          sel.selectedIndex = v.category;
+          sel.onchange = () => send(10, sel.selectedIndex);
+        }
+        page(bar, v, bg);
+        const grid = node(body, "div", "", bg ? "grid background" : "grid");
+        for (const c of v.cards) {
+          const b = button(grid, "", () => send(c.tag), c.active);
+          b.className = "card";
+          b.title = c.name;
+          if (c.id) {
+            const img = node(b, "img");
+            img.alt = "";
+            img.dataset.id = c.id;
+            if (images.has(c.id)) img.src = images.get(c.id);
+          } else node(b, "div", "", "checker");
+          node(b, "span", c.name);
+          if (c.width) node(b, "span", c.width);
+        }
+        if (!bg && v.selection) {
+          const s = v.selection;
+          node(body, "div", s.size, "size");
+          const transforms =
+            s.beam == null ? body : node(body, "div", "", "paired");
+          range(transforms, t("倍率", "Scale"), 30, s.scale, 50, 150, "%");
+          range(transforms, t("角度", "Angle"), 31, s.angle, -180, 180, "°");
+          if (s.beam != null) {
+            const beam = node(body, "div", "", "beam");
+            range(
+              beam,
+              t("光の広がり", "Beam spread"),
+              34,
+              s.beam,
+              10,
+              90,
+              "°",
+            );
+            const presets = node(beam, "div", "", "beam-presets");
+            [
+              t("集光", "Spot"),
+              t("標準", "Standard"),
+              t("拡散", "Flood"),
+            ].forEach((name, i) => button(presets, name, () => send(35 + i)));
+          }
+          const a = node(body, "div", "", "actions"),
+            label = node(a, "label", t("左右反転", "Flip horizontally"));
+          const flip = node(label, "input");
+          flip.type = "checkbox";
+          flip.setAttribute("role", "switch");
+          flip.checked = s.flip;
+          flip.onchange = () => send(33, flip.checked);
+          button(a, t("選択した素材を削除", "Remove selected prop"), () =>
+            send(32),
+          );
+        }
+      }
+      function terrain(body, v) {
+        const w = node(body, "div", "", "water"),
+          s = v.terrain;
+        if (!s) {
+          node(
+            w,
+            "p",
+            t(
+              "水域と岸は「浅瀬・陸場」で編集できます。",
+              "Water and terrain are available in the pond habitat.",
+            ),
+          );
+          return;
+        }
+        [
+          [t("水位", "Water level"), 3, 16],
+          [t("砂の厚さ", "Sand thickness"), 1, 5],
+          [
+            t("水場側の端から岸まで", "Bank start from pool end"),
+            0,
+            s.maxStart,
+          ],
+          [t("岸の高低差", "Bank rise"), 4, 15],
+        ].forEach(([label, lo, hi], i) =>
+          range(w, label, 20 + i, s.values[i], lo, hi, "cm"),
+        );
+        node(
+          w,
+          "div",
+          t(
+            "水位はガラス底からの高さです。",
+            "Water level is measured from the glass bottom.",
+          ),
+        );
+        const p = node(w, "div", "", "pool");
+        node(p, "span", t("水場の位置", "Pool side"));
+        segment(
+          node(p, "div", "", "segment"),
+          [t("左", "Left"), t("右", "Right")],
+          Number(s.right),
+          24,
+        );
+      }
+      window.updateLibrary = (v) => {
+        if (v.thumbnail) {
+          images.set(v.thumbnail, v.src);
+          for (const img of document.querySelectorAll(".card img")) {
+            if (img.dataset.id === v.thumbnail) img.src = v.src;
+          }
+          return;
+        }
+        if (v.tab === undefined) return;
+        lastView = v;
+        const status = q("#status");
+        status.className = v.error ? "error" : "";
+        status.textContent =
+          v.error ||
+          (v.armed
+            ? t(
+                "ケージ内の置きたい位置をクリック",
+                "Click in the vivarium to place the prop",
+              )
+            : v.tab === 0
+              ? t(
+                  "配置済みの素材はドラッグで移動できます。",
+                  "Drag a placed prop to move it.",
+                )
+              : "");
+        status.title = status.textContent;
+        if (sliding) {
+          if (q(".size") && v.selection)
+            q(".size").textContent = v.selection.size;
+          return;
+        }
+        const focus = document.activeElement.getAttribute("aria-label");
+        segment(
+          q("#tabs"),
+          [
+            t("素材", "Props"),
+            t("水・地面", "Water & ground"),
+            t("背景", "Background"),
+          ],
+          v.tab,
+          1,
+        );
+        const body = q("section");
+        body.replaceChildren();
+        if (v.tab === 1) terrain(body, v);
+        else picker(body, v);
+        if (focus)
+          Array.from(body.querySelectorAll("input"))
+            .find((i) => i.getAttribute("aria-label") === focus)
+            ?.focus();
+      };
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") send(40);
+        if (e.key === "Delete" && lastView?.tab === 0 && lastView.selection)
+          send(32);
+      });
+      button(q("footer"), t("キャンセル", "Cancel"), () => send(40));
+      button(q("footer"), t("確定", "Apply"), () => send(41)).className =
+        "primary";
+      send(0);
+    </script>
+  </body>
+</html>

@@ -352,6 +352,30 @@ fn interrupted_import_replays_without_duplicates_or_overwriting_later_edits() {
 }
 
 #[test]
+fn synced_beams_accept_old_layouts_and_reject_invalid_angles() {
+    use super::cages::SavedCage;
+    let layout: vivarium::AssemblyConfig = toml::from_str(Habitat::Pond.builtin()).unwrap();
+    let mut ids: BTreeSet<_> = layout.instances.iter().map(|i| i.part.clone()).collect();
+    ids.extend(layout.substrate.clone());
+    let index = layout.instances.iter().position(|i| i.part == "basking_lamp").unwrap();
+    let mut v = json!(SavedCage {
+        name: None, habitat: Habitat::Pond, width: 1280, height: 480,
+        back: BackConfig::default(), layout,
+    });
+    assert!(v["layout"]["instances"][index].get("beam_deg").is_none());
+    let parse = |v: &Value| SavedCage::parse(v, &ids).map(|c| c.layout.instances[index].beam_deg);
+    assert_eq!(parse(&v).unwrap(), 50);
+    for degrees in [10, 24, 68, 90] {
+        v["layout"]["instances"][index]["beam_deg"] = json!(degrees);
+        assert_eq!(parse(&v).unwrap(), degrees);
+    }
+    for invalid in [9, 91, 180] {
+        v["layout"]["instances"][index]["beam_deg"] = json!(invalid);
+        assert!(parse(&v).is_err());
+    }
+}
+
+#[test]
 fn unknown_assets_and_absent_revisions_preserve_saved_cages() {
     use super::{exchange, format::Revision, reconcile::Request};
     let temp = std::env::temp_dir().join(Uuid::new_v4().to_string());
