@@ -32,7 +32,6 @@ impl LibraryWindow {
     pub(crate) fn open_editor(&mut self, lang: &str, x: i32, y: i32) -> Result<()> {
         self.launch(lang, "--vivarium-editor", &[x.to_string(), y.to_string()])
     }
-    #[cfg(windows)]
     pub(crate) fn running(&mut self) -> bool {
         self.child
             .as_mut()

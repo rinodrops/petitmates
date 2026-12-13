@@ -61,19 +61,13 @@ darwin-run: _settings-icons
 darwin-sign-arm64: darwin-build-arm64
     just _require-cert
     xattr -cr "dist/darwin-arm64/{{app_name}}.app"
-    codesign --deep --force --options runtime \
-        --entitlements assets/darwin/entitlements.plist \
-        --sign "${APPLE_DEVELOPER_CERTIFICATE_NAME}" \
-        "dist/darwin-arm64/{{app_name}}.app"
+    python3 scripts/desktop_update.py sign darwin-arm64 "dist/darwin-arm64/{{app_name}}.app"
     @echo "Signed: dist/darwin-arm64/{{app_name}}.app"
 
 darwin-sign-x86_64: darwin-build-x86_64
     just _require-cert
     xattr -cr "dist/darwin-x86_64/{{app_name}}.app"
-    codesign --deep --force --options runtime \
-        --entitlements assets/darwin/entitlements.plist \
-        --sign "${APPLE_DEVELOPER_CERTIFICATE_NAME}" \
-        "dist/darwin-x86_64/{{app_name}}.app"
+    python3 scripts/desktop_update.py sign darwin-x86_64 "dist/darwin-x86_64/{{app_name}}.app"
     @echo "Signed: dist/darwin-x86_64/{{app_name}}.app"
 
 darwin-notarize-arm64: darwin-sign-arm64
@@ -90,6 +84,8 @@ darwin-notarize-arm64: darwin-sign-arm64
         --team-id   "${APPLE_DEVELOPER_TEAM_ID}" \
         --wait
     xcrun stapler staple "dist/{{pkg_name}}-v{{version}}-darwin-arm64.dmg"
+    xcrun stapler staple "dist/darwin-arm64/{{app_name}}.app"
+    xcrun stapler validate "dist/darwin-arm64/{{app_name}}.app"
     echo "Notarized and stapled: dist/{{pkg_name}}-v{{version}}-darwin-arm64.dmg"
 
 darwin-notarize-x86_64: darwin-sign-x86_64
@@ -106,6 +102,8 @@ darwin-notarize-x86_64: darwin-sign-x86_64
         --team-id   "${APPLE_DEVELOPER_TEAM_ID}" \
         --wait
     xcrun stapler staple "dist/{{pkg_name}}-v{{version}}-darwin-x86_64.dmg"
+    xcrun stapler staple "dist/darwin-x86_64/{{app_name}}.app"
+    xcrun stapler validate "dist/darwin-x86_64/{{app_name}}.app"
     echo "Notarized and stapled: dist/{{pkg_name}}-v{{version}}-darwin-x86_64.dmg"
 
 # Unsigned DMG for layout testing only (Gatekeeper blocks unsigned apps).
@@ -129,14 +127,16 @@ darwin-zip-arm64: darwin-notarize-arm64
         "dist/darwin-arm64/{{app_name}}.app" \
         "dist/{{pkg_name}}-v{{version}}-darwin-arm64.zip"
     @echo "Package: dist/{{pkg_name}}-v{{version}}-darwin-arm64.zip"
+    python3 scripts/desktop_update.py publish darwin-arm64 "{{version}}"
 
 darwin-zip-x86_64: darwin-notarize-x86_64
     ditto -c -k --keepParent \
         "dist/darwin-x86_64/{{app_name}}.app" \
         "dist/{{pkg_name}}-v{{version}}-darwin-x86_64.zip"
     @echo "Package: dist/{{pkg_name}}-v{{version}}-darwin-x86_64.zip"
+    python3 scripts/desktop_update.py publish darwin-x86_64 "{{version}}"
 
-darwin-release: darwin-notarize-arm64 darwin-notarize-x86_64
+darwin-release: darwin-zip-arm64 darwin-zip-x86_64
 
 [macos]
 install: darwin-build-arm64
@@ -161,7 +161,14 @@ win-zip-x86_64: win-build-x86_64 (_win-zip "x86_64")
 win-zip-arm64: win-build-arm64 (_win-zip "arm64")
 
 # Each release runner packages the target supported by its local toolchain.
-win-release: win-zip
+win-release: win-build (_win-publish win_arch)
+
+win-release-x86_64: win-build-x86_64 (_win-publish "x86_64")
+
+win-release-arm64: win-build-arm64 (_win-publish "arm64")
+
+_win-publish arch:
+    {{win_python}} scripts/desktop_update.py publish windows-{{arch}} "{{version}}"
 
 win-test-arm64: win-build-arm64
     cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates
@@ -205,6 +212,7 @@ _darwin-bundle arch rust_target:
     just _copy-assets "dist/{{arch}}/{{app_name}}.app/Contents/Resources"
     just _plist "dist/{{arch}}/{{app_name}}.app/Contents"
     just _icns "dist/{{arch}}/{{app_name}}.app/Contents/Resources/AppIcon.icns"
+    python3 scripts/desktop_update.py bundle "{{arch}}" "dist/{{arch}}/{{app_name}}.app"
     just _adhoc-sign "dist/{{arch}}/{{app_name}}.app"
 
 _copy-assets res_dir:

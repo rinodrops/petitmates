@@ -104,7 +104,9 @@ fn main() {
     let ico_path = out.join("pm_appicon.ico");
     let rc_path  = out.join("pm_resource.rc");
 
-    write_icon(&base.join("appicon.png"), &ico_path).expect("Failed to generate Windows icon");
+    let badge = out.join("pm_update.ico");
+    write_icon(&base.join("appicon.png"), &badge, true).expect("Failed to generate update icon");
+    write_icon(&base.join("appicon.png"), &ico_path, false).expect("Failed to generate Windows icon");
 
     // All three resource IDs point to the same appicon so that the
     // application icon is consistent at every size.
@@ -117,10 +119,12 @@ fn main() {
         "#pragma code_page(65001)\n\
          1 ICON {0:?}\n\
          2 ICON {0:?}\n\
+         4 ICON {2:?}\n\
          3 ICON {0:?}\n\
          1 24 {1:?}\n",
         ico_path.display().to_string(),
         manifest.display().to_string(),
+        badge.display().to_string(),
     );
     std::fs::write(&rc_path, rc_src).unwrap();
 
@@ -132,14 +136,25 @@ fn main() {
 }
 
 /// Generate matching Explorer and tray sizes directly from the original artwork.
-fn write_icon(source: &Path, dest: &Path) -> image::ImageResult<()> {
+fn write_icon(source: &Path, dest: &Path, badge: bool) -> image::ImageResult<()> {
     use image::codecs::ico::{IcoEncoder, IcoFrame};
     use image::imageops::FilterType;
 
     let icon = image::open(source)?;
     let mut frames = Vec::new();
     for size in [256, 128, 64, 48, 32, 16] {
-        let pixels = icon.resize_exact(size, size, FilterType::Lanczos3).into_rgba8();
+        let mut pixels = icon.resize_exact(size, size, FilterType::Lanczos3).into_rgba8();
+        if badge {
+            for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+                let dx = ((x as f32 + 0.5) / size as f32 - 0.75).abs();
+                let dy = (y as f32 + 0.5) / size as f32 - 0.25;
+                if dx * dx + dy * dy <= 0.25 * 0.25 {
+                    let arrow = (dx < 0.052 && (-0.12..0.16).contains(&dy))
+                        || (dx < 0.17 && (dy + 0.13 - dx).abs() < 0.06);
+                    *pixel = image::Rgba(if arrow { [255; 4] } else { [20, 99, 203, 255] });
+                }
+            }
+        }
         frames.push(IcoFrame::as_png(&pixels, size, size, image::ExtendedColorType::Rgba8)?);
     }
     IcoEncoder::new(std::fs::File::create(dest)?).encode_images(&frames)

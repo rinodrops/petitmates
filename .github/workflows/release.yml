@@ -11,6 +11,9 @@ on:
         type: boolean
         default: false
 
+env:
+  PM_UPDATE_PUBLIC_KEY: ${{ vars.PM_UPDATE_PUBLIC_KEY }}
+
 jobs:
   macos:
     if: ${{ !inputs.windows_only }}
@@ -46,6 +49,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/dmgbuild-venv"
           "$RUNNER_TEMP/dmgbuild-venv/bin/python" -m pip install dmgbuild
+          "$RUNNER_TEMP/dmgbuild-venv/bin/python" -m pip install "cryptography>=42"
           echo "$RUNNER_TEMP/dmgbuild-venv/bin" >> "$GITHUB_PATH"
 
       - name: Import code signing certificate
@@ -92,13 +96,20 @@ jobs:
 
       - name: Build and notarize (${{ matrix.arch }})
         working-directory: petitmates
-        run: just darwin-notarize-${{ matrix.arch }}
+        run: just darwin-zip-${{ matrix.arch }}
+        env:
+          PM_UPDATE_PRIVATE_KEY: ${{ secrets.PM_UPDATE_PRIVATE_KEY }}
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
-          path: petitmates/dist/Petit-Mates-v*-darwin-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          path: |
+            petitmates/dist/Petit-Mates-v*-darwin-${{ matrix.arch }}.dmg
+            petitmates/dist/Petit-Mates-v*-darwin-${{ matrix.arch }}.zip
+            petitmates/dist/update-darwin-${{ matrix.arch }}.json
+            petitmates/dist/appcast-darwin-${{ matrix.arch }}.xml
 
   windows:
     strategy:
@@ -148,9 +159,29 @@ jobs:
           key: cargo-windows-${{ matrix.arch }}-${{ hashFiles('petitmates/Cargo.lock') }}
           restore-keys: cargo-windows-${{ matrix.arch }}-
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install update tools
+        run: |
+          python -m pip install "cryptography>=42"
+          dotnet tool install --global vpk --version 1.3.39-g8d2844f
+
+      - name: Use an isolated test key for manual Windows runs
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: petitmates
+        run: python scripts/desktop_update.py test-key
+
       - name: Build Windows package
         working-directory: petitmates
-        run: just win-zip-${{ matrix.arch }}
+        run: just win-release-${{ matrix.arch }}
+        env:
+          PM_UPDATE_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.PM_UPDATE_PRIVATE_KEY || env.PM_UPDATE_TEST_KEY }}
 
       - name: Test native Windows build
         if: matrix.arch == 'arm64'
@@ -162,7 +193,10 @@ jobs:
         with:
           name: windows-${{ matrix.arch }}
           if-no-files-found: error
-          path: petitmates/dist/Petit-Mates-v*-windows-${{ matrix.arch }}.zip
+          path: |
+            petitmates/dist/Petit-Mates-v*-windows-${{ matrix.arch }}.zip
+            petitmates/dist/*-full.nupkg
+            petitmates/dist/update-windows-${{ matrix.arch }}.json
 
   release:
     if: startsWith(github.ref, 'refs/tags/')

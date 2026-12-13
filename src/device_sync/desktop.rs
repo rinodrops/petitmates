@@ -175,6 +175,10 @@ pub(crate) struct Desktop {
     settings_was_open: bool,
 }
 impl Desktop {
+    pub(crate) fn update_blocked(&mut self) -> bool {
+        self.pending.is_some() || self.window.running() || user_config::settings_open()
+    }
+
     pub fn open_settings(&mut self, lang: &str) {
         if !user_config::settings_open() {
             self.host = Host::new()
