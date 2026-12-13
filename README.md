@@ -128,7 +128,7 @@ Drop anywhere — onto a window edge, a wall, or the desktop floor — and the c
 
 Move your cursor over a character and it fades to 25% opacity, letting you interact with whatever is behind it.
 
-Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the vivarium. An open hand and a white outline identify the pet. As you drag, the hand closes, the outline turns cyan and a ring appears under the pet’s feet. Drag through the glass to move that pet between Free Roam and the vivarium. A marker inside the vivarium shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The vivarium stays open when its last pet leaves.
+Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the vivarium. A white outline identifies the pet. As you drag, the outline turns cyan and a ring appears under the pet’s feet. On macOS, the pointer may stay an arrow while another app is active. Drag through the glass to move that pet between Free Roam and the vivarium. A marker inside the vivarium shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The vivarium stays open when its last pet leaves.
 
 On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level vivarium to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse.
 
@@ -165,7 +165,7 @@ Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pau
 
 In **Settings → Display → Vivarium Zoom**, drag the value or type a multiplier from 0.25× to 2× (25–200%). The default is 0.5× (50%). Zoom scales the glass, props, and residents together on this device. It preserves the saved dimensions, walking surfaces, and Free Roam pet size. Hiding the vivarium pauses its residents until you show it again.
 
-The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize.
+The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. White lines indicate which edges will move. Release to save or press Esc to cancel the resize.
 
 Select a basking lamp in the vivarium to adjust **Beam spread**. Drag the slider from 10° to 90°, or choose **Spot** (10°), **Standard** (50°), or **Flood** (90°). Narrow beams look brighter at the center. **Apply** saves the angle with the lamp. Existing lamps start at 50°. Beam spread only affects the light you see. Pets keep their usual basking spots.
 
@@ -234,6 +234,17 @@ leopard_gecko_params.toml    ← optional override
 If no override file is present, built-in defaults derived from personality are used.
 
 ## Release Notes
+
+### v2.0.0
+
+**Vivarium** gives your pets a glass habitat alongside Free Roam on macOS and Windows 11. Open **Vivarium → Vivarium Library…** from the menu bar or system tray to try one of three layouts. In **Pond and basking bank**, watch a turtle surface for air and climb out to bask while a bearded dragon explores the dry bank.
+
+- **Move a pet through the glass.** Hold **⌘** on macOS or **Ctrl** on Windows and drag a pet into or out of the vivarium. A white outline identifies the pet, and a ring appears under its feet as you drag. Right-click with the same key for that pet’s menu.
+- **Design a habitat.** Choose **Edit Vivarium…** to place, rotate, flip, and scale props. Adjust the water level, shape the bank, choose a background, or change the spread of a basking lamp. When you apply changes, Petit Mates checks that the residents can still get around.
+- **Save more than one vivarium.** Create or copy layouts, filter them by width, and reorder them. Switching layouts keeps residents inside and leaves pets in Free Roam on the desktop.
+- **Choose where pets start.** In **Settings → Display**, turn on **Restore last placement** to remember which pets were inside at quit. For a desktop-only start, turn off **Show Vivarium at startup**.
+- **Sync across devices.** Use a dedicated folder shared through a file sync service to exchange saved vivariums and named pet profiles between Macs and Windows PCs. Each device keeps its own active vivarium, zoom, and pet placement.
+- **Adjust the view.** Vivarium Zoom ranges from 25% to 200% without changing saved dimensions. On Windows, pets, speech bubbles, and the vivarium follow the display scale as you move between monitors.
 
 ### v1.2.0
 
