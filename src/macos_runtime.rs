@@ -132,6 +132,8 @@ struct CharState {
     last_rendered: Option<RenderedState>,
     light: DragLight,
     drag_moved: bool,
+    /// An airborne release plays its reaction on first contact.
+    pending_drop: bool,
     landing: bool,
     /// Present when the character is in `PhysicsWorld::Water`; `None` on land.
     aquatic: Option<crate::behavior::AquaticState>,
@@ -1136,14 +1138,14 @@ fn handle_left_up(app: &mut AppState) -> bool {
     let cfg = app.chars[drag_idx].config.lock().unwrap().current.clone();
     let ch = &mut app.chars[drag_idx];
 
-    let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-    let (fw, fh) = ch.assets.image(&sr.name, sr.mirror)
-        .map(|img| { let sz = unsafe { img.size() }; (sz.width, sz.height) })
-        .unwrap_or((150.0, 150.0));
+    // Use the same visible pose as the drag preview, excluding the glow.
+    let size = ch.sprite_frame().size;
+    let (fw, fh) = (size.width, size.height);
     let foot_x = ch.char_pos.0 + fw / 2.0;
     let foot_y = ch.char_pos.1 + fh;
 
     let new_surface = macos_wm::find_drop_surface(foot_x, foot_y, &wins, &si);
+    ch.pending_drop = new_surface.is_none();
     match new_surface {
         Some(surf) => {
             let ctx = BehaviorContext {
@@ -1168,10 +1170,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
             let snap_y = match &surf {
                 Surface::WindowTop { win_id, .. } =>
                     macos_wm::find_win(*win_id, &wins).map(|w| w.y),
-                Surface::Desktop { .. } => {
-                    let si2 = macos_wm::screen_info_raw_full();
-                    Some(si2.floor_y())
-                }
+                Surface::Desktop { .. } => Some(si.floor_y()),
                 _ => None,
             };
             if let Some(surface_y) = snap_y {
@@ -1181,6 +1180,8 @@ fn handle_left_up(app: &mut AppState) -> bool {
             ch.anim_state = ch.behavior_engine.state_after_drop(new_anim);
         }
         None => {
+            let (w, h) = ch.assets.size("s-jump", false);
+            ch.char_pos = (foot_x - w / 2., foot_y - h);
             ch.surface = Surface::Airborne;
             ch.anim_state = State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 };
         }
@@ -1386,6 +1387,17 @@ fn present_vivarium(app: &mut AppState) {
         cancel_transfer(app);
     }
     if let Some(v) = app.vivarium.as_mut() {
+        if v.interact.is_none() && v.transfer.is_none() && app.editor.is_none()
+            && let Some(zoom) = crate::user_config::take_zoom()
+        {
+            // Keep the saved bottom-left corner fixed as the glass grows.
+            let origin = unsafe { v.panel.frame() }.origin;
+            v.cfg.display_scale = zoom;
+            set_preview_frame(v, (v.cfg.logical_w, v.cfg.logical_h), (origin.x, origin.y));
+            v.residents.cancel();
+            v.dirty = true;
+            v.layer_back = None;
+        }
         let backing = unsafe { v.panel.backingScaleFactor() }.max(1.0);
         if (v.cfg.backing_scale - backing).abs() > 0.01 {
             v.residents.cancel();
@@ -1651,6 +1663,7 @@ fn put_in_cage(app: &mut AppState, history: Option<&vivarium::startup::History>)
 
 fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.drag_origin = None;
+    ch.pending_drop = false;
     ch.drag_moved = false;
     ch.landing = false;
     ch.last_rendered = None;
@@ -1702,7 +1715,7 @@ fn let_all_out(app: &mut AppState, si: &ScreenInfo) {
 }
 
 fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
-    let Some(v) = &app.vivarium else { return };
+    let Some(v) = app.vivarium.as_ref().filter(|v| v.cfg.enabled) else { return };
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
     let cage = app.vivi_layout.cage(inner);
     let daylight = (7..18).contains(&chrono::Timelike::hour(&chrono::Local::now()));
@@ -2283,6 +2296,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         last_rendered: None,
         light: DragLight::Off,
         drag_moved: false,
+        pending_drop: false,
         landing: false,
         aquatic: None,
         menu_id: crate::vivarium::pet_menu::new_id(),
@@ -3213,7 +3227,11 @@ fn tick_char(
         let stand_anchor = ch.assets.anchor("s-stand").unwrap_or(Anchor { x: 0.0, y: 0.0 });
         ch.char_pos    = (li.foot_x - jump_size.0 / 2.0, li.surface_y - stand_size.1 + stand_anchor.y);
         ch.surface     = li.new_surface;
-        ch.anim_state  = new_anim;
+        ch.anim_state = if std::mem::take(&mut ch.pending_drop) {
+            ch.behavior_engine.state_after_drop(new_anim)
+        } else {
+            new_anim
+        };
     }
 
     // Compute surface_progress, at_edge, jump_target.

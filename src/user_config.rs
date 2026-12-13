@@ -6,7 +6,7 @@
 ///
 /// The file is auto-generated with defaults on first launch.
 /// Users can edit it manually, or via the settings window (**Settings…** in the menu).
-/// Saved Settings changes take effect when the settings window closes and the app restarts.
+/// Saved Settings changes take effect when the settings window closes and most require a restart.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -20,6 +20,13 @@ use serde::Deserialize;
 pub const RESTART_ENV: &str = "PETITMATES_RESTARTING";
 
 static SETTINGS_WATCHER_ACTIVE: Mutex<bool> = Mutex::new(false);
+// The watcher runs off the UI thread. Coalesce saves until the next idle cage frame.
+static PENDING_ZOOM: Mutex<Option<f64>> = Mutex::new(None);
+
+pub(crate) fn take_zoom() -> Option<f64> {
+    PENDING_ZOOM.lock().unwrap().take()
+}
+
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// `true` when this process was spawned to replace a settings-session exit (Windows).
@@ -690,29 +697,49 @@ pub fn launch_settings_ui(host_dir: Option<&std::path::Path>) {
     if start_watcher {
         std::thread::spawn(move || {
             let _ = child.wait();
-            let restart =
-                settings_require_restart(before.as_deref(), std::fs::read(&path).ok().as_deref());
+            let change = settings_change(before.as_deref(), std::fs::read(&path).ok().as_deref());
             *SETTINGS_WATCHER_ACTIVE.lock().unwrap() = false;
-            if restart {
-                restart_after_settings_closed();
+            match change {
+                SettingsChange::None => {}
+                SettingsChange::Zoom(scale) => *PENDING_ZOOM.lock().unwrap() = Some(scale),
+                SettingsChange::Restart => restart_after_settings_closed(),
             }
         });
     }
 }
 
-// A saved change needs a restart so active characters pick up the new settings.
 pub(crate) fn settings_open() -> bool {
     *SETTINGS_WATCHER_ACTIVE.lock().unwrap()
 }
 
-fn settings_require_restart(before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+#[derive(Debug, PartialEq)]
+enum SettingsChange {
+    None,
+    Zoom(f64),
+    Restart,
+}
+
+fn settings_change(before: Option<&[u8]>, after: Option<&[u8]>) -> SettingsChange {
     if before == after {
-        return false;
+        return SettingsChange::None;
     }
-    fn settings(bytes: Option<&[u8]>) -> Option<toml::Table> {
+    fn settings(bytes: Option<&[u8]>) -> Option<(toml::Table, f64)> {
         let mut table: toml::Table = toml::from_str(std::str::from_utf8(bytes?).ok()?).ok()?;
         table.remove("schema_version");
         table.remove("sync");
+        let mut zoom = crate::vivarium::DEFAULT_ZOOM;
+        if let Some(v) = table.get_mut("vivarium").and_then(toml::Value::as_table_mut) {
+            if let Some(value) = v.remove("display_scale") {
+                zoom = value.try_into::<f64>().ok()?;
+                if !zoom.is_finite() {
+                    return None;
+                }
+                zoom = zoom.clamp(crate::vivarium::MIN_ZOOM, crate::vivarium::MAX_ZOOM);
+            }
+            if v.is_empty() {
+                table.remove("vivarium");
+            }
+        }
         if let Some(pets) = table.get_mut("pets").and_then(toml::Value::as_table_mut) {
             for profiles in pets.iter_mut().filter_map(|(_, value)| value.as_array_mut()) {
                 for profile in profiles.iter_mut().filter_map(toml::Value::as_table_mut) {
@@ -720,11 +747,13 @@ fn settings_require_restart(before: Option<&[u8]>, after: Option<&[u8]>) -> bool
                 }
             }
         }
-        Some(table)
+        Some((table, zoom))
     }
     match (settings(before), settings(after)) {
-        (Some(before), Some(after)) => before != after,
-        _ => true,
+        (Some((a, old)), Some((b, new))) if a == b => {
+            if old == new { SettingsChange::None } else { SettingsChange::Zoom(new) }
+        }
+        _ => SettingsChange::Restart,
     }
 }
 
@@ -934,6 +963,40 @@ bearded_dragon = [{name="A"}, {name="B", id="legacy-0"}, {name="C", id="legacy-0
     }
 
     #[test]
+    fn zoom_control_matches_the_runtime_and_default_file() {
+        use crate::vivarium::{DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM};
+        let schema: toml::Value = toml::from_str(include_str!("../schema.toml")).unwrap();
+        let display = schema["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"].as_str() == Some("display"))
+            .unwrap();
+        let zoom = display["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"].as_str() == Some("vivarium.display_scale"))
+            .unwrap();
+        assert_eq!(zoom["min"].as_float(), Some(MIN_ZOOM));
+        assert_eq!(zoom["max"].as_float(), Some(MAX_ZOOM));
+        assert_eq!(zoom["initial"].as_float(), Some(DEFAULT_ZOOM));
+        let defaults: UserConfig = toml::from_str(DEFAULT_TOML).unwrap();
+        assert_eq!(defaults.vivarium.display_scale, DEFAULT_ZOOM);
+    }
+
+    #[test]
+    fn zoom_only_changes_keep_the_live_pets() {
+        let original = Some(b"[vivarium]\ndisplay_scale = 0.625".as_slice());
+        let zoom = Some(b"[vivarium]\ndisplay_scale = 1.25".as_slice());
+        let mixed = Some(b"[vivarium]\ndisplay_scale = 1.25\nenabled = false".as_slice());
+        assert_eq!(settings_change(original, original), SettingsChange::None);
+        assert_eq!(settings_change(original, zoom), SettingsChange::Zoom(1.25));
+        assert_eq!(settings_change(original, Some(b"")), SettingsChange::Zoom(0.5));
+        assert_eq!(settings_change(original, mixed), SettingsChange::Restart);
+    }
+
+    #[test]
     fn saved_profile_edits_restart_running_pets() {
         let before = Some(br#"[pets]
 bearded_dragon = [{name = "A", body_color = "original"}]
@@ -946,17 +1009,17 @@ bearded_dragon = [{name = "A", body_color = "original", id = "legacy-0"}]
 [pets]
 bearded_dragon = [{name = "A", body_color = "custom:230:80:90", id = "legacy-0"}]
 "#.as_slice());
-        assert!(!settings_require_restart(before, before));
-        assert!(!settings_require_restart(before, migrated));
-        assert!(settings_require_restart(migrated, edited));
+        assert_eq!(settings_change(before, before), SettingsChange::None);
+        assert_eq!(settings_change(before, migrated), SettingsChange::None);
+        assert_eq!(settings_change(migrated, edited), SettingsChange::Restart);
         let display = Some(b"[display]\nsprite_size = 200\n".as_slice());
-        assert!(settings_require_restart(before, display));
+        assert_eq!(settings_change(before, display), SettingsChange::Restart);
         let with_sync = [
             before.unwrap(),
             b"[sync]\nenabled=true\nfolder='/test/library'\n",
         ]
         .concat();
-        assert!(!settings_require_restart(before, Some(&with_sync)));
+        assert_eq!(settings_change(before, Some(&with_sync)), SettingsChange::None);
     }
 
     #[test]

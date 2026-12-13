@@ -137,6 +137,8 @@ struct CharState {
     /// True while this character is within snap range of a surface during drag.
     snap_highlight: bool,
     drag_moved: bool,
+    /// An airborne release plays its reaction on first contact.
+    pending_drop: bool,
     /// Water-physics state; `Some` when character is in `Surface::WindowInterior`.
     aquatic: Option<crate::behavior::AquaticState>,
     pet_name: Option<String>,
@@ -711,6 +713,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         last_sprite_w: 150.0,
         snap_highlight: false,
         drag_moved: false,
+        pending_drop: false,
         aquatic: None,
         menu_id: crate::vivarium::pet_menu::new_id(),
         pet_name: None,
@@ -948,7 +951,11 @@ fn tick_char(
         let stand_anchor = assets.anchor("s-stand", dpi).unwrap_or(Anchor { x: 0.0, y: 0.0 });
         ch.char_pos   = (li.foot_x - jump_size.0 / 2.0, li.surface_y - stand_size.1 + stand_anchor.y);
         ch.surface    = li.new_surface;
-        ch.anim_state = new_anim;
+        ch.anim_state = if std::mem::take(&mut ch.pending_drop) {
+            ch.behavior_engine.state_after_drop(new_anim)
+        } else {
+            new_anim
+        };
     }
 
     // Compute surface_progress, at_edge, jump_target.
@@ -1388,19 +1395,32 @@ fn update_tray_countdown(hwnd: HWND, remaining: Option<f64>) {
     }
 }
 
-fn release_desktop(ch: &mut CharState, pt: POINT) {
+fn desktop_target(ch: &CharState, pt: POINT, wins: &[WinInfo]) -> ((f64, f64), Option<Surface>) {
+    let si = windows_wm::screen_at(pt);
+    let dpi = windows_wm::dpi_at(pt, ch.hwnd);
+    let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+    let (w, h) = ch.assets.size(&sr.name, dpi);
+    let foot = (ch.char_pos.0 + w / 2., ch.char_pos.1 + h);
+    let mut target = windows_wm::find_drop_surface(foot.0, foot.1, wins, &si, dpi);
+    if let Some(Surface::Desktop { x }) = &mut target {
+        *x = si.physics_screen().clamp_center(*x, w / 2.);
+    }
+    (foot, target)
+}
+
+fn release_desktop(ch: &mut CharState, pt: POINT, wins: &[WinInfo]) {
     ch.drag_origin = None;
     ch.drag_offset = None;
     ch.snap_highlight = false;
-    let si = windows_wm::screen_at(pt);
-    let wins = windows_wm::list_windows();
-    let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-    let (sw, sh) = ch.assets.size(&sr.name, ch.dpi);
-    let anchor_cx = ch.char_pos.0 + sw / 2.0;
-    let anchor_cy = ch.char_pos.1 + sh;
-    let drop_surface = windows_wm::find_surface_for_drop(anchor_cx, anchor_cy, &wins, &si);
-    let landed_on_surface = drop_surface.is_some();
-    let mut new_surface = drop_surface.unwrap_or(Surface::Airborne);
+    let (foot, target) = desktop_target(ch, pt, wins);
+    ch.pending_drop = target.is_none();
+    let Some(new_surface) = target else {
+        let (w, h) = ch.assets.size("s-jump", windows_wm::dpi_at(pt, ch.hwnd));
+        ch.char_pos = (foot.0 - w / 2., foot.1 - h);
+        ch.surface = Surface::Airborne;
+        ch.anim_state = State::Falling { vx: 0., vy: 0., shocked: 0. };
+        return;
+    };
     let cfg = ch.config.lock().unwrap().current.clone();
     let new_anim = {
         let ctx = BehaviorContext {
@@ -1418,18 +1438,9 @@ fn release_desktop(ch: &mut CharState, pt: POINT) {
         };
         ch.behavior.on_landed(&ctx)
     };
-    ch.anim_state = if landed_on_surface {
-        ch.behavior_engine.state_after_drop(new_anim)
-    } else {
-        State::Falling {
-            vx: 0.,
-            vy: 0.,
-            shocked: 0.,
-        }
-    };
-    if let Surface::Desktop { x } = &mut new_surface {
-        *x = si.physics_screen().clamp_center(*x, sw / 2.);
-        ch.char_pos.1 = si.floor_y() - 1.;
+    ch.anim_state = ch.behavior_engine.state_after_drop(new_anim);
+    if matches!(new_surface, Surface::Desktop { .. }) {
+        ch.char_pos.1 = windows_wm::screen_at(pt).floor_y() - 1.;
     }
     ch.surface = new_surface;
 }
@@ -1604,17 +1615,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                                     app.chars[i].drag_moved |= app.chars[i].char_pos != pos;
                                     app.chars[i].char_pos = pos;
                                 }
-                                // Snap-zone feedback.
-                                let sr = sprite_for_state(&app.chars[i].anim_state, app.chars[i].facing, &app.chars[i].assets.animations);
-                                let (sw, sh) = app.chars[i].assets.size(&sr.name, app.chars[i].dpi);
-                                let (cx, cy) = app.chars[i].char_pos;
-                                let foot_x = cx + sw / 2.0;
-                                let foot_y = cy + sh;
-                                let si = windows_wm::screen_at(pt);
-                                let in_snap = {
-                                    let wins: &[_] = &app.win_cache.wins;
-                                    windows_wm::find_drop_surface(foot_x, foot_y, wins, &si).is_some()
-                                };
+                                let in_snap = desktop_target(&app.chars[i], pt, &app.win_cache.wins).1.is_some();
                                 app.chars[i].snap_highlight = in_snap;
                             }
                         }
@@ -1644,7 +1645,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
                             if let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd == hwnd) {
-                                release_desktop(ch, pt);
+                                windows_wm::list_windows_into(&mut app.win_cache.wins);
+                                release_desktop(ch, pt, &app.win_cache.wins);
                             }
                         }
                     });
