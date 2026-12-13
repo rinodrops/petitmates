@@ -966,23 +966,44 @@ bearded_dragon = [{name="A"}, {name="B", id="legacy-0"}, {name="C", id="legacy-0
     fn zoom_control_matches_the_runtime_and_default_file() {
         use crate::vivarium::{DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM};
         let schema: toml::Value = toml::from_str(include_str!("../schema.toml")).unwrap();
-        let display = schema["tabs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tab| tab["id"].as_str() == Some("display"))
-            .unwrap();
-        let zoom = display["fields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["key"].as_str() == Some("vivarium.display_scale"))
-            .unwrap();
+        let mut controls = Vec::new();
+        for tab in schema["tabs"].as_array().unwrap() {
+            if let Some(fields) = tab.get("fields").and_then(toml::Value::as_array) {
+                for field in fields {
+                    if field.get("key").and_then(toml::Value::as_str)
+                        == Some("vivarium.display_scale")
+                    {
+                        assert_eq!(tab["id"].as_str(), Some("display"));
+                        controls.push(field);
+                    }
+                }
+            }
+        }
+        assert_eq!(controls.len(), 1, "Zoom must have exactly one control");
+        let zoom = controls[0];
+        assert_eq!(zoom["widget"].as_str(), Some("drag_value"));
+        assert_eq!(zoom["step"].as_float(), Some(0.005));
         assert_eq!(zoom["min"].as_float(), Some(MIN_ZOOM));
         assert_eq!(zoom["max"].as_float(), Some(MAX_ZOOM));
         assert_eq!(zoom["initial"].as_float(), Some(DEFAULT_ZOOM));
         let defaults: UserConfig = toml::from_str(DEFAULT_TOML).unwrap();
         assert_eq!(defaults.vivarium.display_scale, DEFAULT_ZOOM);
+    }
+
+    // Run against the actual Settings executable after packaging. A platform
+    // recipe used to append a second tab that rounded zoom on a read-only visit.
+    #[test]
+    #[ignore = "Set SETTINGS_BINARY to the packaged Settings executable"]
+    fn packaged_settings_uses_one_zoom_control() {
+        let path = std::env::var_os("SETTINGS_BINARY").expect("Missing SETTINGS_BINARY");
+        let binary = std::fs::read(path).unwrap();
+        let schema = include_bytes!("../schema.toml");
+        // The palette and Settings can each embed the same schema. Every zoom
+        // key must belong to a complete copy of the shared schema.
+        let count = |bytes: &[u8]| binary.windows(bytes.len()).filter(|w| *w == bytes).count();
+        let copies = count(schema);
+        assert!(copies > 0, "Packaged schema missing");
+        assert_eq!(count(b"vivarium.display_scale"), copies);
     }
 
     #[test]

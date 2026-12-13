@@ -11,7 +11,7 @@ rust_target_arm64 := "aarch64-apple-darwin"
 rust_target_x86   := "x86_64-apple-darwin"
 
 settings_dir    := env_var_or_default("SETTINGS_DIR", "../settings")
-settings_schema := justfile_directory() + "/schema.toml"
+export SETTINGS_SCHEMA := justfile_directory() + "/schema.toml"
 win_target_dir  := "/tmp/pm-win"
 dev_target_dir  := env_var_or_default("CARGO_TARGET_DIR", "target")
 
@@ -30,17 +30,17 @@ release: darwin-release win-release
 
 darwin-build: darwin-build-arm64 darwin-build-x86_64
 
-darwin-build-arm64: _settings-icons _darwin-settings-schema
+darwin-build-arm64: _settings-icons
     just _darwin-bundle darwin-arm64 {{rust_target_arm64}}
     @echo "App bundle: dist/darwin-arm64/{{app_name}}.app"
 
-darwin-build-x86_64: _settings-icons _darwin-settings-schema
+darwin-build-x86_64: _settings-icons
     just _darwin-bundle darwin-x86_64 {{rust_target_x86}}
     @echo "App bundle: dist/darwin-x86_64/{{app_name}}.app"
 
 # Debug .app with LSUIElement (menu-bar extra). Prefer this over `cargo run`.
-darwin-run: _settings-icons _darwin-settings-schema
-    SETTINGS_SCHEMA="{{justfile_directory()}}/dist/darwin-settings.toml" cargo build --bins --features settings-host
+darwin-run: _settings-icons
+    cargo build --bins --features settings-host
     mkdir -p "dist/darwin-dev/{{app_name}}.app/Contents/MacOS"
     mkdir -p "dist/darwin-dev/{{app_name}}.app/Contents/Resources"
     cp "{{dev_target_dir}}/debug/{{exe_name}}" \
@@ -144,7 +144,7 @@ install: darwin-build-arm64
 
 win-build: _settings-icons
     just _ico
-    SETTINGS_SCHEMA="{{settings_schema}}" CARGO_TARGET_DIR="{{win_target_dir}}" \
+    CARGO_TARGET_DIR="{{win_target_dir}}" \
         cargo build --release --target x86_64-pc-windows-gnu --bins --features settings-host
     mkdir -p "dist/windows-x86_64"
     cp "{{win_target_dir}}/x86_64-pc-windows-gnu/release/{{exe_name}}.exe" \
@@ -176,17 +176,12 @@ clean:
 # ---------------------------------------------------------------------------
 
 _settings-icons:
-    SETTINGS_SCHEMA="{{settings_schema}}" \
-        just --justfile "{{settings_dir}}/Justfile" _ensure-icon-font
+    just --justfile "{{settings_dir}}/Justfile" _ensure-icon-font
 
 # Seal the bundle and its nested Settings executable for local launches.
 _adhoc-sign app:
     codesign --force --sign - "{{app}}/Contents/MacOS/settings"
     codesign --force --sign - "{{app}}"
-
-_darwin-settings-schema:
-    mkdir -p dist
-    cat "{{settings_schema}}" assets/darwin/vivarium-settings.toml > dist/darwin-settings.toml
 
 _darwin-bundle arch rust_target:
     MACOSX_DEPLOYMENT_TARGET={{min_macos}} cargo build --release --target {{rust_target}}
@@ -194,8 +189,7 @@ _darwin-bundle arch rust_target:
     mkdir -p "dist/{{arch}}/{{app_name}}.app/Contents/Resources"
     cp "target/{{rust_target}}/release/{{exe_name}}" \
         "dist/{{arch}}/{{app_name}}.app/Contents/MacOS/{{exe_name}}"
-    SETTINGS_SCHEMA="{{justfile_directory()}}/dist/darwin-settings.toml" \
-        cargo build --release --target {{rust_target}} --bin settings --features settings-host
+    cargo build --release --target {{rust_target}} --bin settings --features settings-host
     cp "target/{{rust_target}}/release/settings" \
         "dist/{{arch}}/{{app_name}}.app/Contents/MacOS/settings"
     just _copy-assets "dist/{{arch}}/{{app_name}}.app/Contents/Resources"
