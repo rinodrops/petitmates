@@ -1570,6 +1570,9 @@ fn present_vivarium(app: &mut AppState) {
             };
             let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts);
             vivarium::over_layer(&mut back, &prop_back);
+            if let Some(e) = &app.editor {
+                e.session.paint_thermal(&mut back, &cfg, parts);
+            }
             vivi.layer_back = Some(back);
             vivi.layer_glass = Some(glass);
             vivi.layer_shelter = shelter;

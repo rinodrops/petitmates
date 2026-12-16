@@ -43,6 +43,9 @@ pub const BEAM_FOCUS: isize = 35;
 pub const BEAM_NORMAL: isize = 36;
 pub const BEAM_DIFFUSE: isize = 37;
 pub use layout::{BEAM_DEFAULT, BEAM_MAX, BEAM_MIN};
+const WATTS: isize = 38;
+const DROP: isize = 39;
+const THERMAL: isize = 49;
 pub const CANCEL: isize = 40;
 pub const APPLY: isize = 41;
 pub const BG: isize = 50;
@@ -176,6 +179,7 @@ pub struct Session {
     gesture: Option<Snapshot>,
     time: u8,
     pub night: bool,
+    pub thermal: bool,
     layers: Option<StaticLayers>,
     pub ja: bool,
     pub draft: vivarium::LayoutConfig,
@@ -223,6 +227,7 @@ impl Session {
             gesture: None,
             time: 1,
             night: false,
+            thermal: false,
             layers: None,
             ja,
             inherited_bg,
@@ -494,11 +499,11 @@ impl Session {
                 if let Some(id) = picker_ids(self.category, parts)
                     .nth(self.page * LIB_PAGE + (tag - MATERIAL) as usize)
                 {
-                    if id == "basking_lamp" && self.draft.instances.iter().any(|i| i.part == id) {
+                    if id == "basking_lamp" && edit::lamps_full(&self.draft) {
                         return Err(jp(
                             ja,
-                            "バスキング灯は1灯までです。",
-                            "Only one basking lamp can be placed.",
+                            "バスキング灯は2灯までです。",
+                            "Up to two basking lamps.",
                         ));
                     }
                     self.armed = if self.armed.as_deref() == Some(id) {
@@ -507,6 +512,19 @@ impl Session {
                         Some(id.into())
                     };
                     self.drag = None;
+                }
+            }
+            THERMAL => self.thermal = value != 0.,
+            WATTS | DROP => {
+                if let Some(item) = self.selected.and_then(|i| self.draft.instances.get_mut(i))
+                    && item.part == "basking_lamp"
+                {
+                    if tag == WATTS {
+                        item.watts = (value.clamp(0., 100.) / 5.).round() as u8 * 5;
+                    } else if item.mount == layout::Mount::Ceiling {
+                        let pose = layout::instance_pose(inner, item, &parts[&item.part]);
+                        edit::suspend(item, pose, inner, value);
+                    }
                 }
             }
             BEAM..=BEAM_DIFFUSE => {
@@ -648,8 +666,14 @@ impl Session {
         let (Some((dx, dy)), Some(i)) = (self.drag, self.selected) else {
             return false;
         };
-        let inst = &self.draft.instances[i];
+        let inst = &mut self.draft.instances[i];
         let (s, a) = (inst.scale, inst.angle_deg);
+        if inst.part == "basking_lamp" && inst.mount == layout::Mount::Ceiling {
+            let inner = self.preview.inner;
+            let pose = layout::instance_pose(inner, inst, &parts[&inst.part]);
+            let drop = edit::suspension(pose, inner) + (y + dy - pose.top - pose.sh) / PX_PER_CM;
+            edit::suspend(inst, pose, inner, drop);
+        }
         edit::transform(
             &mut self.draft,
             self.preview.inner,
@@ -702,7 +726,11 @@ impl Session {
         let paths_changed = walk
             || old.waterline != candidate.waterline
             || old.water_bounds != candidate.water_bounds
-            || old.lamp != candidate.lamp;
+            || !old
+                .lamps
+                .iter()
+                .map(|l| l.origin.0)
+                .eq(candidate.lamps.iter().map(|l| l.origin.0));
         let doors_changed = doors(&old) != doors(&candidate);
         let landings_changed = old.turtle_landings != candidate.turtle_landings;
         let mut feet = Vec::new();
@@ -752,6 +780,9 @@ impl Session {
         })?;
         Ok(feet)
     }
+    pub(super) fn changed_ground(&self, parts: &vivarium::PartCatalog) -> bool {
+        edit::walk_changed(&self.original, &self.draft, parts)
+    }
     pub fn modified(&self) -> bool {
         self.original != self.draft
     }
@@ -784,8 +815,8 @@ impl Session {
     // resident targets in the unmodified scene used by apply().
     pub fn scene(&self) -> Rc<vivarium::CageLayout> {
         let mut scene = self.preview.clone();
-        if self.night && scene.lamp.is_some() {
-            Rc::make_mut(&mut scene).lamp = None;
+        if self.night && !scene.lamps.is_empty() {
+            Rc::make_mut(&mut scene).lamps.clear();
         }
         scene
     }
@@ -879,6 +910,84 @@ mod tests {
     }
 
     #[test]
+    fn two_lamps_keep_independent_settings_and_share_the_walk_surface() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("lights.toml");
+        let pond = Habitat::Pond;
+        fs::write(&path, pond.builtin()).unwrap();
+        let load = || vivarium::LayoutLoader::saved(path.clone(), pond).unwrap();
+        let mut loader = load();
+        let cfg = VivariumConfig {
+            habitat: pond,
+            logical_w: 1280,
+            logical_h: 416,
+            ..Default::default()
+        };
+        let mut s = Session::new(&mut loader, &cfg, true);
+        let parts = &loader.parts;
+        let original = s.preview.lamps[0];
+        let builds = || vivarium::occupancy::WALK_BUILDS.with(|n| n.get());
+        let before = builds();
+        s.change(THERMAL, 1., parts).unwrap();
+        assert!(!s.modified());
+        s.change(CATEGORY, GROUPS.len() as f64, parts).unwrap();
+        s.change(MATERIAL, 0., parts).unwrap();
+        assert!(s.down((80., 60.), parts));
+        s.up();
+        let i = s.selected.unwrap();
+        assert!(s.change(MATERIAL, 0., parts).is_err());
+        assert!(edit::add(&mut s.draft, "basking_lamp", parts).is_none());
+        for (tag, value) in [(DROP, 1.5), (WATTS, 35.), (BEAM, 68.)] {
+            s.change(tag, value, parts).unwrap();
+        }
+        s.refresh(parts);
+        let readings = |s: &Session| s.heat_readings(parts)[0].1;
+        let mut last = readings(&s);
+        for (tag, value) in [(DROP, 7.5), (WATTS, 65.), (BEAM, 35.)] {
+            s.change(tag, value, parts).unwrap();
+            s.refresh(parts);
+            assert!(
+                readings(&s) > last,
+                "No heat increase at tag {tag} from {last} to {}",
+                readings(&s)
+            );
+            last = readings(&s);
+            assert_eq!(s.preview.lamps[0], original);
+        }
+        assert_eq!(s.draft.instances[i].y, 80.);
+        s.change(ANGLE, 15., parts).unwrap();
+        s.change(SCALE, 110., parts).unwrap();
+        s.change(POSITION, 12., parts).unwrap();
+        let item = &s.draft.instances[i];
+        let pose = layout::instance_pose(s.preview.inner, item, &parts[&item.part]);
+        assert!((edit::suspension(pose, s.preview.inner) - 7.5).abs() < 1e-5);
+        s.change(WATTS, 0., parts).unwrap();
+        s.refresh(parts);
+        assert_eq!(s.preview.lamps, vec![original]);
+        s.change(UNDO, 0., parts).unwrap();
+        s.change(REMOVE, 0., parts).unwrap();
+        s.refresh(parts);
+        assert_eq!(s.preview.lamps, vec![original]);
+        s.change(UNDO, 0., parts).unwrap();
+        s.refresh(parts);
+        assert_eq!(s.preview.lamps.len(), 2);
+        s.night = true;
+        assert!(s.scene().lamps.is_empty());
+        // The left lamp moved over the shallow water, the right stayed on land.
+        let night = s.heat_readings(parts);
+        assert_eq!((night[0].1, night[1].1), (23., 22.));
+        s.apply(&mut loader, pond, residents()).unwrap();
+        assert_eq!(builds(), before);
+        let mut restored = load();
+        let reopened = Session::new(&mut restored, &cfg, true);
+        assert!(!reopened.thermal);
+        assert_eq!(reopened.preview.lamps, s.preview.lamps);
+        assert_eq!(reopened.draft, s.draft);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn lamp_spread_is_visual_only_and_survives_reopening() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&dir).unwrap();
@@ -916,7 +1025,7 @@ mod tests {
             editor.refresh(&loader.parts);
             assert_eq!(editor.selected_beam(), Some(expected));
             assert!(Rc::ptr_eq(&old.occupancy, &editor.preview.occupancy));
-            assert_eq!(old.lamp, editor.preview.lamp);
+            assert_eq!(old.lamps[0].origin, editor.preview.lamps[0].origin);
         }
         assert_eq!(fs::read_to_string(&path).unwrap(), pond.builtin());
         assert!(

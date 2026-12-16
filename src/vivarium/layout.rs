@@ -150,6 +150,8 @@ pub enum Mount {
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Instance {
+    #[serde(default = "default_watts", skip_serializing_if = "is_default_watts")]
+    pub watts: u8,
     /// Full cone angle, independent of the fixture's rotation and the pet's heat target.
     #[serde(default = "default_beam", skip_serializing_if = "is_default_beam")]
     pub beam_deg: u8,
@@ -181,6 +183,12 @@ pub struct Instance {
     pub layer: Layer,
 }
 
+pub const DEFAULT_WATTS: u8 = 50;
+pub const MAX_LAMPS: usize = 2;
+
+fn default_watts() -> u8 { DEFAULT_WATTS }
+fn is_default_watts(watts: &u8) -> bool { *watts == DEFAULT_WATTS }
+
 pub const BEAM_MIN: u8 = 10;
 pub const BEAM_DEFAULT: u8 = 50;
 pub const BEAM_MAX: u8 = 90;
@@ -194,6 +202,11 @@ fn default_scale() -> f64 {
 
 impl Instance {
     fn clamp(&mut self, has_bank: bool) {
+        self.watts = if self.part == "basking_lamp" {
+            self.watts.min(100)
+        } else {
+            DEFAULT_WATTS
+        };
         self.beam_deg = if self.part == "basking_lamp" {
             self.beam_deg.clamp(BEAM_MIN, BEAM_MAX)
         } else {
@@ -365,6 +378,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
         },
         instances: vec![
             Instance {
+                watts: DEFAULT_WATTS,
                 beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
@@ -381,6 +395,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 layer: Layer::Back,
             },
             Instance {
+                watts: DEFAULT_WATTS,
                 beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
@@ -795,12 +810,13 @@ impl LayoutLoader {
             self.parts = load_part_catalog();
             self.part_files = stamps;
         }
-        if parts_changed
-            || self.current.bank != config.bank
-            || self.current.instances != config.instances
-            || self.current.substrate != config.substrate
-        {
+        if parts_changed || super::edit::walk_changed(&self.current, &config, &self.parts) {
             self.resolved = None;
+        } else if self.current.instances != config.instances {
+            if let Some(old) = &mut self.resolved {
+                let updated = assemble(old.inner, &config, &self.parts, Some(old), old.bank.as_ref());
+                *old = std::rc::Rc::new(updated);
+            }
         } else if let Some(cage) = &mut self.resolved {
             let cage = std::rc::Rc::make_mut(cage);
             cage.waterline = ((cage.inner.y + cage.inner.h) as f64 - config.water.depth_px).max(cage.inner.y as f64);
@@ -808,7 +824,7 @@ impl LayoutLoader {
             cage.clip_water_to_ground = config.water.span.is_some() || config.bank.as_ref().is_some_and(|b| b.sand_ramp.is_some());
             cage.water_alpha = config.water.alpha;
             cage.water_fill.clone_from(&config.water.fill);
-            cage.lamp = light_source(cage.inner, &config, &cage.placed);
+            cage.lamps = super::thermal::sources(cage.inner, &config, &cage.placed);
         }
         self.current = config;
         true
@@ -828,18 +844,6 @@ fn part_stamps(config: &AssemblyConfig) -> Vec<(String, Option<SystemTime>, Opti
         let dir = root.join(id);
         (id.clone(), modified(&dir.join("part.toml")), modified(&dir.join("sprite.png")))
     }).collect()
-}
-
-fn light_source(inner: InnerRect, assembly: &AssemblyConfig, placed: &[PlacedInstance]) -> Option<(f64, f64)> {
-    if let Some(lamp) = placed.iter().find(|p| p.part_id == "basking_lamp") {
-        let pose = lamp.pose;
-        return Some(pose.part_to_cage(0.5 * pose.sw / pose.scale, pose.sh / pose.scale));
-    }
-    // Early layouts specified the beam directly.
-    assembly.basking_offset.map(|offset| (
-        inner.x as f64 + (inner.w as f64 - offset).clamp(0.0, inner.w as f64),
-        inner.y as f64,
-    ))
 }
 
 fn vivarium_dir() -> PathBuf {
@@ -996,7 +1000,7 @@ pub fn assemble(
         water_fill: assembly.water.fill.clone(),
         water_alpha: assembly.water.alpha,
         inner,
-        lamp: light_source(inner, assembly, &placed),
+        lamps: super::thermal::sources(inner, assembly, &placed),
         placed,
         occupancy: occ,
         preview_water_floor: None,
@@ -1055,7 +1059,7 @@ mod tests {
             let floor_only = resolve_layout(inner, &unlit, &loader.parts);
             let lamp = cage.placed.iter().find(|p| p.part_id == "basking_lamp").unwrap();
             let uvb = cage.placed.iter().find(|p| p.part_id == "uvb_tube").unwrap();
-            let (x, y) = cage.lamp.unwrap();
+            let (x, y) = cage.lamps[0].origin;
             assert_eq!(lamp.pose.top, inner.y as f64);
             assert_eq!(lamp.pose.left + lamp.pose.sw, (inner.x + inner.w) as f64 - 73.0);
             assert_eq!(x, lamp.pose.left + lamp.pose.sw / 2.0);
@@ -1063,7 +1067,7 @@ mod tests {
             assert_eq!(uvb.wall_x, Some(inner.x as f64));
             assert_eq!(uvb.pose.top, inner.y as f64 + 17.0);
             assert!(uvb.pose.left + uvb.pose.sw < lamp.pose.left);
-            assert!(floor_only.lamp.is_none());
+            assert!(floor_only.lamps.is_empty());
             for x in inner.x..inner.x + inner.w {
                 assert_eq!(cage.occupancy.skyline_y(x as f64), floor_only.occupancy.skyline_y(x as f64));
             }
@@ -1095,6 +1099,11 @@ mod tests {
         let revised_water = loader.cage(inner);
         assert_eq!(Rc::as_ptr(&revised_water), original_address);
         assert_eq!(revised_water.waterline, (inner.y + inner.h) as f64 - 110.0);
+        let dim = source.replace("part = \"basking_lamp\"", "part = \"basking_lamp\"\nwatts = 20");
+        reload(&mut loader, &dim);
+        let revised_light = loader.cage(inner);
+        assert_eq!(revised_light.lamps[0].watts, 20);
+        assert!(Rc::ptr_eq(&revised_water.occupancy, &revised_light.occupancy));
         reload(&mut loader, source.split("[[instances]]").next().unwrap());
         let sand = loader.cage(inner);
         assert!(!Rc::ptr_eq(&sand, &revised_water));

@@ -205,7 +205,7 @@ impl Resident {
                 ("pond_turtle", _) => Activity::Rest,
                 ("leopard_gecko", Activity::Hide) if !daylight => Activity::Cool,
                 ("leopard_gecko", _) => Activity::Hide,
-                (_, _) if cage.lamp.is_none() => Activity::Rest,
+                (_, _) if cage.lamps.is_empty() => Activity::Rest,
                 (_, Activity::Bask) => Activity::Cool,
                 _ => Activity::Bask,
             };
@@ -275,7 +275,7 @@ impl Resident {
             }
         }
         if species == "bearded_dragon" {
-            let near_heat = cage.lamp.is_some_and(|(lamp, _)| (*x - lamp).abs() < 92.0);
+            let near_heat = cage.lamps.iter().any(|lamp| (*x - lamp.origin.0).abs() < 92.0);
             let rate = if near_heat {
                 0.065
             } else if self.walking {
@@ -348,7 +348,10 @@ impl Resident {
     }
 
     fn destination(&self, species: &str, cage: &CageLayout, x: f64, landing: Option<f64>) -> f64 {
-        let heat = cage.lamp.map_or(cage.inner.x as f64, |(x, _)| x);
+        let heat = cage.lamps.first().map_or(cage.inner.x as f64, |lamp| lamp.origin.0);
+        let nearest_heat = |at: f64| cage.lamps.iter()
+            .map(|lamp| (at - lamp.origin.0).abs())
+            .fold(f64::INFINITY, f64::min);
         let hide = cage
             .placed
             .iter()
@@ -369,7 +372,11 @@ impl Resident {
         let score = |at: f64, floor: f64| {
             let depth = cage.depth_at(at, floor);
             match self.activity {
+                Activity::Bask if landing.is_none() && cage.lamps.len() > 1 => {
+                    nearest_heat(at) + depth * 6.0 + (at - x).abs() * 0.01
+                }
                 Activity::Bask => (at - landing.unwrap_or(bask)).abs() + depth * 6.0,
+                Activity::Cool if cage.lamps.len() > 1 => -nearest_heat(at),
                 Activity::Cool if species == "leopard_gecko" => {
                     -(at - hide.unwrap_or(heat)).abs()
                 }
@@ -582,7 +589,7 @@ mod tests {
         let mut facing = Dir::Left;
         let mut resident = Resident::default();
         let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
-        let heat = cage.lamp.unwrap().0;
+        let heat = cage.lamps[0].origin.0;
         let mut basked = false;
         for _ in 0..3000 {
             resident.tick(
@@ -625,7 +632,10 @@ mod tests {
     #[test]
     fn shared_shore_has_a_dry_dragon_route_and_a_return_trip_for_the_turtle() {
         use crate::vivarium::{edit, editor, VivariumConfig};
-        for (cm, combined) in [(45, false), (60, false), (90, false), (120, false), (120, true)] {
+        for (cm, combined, two_lamps) in [
+            (45, false, false), (60, false, false), (90, false, false),
+            (120, false, false), (120, true, false), (120, true, true),
+        ] {
             let mut loader = LayoutLoader::preset(Habitat::Pond);
             let inner = inner_rect(logical_width(cm), 464);
             let cage = if combined {
@@ -637,6 +647,12 @@ mod tests {
                 };
                 let mut session = editor::Session::new(&mut loader, &cfg, true);
                 session.change(editor::SAND_RAMP, 1., &loader.parts).unwrap();
+                if two_lamps {
+                    let i = edit::add(&mut session.draft, "basking_lamp", &loader.parts).unwrap();
+                    session.draft.instances[i].center_fraction = Some(0.14);
+                    session.draft.instances[i].watts = 35;
+                    session.draft.instances[i].y = edit::PX_PER_CM * 4.;
+                }
                 let cage = super::super::layout::resolve_layout(inner, &session.draft, &loader.parts);
                 assert_eq!(cage.turtle_landings.len(), 2);
                 let rest = cage.pool_rest_x.unwrap();
@@ -680,7 +696,7 @@ mod tests {
                     &mut rng,
                 );
                 assert_eq!(cage.depth_at(dx, dy), 0.0, "wet dragon in {cm} cm");
-                let heat = cage.lamp.unwrap().0;
+                let heat = cage.lamps[0].origin.0;
                 warmed |=
                     !dragon.walking && dragon.activity == Activity::Bask && (dx - heat).abs() < 8.0;
                 let dry_trip = if cm >= 90 { 100.0 } else { 12.0 };
