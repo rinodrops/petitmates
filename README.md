@@ -165,6 +165,7 @@ Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pau
 
 - **Add prop** opens the full catalog. Choose a prop from **All** or a category, then click inside the vivarium to place it. **Back** returns to your selection without losing edits.
 - In the pond, **Ground** lets you put the pool on the left or right and adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides.
+- Choose **Ground → Sand + ramp** in a 90 or 120 cm pond to join a sandy bank to a stone platform. Adjust both banks, the platform, and the water depth. The ramp keeps a horizontal run of 19.4 cm and leaves at least 12 cm of flat pool floor inside the glass. Choose **One bank** to return to the original shoreline.
 - **Environment** previews day or night lighting for this editing session only. **Backdrop** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub.
 
 Each drag or slider adjustment counts as one undo or redo step. **Apply** checks the routes for the current residents, saves the layout, and resumes the animals. If a turtle cannot surface and reach land or a bearded dragon lacks a connected dry path, the editor stays open so you can adjust the layout. **Cancel** or closing the panel restores the previous layout.

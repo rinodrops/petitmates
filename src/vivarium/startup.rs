@@ -74,6 +74,11 @@ pub fn foothold(
     cage: &CageLayout,
     bank: Option<&BankSpec>,
 ) -> Option<(f64, f64)> {
+    if species == "pond_turtle" && bank.is_some_and(|b| b.sand_ramp.is_some())
+        && let Some(rest) = cage.pool_rest_x
+    {
+        return habitat::foothold(cage, species, rest);
+    }
     let fraction = if species == "pond_turtle" {
         0.30
     } else if cfg.habitat == habitat::Habitat::Pond && cage.bank.is_some() {

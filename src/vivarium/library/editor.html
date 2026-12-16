@@ -514,6 +514,23 @@
       .dense .inset {
         padding: 7px 10px;
       }
+      .shore .field {
+        grid-template-columns: 111px minmax(40px, 1fr) 60px;
+      }
+      .shore .subject {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        min-height: 33px;
+      }
+      .shore .subject img {
+        width: 53px;
+        height: 29px;
+        object-fit: contain;
+      }
+      .shore .subject .title {
+        flex: 1;
+      }
       .number {
         background: var(--cardbg);
         border-radius: 5px;
@@ -647,6 +664,7 @@
         input.type = "range";
         input.min = min;
         input.max = max;
+        input.disabled = min >= max;
         input.step = unit === " cm" ? 0.1 : 1;
         input.value = value;
         input.setAttribute("aria-label", label);
@@ -655,7 +673,7 @@
             Number(input.value).toFixed(unit === " cm" ? 1 : 0) + unit;
           input.style.setProperty(
             "--p",
-            (100 * (input.value - min)) / (max - min) + "%",
+            (100 * (input.value - min)) / (max - min || 1) + "%",
           );
         }
         function begin() {
@@ -819,6 +837,9 @@
           pressed(b, c.active);
         }
       }
+      function poolWidth(shore) {
+        return t("水底の幅 ", "Pool floor ") + shore.floor.toFixed(1) + " cm";
+      }
       function terrain(p, v) {
         const data = v.terrain;
         if (!data) {
@@ -831,6 +852,34 @@
               "Water and bank controls are available in Shoreline.",
             ),
           );
+          return;
+        }
+        segment(
+          p,
+          [t("片岸", "One bank"), t("砂地＋上陸台", "Sand + ramp")],
+          Number(Boolean(data.shore)),
+          (i) => send(42, i),
+        );
+        if (data.shore) {
+          const shore = data.shore;
+          const row = div(p, "subject");
+          image(row, { id: "shore_ramp", flip: !data.right });
+          div(row, "title", t("砂地と上陸台", "Sand and ramp"));
+          toggle(row, t("左右反転", "Mirror banks"), data.right, 24);
+          const fields = div(p, "fields");
+          [
+            data.right ? t("右の砂地の幅", "Right sand") : t("左の砂地の幅", "Left sand"),
+            t("上陸台の平坦部", "Ramp platform"),
+            data.right ? t("左の砂地の幅", "Left sand") : t("右の砂地の幅", "Right sand"),
+            data.right ? t("左斜面の水平長", "Left slope run") : t("右斜面の水平長", "Right slope run"),
+            data.right ? t("左岸の高さ", "Left bank height") : t("右岸の高さ", "Right bank height"),
+          ].forEach((name, i) =>
+            range(fields, name, 43 + i, shore.min[i], shore.max[i], shore.values[i], " cm"),
+          );
+          range(fields, t("水深", "Water depth"), 48, 3, 8.5, shore.depth, " cm");
+          const strip = div(p, "inset row");
+          div(strip, "", t("台の斜面の水平長 ", "Ramp run ") + shore.run + " cm");
+          div(strip, "pool-floor", poolWidth(shore));
           return;
         }
         head(
@@ -931,6 +980,8 @@
         undo.disabled = !v.undo;
         redo.disabled = !v.redo;
         if (sliding) {
+          if (q(".pool-floor") && v.terrain?.shore)
+            q(".pool-floor").textContent = poolWidth(v.terrain.shore);
           if (q(".size") && v.selection)
             q(".size").textContent = v.selection.size;
           return;
@@ -938,11 +989,12 @@
         const focus = document.activeElement.getAttribute("aria-label");
         const top = q("header"),
           body = q("section"),
-          scroll = last?.tab === v.tab ? q("main").scrollTop : 0;
+          scroll = last?.tab === v.tab && !!last?.terrain?.shore === !!v.terrain?.shore ? q("main").scrollTop : 0;
         last = v;
         top.replaceChildren();
         body.replaceChildren();
-        body.classList.toggle("dense", v.selection?.beam != null);
+        body.classList.toggle("dense", v.selection?.beam != null || !!v.terrain);
+        body.classList.toggle("shore", !!v.terrain?.shore);
         button(
           top,
           v.tab ? t("選択に戻る", "Back") : t("素材を追加", "Add prop"),
