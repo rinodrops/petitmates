@@ -152,19 +152,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     x: lp as i16 as i32,
                     y: (lp >> 16) as i16 as i32,
                 };
-                let resize = APP.with(|cell| {
+                let action = APP.with(|cell| {
                     let mut state = cell.try_borrow_mut().ok()?;
                     let c = state.as_mut()?.cage.as_mut()?;
                     let edge = c.start_resize(start);
                     c.glass_grab = edge.is_none().then(|| GlassGrab::new(start, c.rect()));
-                    edge
+                    Some((edge, c.cfg.z_order))
                 });
+                let Some((resize, level)) = action else { return 0 };
                 if let Some(edge) = resize {
                     SetCapture(hwnd);
                     pointer::set(edge, false);
                     return 0;
                 }
+                if level == ZOrder::Normal {
+                    // A stationary press need not enter the native move loop.
+                    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
                 let result = DefWindowProcW(hwnd, msg, wp, lp);
+                // Windows can keep the foreground app above a non-activating
+                // tool window. Activate only once the native loop has returned.
+                if level == ZOrder::Normal && GetForegroundWindow() != hwnd {
+                    SetForegroundWindow(hwnd);
+                }
                 APP.with(|cell| {
                     let Ok(mut state) = cell.try_borrow_mut() else { return };
                     if let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) {
@@ -287,9 +297,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 APP.with(|cell| {
                     let Ok(state) = cell.try_borrow() else { return };
                     let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return };
-                    if c.cfg.z_order == ZOrder::Normal && msg == WM_ENTERSIZEMOVE {
-                        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-                    } else if c.cfg.z_order == ZOrder::Normal && msg == WM_EXITSIZEMOVE && did_move {
+                    if c.cfg.z_order == ZOrder::Normal && msg == WM_EXITSIZEMOVE && did_move {
                         // Activating during the native move loop can cancel the drag.
                         SetForegroundWindow(hwnd);
                     } else if let Some(d) = &c.desktop {

@@ -435,6 +435,10 @@ fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint) -> bool {
         v.preview_size = None;
         v.drag_start = mouse;
         v.interact = Some(interact);
+        if edge == 0 && v.cfg.z_order == ZOrder::Normal {
+            // An exposed pane accepts a click even if the pointer never moves.
+            unsafe { v.panel.orderFrontRegardless(); }
+        }
     }
     true
 }
@@ -1049,7 +1053,9 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
         if !v.drag_moved && mouse == v.drag_start {
             return true;
         }
-        if !v.drag_moved && v.cfg.z_order == ZOrder::Normal {
+        if !v.drag_moved && v.cfg.z_order == ZOrder::Normal
+            && matches!(v.interact, Some(ViviInteract::Resize { .. }))
+        {
             // Raise once within the normal level without activating the accessory.
             unsafe { v.panel.orderFrontRegardless(); }
         }
