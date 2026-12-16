@@ -153,7 +153,7 @@ impl Resident {
                 Activity::Breathe => "s-breathe",
                 Activity::Bask | Activity::Cool if self.warming > 0.68 => "s-stand",
                 Activity::Bask => "s-sit",
-                Activity::Hide => "s-lie-sleep",
+                Activity::Hide if self.shelter_depth == 1.0 && self.target.is_some() => "s-lie-sleep",
                 _ => "s-lie",
             }
         };
@@ -198,7 +198,7 @@ impl Resident {
                     Activity::Bask
                 }
                 ("pond_turtle", _) => Activity::Rest,
-                ("leopard_gecko", Activity::Hide) if !daylight => Activity::Cool,
+                ("leopard_gecko", Activity::Hide) => Activity::Cool,
                 ("leopard_gecko", _) => Activity::Hide,
                 (_, _) if cage.lamp.is_none() => Activity::Rest,
                 (_, Activity::Bask) => Activity::Cool,
@@ -216,7 +216,7 @@ impl Resident {
             let landing = if self.activity == Activity::Hide {
                 let door = self.choose_shelter(cage, *x, rng);
                 if door.is_none() {
-                    self.activity = Activity::Rest;
+                    self.activity = Activity::Cool;
                 }
                 door
             } else {
@@ -224,6 +224,9 @@ impl Resident {
                 landing
             };
             let mut goal = landing.unwrap_or_else(|| self.destination(species, cage, *x, None));
+            if species == "leopard_gecko" && self.activity == Activity::Cool && daylight {
+                goal = *x + (goal - *x).clamp(-110.0, 110.0);
+            }
             if self.activity == Activity::Breathe {
                 let depth = cage
                     .occupancy
@@ -241,7 +244,10 @@ impl Resident {
                 (_, Activity::Breathe) => rng.random_range(1.3..2.4),
                 ("bearded_dragon", Activity::Bask) => rng.random_range(17.0..28.0),
                 ("pond_turtle", Activity::Bask) => rng.random_range(4.0..8.0),
-                (_, Activity::Hide) => rng.random_range(14.0..28.0),
+                (_, Activity::Hide) if daylight => rng.random_range(20.0..32.0),
+                (_, Activity::Hide) => rng.random_range(5.0..10.0),
+                ("leopard_gecko", Activity::Cool) if daylight => rng.random_range(3.0..6.0),
+                ("leopard_gecko", Activity::Cool) => rng.random_range(6.0..12.0),
                 _ => rng.random_range(5.0..11.0),
             };
         }
@@ -365,9 +371,8 @@ impl Resident {
             let depth = cage.depth_at(at, floor);
             match self.activity {
                 Activity::Bask => (at - landing.unwrap_or(bask)).abs() + depth * 6.0,
-                Activity::Cool if species == "leopard_gecko" => {
-                    -(at - hide.unwrap_or(heat)).abs()
-                }
+                // Start the walk from the actual exit, even with several shelters.
+                Activity::Cool if species == "leopard_gecko" => -(at - x).abs(),
                 Activity::Cool => {
                     cool.map_or_else(|| -(at - heat).abs(), |shade| (at - shade).abs())
                 }
@@ -546,26 +551,33 @@ mod tests {
         let mut loader = LayoutLoader::preset(Habitat::Dry);
         let cage = loader.cage(inner_rect(logical_width(90), 300));
         let (door, _) = cage.placed.iter().find_map(|p| p.shelter_door()).unwrap();
-        for start in [door - 86.0, door + 180.0] {
-            let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
-            let mut resident = Resident::default();
-            let (mut x, mut y) = (start, cage.occupancy.skyline_y(start).unwrap());
-            let mut facing = Dir::Right;
-            let mut rested = false;
-            let mut departed = false;
-            for _ in 0..1000 {
-                resident.tick("leopard_gecko", &cage, &mut x, &mut y, &mut facing, 0.05, false, &mut rng);
-                if resident.shelter_depth > 0.0 {
-                    assert!((door - x).abs() <= 1.0 && !resident.walking);
+        for daylight in [true, false] {
+            for start in [door - 86.0, door + 180.0] {
+                let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
+                let mut resident = Resident::default();
+                let (mut x, mut y) = (start, cage.occupancy.skyline_y(start).unwrap());
+                let mut facing = Dir::Right;
+                let mut rested = false;
+                let mut departed = false;
+                for _ in 0..1000 {
+                    resident.tick("leopard_gecko", &cage, &mut x, &mut y, &mut facing, 0.05, daylight, &mut rng);
+                    if resident.shelter_depth > 0.0 {
+                        assert!((door - x).abs() <= 1.0 && !resident.walking);
+                    }
+                    assert_eq!(resident.sprite(facing).name == "s-lie-sleep",
+                        resident.shelter_depth == 1.0 && resident.target.is_some());
+                    if rested && resident.shelter_depth < 1.0 {
+                        assert_ne!(resident.sprite(facing).name, "s-lie-sleep");
+                    }
+                    rested |= resident.shelter_depth == 1.0;
+                    if rested && (door - x).abs() > 20.0 {
+                        assert!(!resident.behind_shelter());
+                        departed = true;
+                        break;
+                    }
                 }
-                rested |= resident.shelter_depth == 1.0;
-                if rested && (door - x).abs() > 20.0 {
-                    assert!(!resident.behind_shelter());
-                    departed = true;
-                    break;
-                }
+                assert!(rested && departed, "incomplete doorway visit from {start}");
             }
-            assert!(rested && departed, "incomplete doorway visit from {start}");
         }
     }
 
