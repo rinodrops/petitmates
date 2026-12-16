@@ -520,6 +520,7 @@ leopard_gecko  = 1
 enabled         = true    # show the glass-cage home window
 z_order         = "normal"  # "desktop" (behind windows), "normal", or "front"
 display_scale   = 0.5
+hide_clock      = false
 habitat         = "dry"   # "dry" or "pond"
 logical_w       = 1280     # snapped to 16 px
 logical_h       = 640

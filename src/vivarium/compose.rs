@@ -57,7 +57,7 @@ pub fn compose(
     let (mut back, glass) = static_layers(cfg, look);
     let inner = inner_rect(cfg.logical_w, cfg.logical_h);
     let cage = resolve_layout(inner, assembly, parts);
-    let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts);
+    let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts, true);
     over_layer(&mut back, &prop_back);
     composite_layers(cfg, look, &back, &glass, shelter.as_ref(), &prop_front, &cage, mates, 0.0, DragLight::Off)
 }
@@ -130,6 +130,7 @@ pub fn bake_prop_layers(
     cfg: &VivariumConfig,
     cage: &CageLayout,
     parts: &PartCatalog,
+    lit: bool,
 ) -> (Framebuffer, Option<Framebuffer>, Framebuffer) {
     let (pw, ph) = cfg.pixel_size();
     let sx = pw as f64 / cfg.logical_w.max(1) as f64;
@@ -141,9 +142,9 @@ pub fn bake_prop_layers(
     };
     let mut front = back.clone();
     let mut shelter = None;
-    draw_basking_beam(&mut back, cage, sx, sy);
+    if lit { draw_basking_beam(&mut back, cage, sx, sy); }
     if let Some((part, pose)) = cage.bank.as_deref() {
-        blit_placed_prop(&mut back, part, *pose, sx, sy);
+        blit_placed_prop(&mut back, part, *pose, sx, sy, false);
     }
     for inst in &cage.placed {
         let Some(part) = parts.get(&inst.part_id) else {
@@ -173,7 +174,8 @@ pub fn bake_prop_layers(
             metal(wall.min(joint), wall.max(joint), top, top + 2.0);
             metal(joint - 1.2, joint + 1.2, top, pose.top + 2.0);
         }
-        blit_placed_prop(fb, part, inst.pose, sx, sy);
+        let unlit = !lit && matches!(inst.part_id.as_str(), "basking_lamp" | "uvb_tube");
+        blit_placed_prop(fb, part, inst.pose, sx, sy, unlit);
     }
     (back, shelter, front)
 }
@@ -198,10 +200,20 @@ fn blit_placed_prop(
     pose: super::Pose,
     sx: f64,
     sy: f64,
+    unlit: bool,
 ) {
     let dw = (pose.sw * sx).round().max(1.0) as u32;
     let dh = (pose.sh * sy).round().max(1.0) as u32;
-    let scaled = scale_rgba_triangle(&part.rgba, part.img_w, part.img_h, dw, dh);
+    let mut scaled = scale_rgba_triangle(&part.rgba, part.img_w, part.img_h, dw, dh);
+    if unlit {
+        // Suppress the bright bulb/tube before transforming the fixture. Keep the housing.
+        for pixel in scaled.chunks_exact_mut(4) {
+            let power = (pixel[0] as u16 + pixel[1] as u16).saturating_sub(260).min(170);
+            for channel in &mut pixel[..3] {
+                *channel = (*channel as u16 * (255 - power) / 255) as u8;
+            }
+        }
+    }
     let scaled = if pose.flip_x {
         mirror_rgba(&scaled, dw, dh)
     } else {
@@ -762,7 +774,7 @@ fn put(fb: &mut Framebuffer, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) {
     fb.rgba[i + 3] = a;
 }
 
-fn over(fb: &mut Framebuffer, x: u32, y: u32, sr: u8, sg: u8, sb: u8, sa: u8) {
+pub(super) fn over(fb: &mut Framebuffer, x: u32, y: u32, sr: u8, sg: u8, sb: u8, sa: u8) {
     if sa == 0 {
         return;
     }
@@ -934,7 +946,7 @@ mod tests {
                     h: 60,
                     rgba: vec![0; 100 * 60 * 4],
                 };
-                blit_placed_prop(&mut fb, &part, pose, scale, scale);
+                blit_placed_prop(&mut fb, &part, pose, scale, scale, false);
                 for (i, pixel) in fb.rgba.chunks_exact(4).enumerate() {
                     let expected =
                         (left..left + w).contains(&(i % 100)) && (left..left + h).contains(&(i / 100));
@@ -964,7 +976,7 @@ mod tests {
             let mut loader = LayoutLoader::preset(habitat);
             let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
             let (mut back, glass) = static_layers(&cfg, &look);
-            let (props, shelter, front) = bake_prop_layers(&cfg, &cage, &loader.parts);
+            let (props, shelter, front) = bake_prop_layers(&cfg, &cage, &loader.parts, true);
             over_layer(&mut back, &props);
             let frame = |time| {
                 let fb = composite_layers(
@@ -975,6 +987,20 @@ mod tests {
             };
             assert_eq!(frame(0.) == frame(1.), cage.water_alpha == 0);
         }
+    }
+
+    #[test]
+    fn night_lamps_lose_their_beam_but_keep_the_same_walk_surface() {
+        use crate::vivarium::{LayoutLoader, habitat::Habitat};
+        let cfg = VivariumConfig { habitat: Habitat::Pond, ..Default::default() };
+        let mut loader = LayoutLoader::preset(cfg.habitat);
+        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+        let cage = loader.cage(inner);
+        let (lit, _, _) = bake_prop_layers(&cfg, &cage, &loader.parts, true);
+        let (dark, _, _) = bake_prop_layers(&cfg, &cage, &loader.parts, false);
+        assert!(lit.rgba.chunks_exact(4).zip(dark.rgba.chunks_exact(4))
+            .any(|(a, b)| a[3] > 0 && b[3] == 0));
+        assert!(std::rc::Rc::ptr_eq(&cage, &loader.cage(inner)));
     }
 
     #[test]
@@ -999,7 +1025,7 @@ mod tests {
             w: logical_width(120), h: 464,
             rgba: vec![0; (logical_width(120) * 464 * 4) as usize],
         };
-        blit_placed_prop(&mut fb, part, ramp.pose, 1.0, 1.0);
+        blit_placed_prop(&mut fb, part, ramp.pose, 1.0, 1.0, false);
         let painted_top = |fraction: f64| {
             let x = (ramp.pose.left + ramp.pose.sw * fraction) as u32;
             let top = (0..fb.h).find(|&y| alpha_at(&fb, x, y) > 32).unwrap();

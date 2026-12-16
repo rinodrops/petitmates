@@ -1137,7 +1137,7 @@ fn tick_all() {
             let result = cage::switch(app, id);
             app.library.reply(result);
         }
-        if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars); }
+        if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars, app.lang == "ja"); }
 
         // Tiered window-list refresh.
         // Phase 1 — all mutations to win_cache happen here before we borrow wins.

@@ -158,6 +158,7 @@ impl CharState {
 }
 
 struct VivariumWindow {
+    cycle: vivarium::cycle::Cycle,
     temporary_normal: bool,
     shell_hit: std::cell::Cell<Option<(isize, Instant, macos_wm::DesktopSurface)>>,
     transfer: Option<Transfer>,
@@ -629,6 +630,11 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint) -> bool {
         return true;
     }
     if let Some(v) = &mut app.vivarium {
+        if let Some(point) = v.resident_pointer {
+            if v.cycle.select(&v.cfg, point) {
+                return true;
+            }
+        }
         if let Some(id) = v.residents.hover {
             v.resident_pointer = None;
             if v.residents.begin(id, v.resident_point(mouse)) {
@@ -784,7 +790,9 @@ fn update_cmd_hit_participation(app: &mut AppState) {
     if let Some(v) = &mut app.vivarium {
         let over_cage = preview && point_in_ns_rect(unsafe { v.panel.frame() }, mouse) && v.desktop_glass_at(mouse, front, false);
         v.resident_pointer = over_cage.then(|| v.resident_point(mouse));
-        let hover = v.resident_pointer.and_then(|p| v.residents.pick(p, v.layer_prop_front.as_ref(), v.layer_shelter.as_ref()));
+        let hover = v.resident_pointer
+            .filter(|&p| !vivarium::cycle::Cycle::on_switch(&v.cfg, p))
+            .and_then(|p| v.residents.pick(p, v.layer_prop_front.as_ref(), v.layer_shelter.as_ref()));
         v.resident_dirty |= v.residents.hover != hover;
         v.residents.hover = hover;
         let edge = match v.interact {
@@ -1320,6 +1328,7 @@ fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
     }
     let v = app.vivarium.as_mut().unwrap();
     v.cfg = next.config;
+    v.cycle = Default::default();
     v.residents.cancel();
     v.layer_back = None;
     v.dirty = true;
@@ -1425,6 +1434,15 @@ fn present_vivarium(app: &mut AppState) {
     let (ptw, pth) = cfg.point_size();
     let sx = pw as f64 / cfg.logical_w.max(1) as f64;
     let sy = ph as f64 / cfg.logical_h.max(1) as f64;
+    if let Some(v) = &mut app.vivarium {
+        let lit = v.cycle.lamps_on();
+        let controls = v.resident_pointer.is_some() && app.editor.is_none();
+        v.resident_dirty |= v.cycle.update(&cfg, controls, app.lang == "ja");
+        if lit != v.cycle.lamps_on() {
+            v.layer_back = None;
+            v.resident_dirty = true;
+        }
+    }
     let has_mates = app.chars.iter().any(|c| c.affiliation == Affiliation::Vivarium);
     if !has_mates {
         if let Some(vivi) = app.vivarium.as_ref() {
@@ -1543,7 +1561,7 @@ fn present_vivarium(app: &mut AppState) {
                 Some(e) => e.session.layers(&cfg, &look),
                 None => vivarium::static_layers(&cfg, &look),
             };
-            let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts);
+            let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts, vivi.cycle.lamps_on());
             vivarium::over_layer(&mut back, &prop_back);
             vivi.layer_back = Some(back);
             vivi.layer_glass = Some(glass);
@@ -1554,7 +1572,7 @@ fn present_vivarium(app: &mut AppState) {
         }
         let mut poses = vivi.residents.frame(
             mate_pix,
-            vivi.resident_pointer,
+            vivi.resident_pointer.filter(|&p| !vivarium::cycle::Cycle::on_switch(&cfg, p)),
             vivi.layer_prop_front.as_ref(),
             vivi.layer_shelter.as_ref(),
         );
@@ -1602,6 +1620,7 @@ fn present_vivarium(app: &mut AppState) {
             t_sec,
             vivi.light,
         );
+        vivi.cycle.finish(&mut fb);
         if let Some(t) = vivi.transfer {
             t.mark_foothold(&mut fb, &cfg);
         }
@@ -1724,7 +1743,7 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
     let Some(v) = app.vivarium.as_ref().filter(|v| v.cfg.enabled) else { return };
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
     let cage = app.vivi_layout.cage(inner);
-    let daylight = (7..18).contains(&chrono::Timelike::hour(&chrono::Local::now()));
+    let daylight = v.cycle.daylight();
     let mut rng = rand::rng();
     for ch in &mut app.chars {
         if ch.affiliation == Affiliation::Vivarium
@@ -3874,6 +3893,7 @@ pub fn run() {
             last_water_frame: 0,
             last_blit: Vec::new(),
             backdrop_blur: None,
+            cycle: Default::default(),
             interact: None,
             preview_size: None,
             light: DragLight::Off,

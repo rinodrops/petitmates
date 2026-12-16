@@ -11,6 +11,7 @@ pub(crate) mod sprites;
 pub mod edit;
 pub(crate) mod editor;
 mod compose;
+pub(crate) mod cycle;
 pub(crate) mod layout;
 mod look;
 mod occupancy;
@@ -90,6 +91,7 @@ pub struct VivariumConfig {
     /// Show the owned cage window.
     pub enabled: bool,
     pub restore_startup_placement: bool,
+    pub hide_clock: bool,
     pub z_order: ZOrder,
     pub habitat: habitat::Habitat,
     pub display_scale: f64,
@@ -129,6 +131,7 @@ impl Default for VivariumConfig {
         Self {
             enabled: true,
             restore_startup_placement: false,
+            hide_clock: false,
             z_order: ZOrder::Normal,
             habitat: habitat::Habitat::Dry,
             display_scale: DEFAULT_ZOOM,
