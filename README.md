@@ -165,6 +165,8 @@ Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pau
 
 In **Settings → Display → Vivarium Zoom**, drag the value or type a multiplier from 0.25× to 2× (25–200%). The default is 0.5× (50%). Zoom scales the glass, props, and residents together on this device. It preserves the saved dimensions, walking surfaces, and Free Roam pet size. Hiding the vivarium pauses its residents until you show it again.
 
+When the pointer rests over the vivarium in **normal** or **front**, the entire cage fades to 10% opacity. Clicks still reach the window behind it. Move the pointer away to restore the view, or hold **⌘** on macOS or **Ctrl** on Windows to restore it immediately. Editing and **desktop** keep full opacity. To turn off fading, enable **Settings → Display → Keep the vivarium fully visible on hover**.
+
 The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize.
 
 Select a basking lamp in the vivarium to adjust **Beam spread**. Drag the slider from 10° to 90°, or choose **Spot** (10°), **Standard** (50°), or **Flood** (90°). Narrow beams look brighter at the center. **Apply** saves the angle with the lamp. Existing lamps start at 50°. Beam spread only affects the light you see. Pets keep their usual basking spots.

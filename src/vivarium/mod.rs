@@ -2,6 +2,7 @@
 
 pub(crate) mod backdrops;
 pub(crate) mod library;
+pub(crate) mod hover;
 pub(crate) mod startup;
 pub(crate) mod pet_menu;
 pub mod habitat;
@@ -93,6 +94,7 @@ pub struct VivariumConfig {
     pub z_order: ZOrder,
     pub habitat: habitat::Habitat,
     pub display_scale: f64,
+    pub keep_opaque_on_hover: bool,
     pub logical_w: u32,
     pub logical_h: u32,
     /// Native window origin. macOS: bottom-left (Y up). Windows: top-left (Y down).
@@ -132,6 +134,7 @@ impl Default for VivariumConfig {
             z_order: ZOrder::Normal,
             habitat: habitat::Habitat::Dry,
             display_scale: DEFAULT_ZOOM,
+            keep_opaque_on_hover: false,
             logical_w: 1280,
             logical_h: 640,
             origin_x: None,

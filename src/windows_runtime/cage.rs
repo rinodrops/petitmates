@@ -78,6 +78,7 @@ pub(super) struct Cage {
     look: LookConfig,
     layers: Option<Layers>,
     last_draw: Option<Instant>,
+    hover: vivarium::hover::HoverFade,
     #[cfg(test)]
     uploads: usize,
 }
@@ -424,6 +425,7 @@ impl Cage {
             uploads: 0,
             layers: None,
             last_draw: None,
+            hover: Default::default(),
         })
     }
 
@@ -482,6 +484,53 @@ impl Cage {
             }
         }
     }
+
+    fn update_hover(&mut self, now: Instant, chars: &[CharState]) {
+        let hwnd = self.hwnd;
+        let busy = self.editor.is_some()
+            || self.resize.is_some()
+            || self.transfer.is_some()
+            || self.glass_grab.is_some()
+            || self.residents.captured().is_some()
+            || chars.iter().any(|ch| ch.drag_offset.is_some())
+            || unsafe {
+                GetAsyncKeyState(VK_CONTROL as i32) < 0 || GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0
+            };
+        self.hover.update(now, &self.cfg, busy, || unsafe {
+            let mut pt = POINT { x: 0, y: 0 };
+            let mut rect: RECT = mem::zeroed();
+            if IsWindowVisible(hwnd) == 0
+                || GetCursorPos(&mut pt) == 0
+                || GetWindowRect(hwnd, &mut rect) == 0
+                || PtInRect(&rect, pt) == 0
+            {
+                return false;
+            }
+            // WS_EX_TRANSPARENT makes WindowFromPoint report the click target.
+            // A child control belongs to the z-order of its top-level window.
+            let hit = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+            if hit == hwnd || hit.is_null() {
+                return true;
+            }
+            let mut above = hwnd;
+            // Bound traversal in case windows are reordered during the query.
+            for _ in 0..512 {
+                above = GetWindow(above, GW_HWNDPREV);
+                if above.is_null() {
+                    return true;
+                }
+                if above == hit {
+                    return false;
+                }
+            }
+            false
+        });
+    }
+
+    fn hover_alpha(&self) -> u8 {
+        (self.hover.opacity() * 255.0).round() as u8
+    }
+
     fn rect(&self) -> RECT {
         unsafe {
             let mut r = mem::zeroed();
@@ -499,6 +548,7 @@ impl Cage {
     pub(super) fn toggle(&mut self, chars: &mut [CharState]) {
         self.restore(chars);
         self.cfg.enabled = !self.cfg.enabled;
+        self.hover = Default::default();
         unsafe {
             let visibility = if self.cfg.enabled { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | visibility;
@@ -579,7 +629,13 @@ impl Cage {
         let dt = self
             .last_draw
             .map_or(0., |last| now.duration_since(last).as_secs_f64());
-        if self.last_draw.is_some() && dt < 1. / 12. {
+        // Sample before the 12 Hz cage limiter so a modifier or a fade also
+        // updates a completely still cage. Keep the baked layers intact.
+        let previous = self.hover_alpha();
+        self.update_hover(now, chars);
+        let alpha = self.hover_alpha();
+        let opacity_changed = alpha != previous;
+        if !opacity_changed && self.last_draw.is_some() && dt < 1. / 12. {
             return;
         }
         if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
@@ -591,7 +647,7 @@ impl Cage {
             self.layers = None;
             self.last_draw = None;
         }
-        let mut repaint = self.last_draw.is_none();
+        let mut repaint = opacity_changed || self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
             if self.editor.is_none() && self.cfg.z_order == ZOrder::Desktop && now >= self.next_shell_check {
@@ -850,7 +906,7 @@ impl Cage {
                 fb.h as i32,
                 dst.x,
                 dst.y,
-                255,
+                alpha,
             )
         };
         #[cfg(test)]
