@@ -1395,9 +1395,7 @@ fn present_vivarium(app: &mut AppState) {
         let result = switch_library_cage(app, id);
         app.library.reply(result);
     }
-    if editor::closed(app) {
-        editor::close(app);
-    }
+    editor::poll(app);
     if app.vivi_look.reload_if_changed() {
         if let Some(v) = app.vivarium.as_mut() {
             if !v.layers_look.as_ref().is_some_and(|old| old.raster_eq(&app.vivi_look.current)) {
@@ -1470,7 +1468,7 @@ fn present_vivarium(app: &mut AppState) {
     let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
     let cage = if let Some(e) = &mut app.editor {
         e.session.refresh(&app.vivi_layout.parts);
-        e.session.preview.clone()
+        e.session.scene()
     } else {
         app.vivi_layout.cage(inner)
     };
@@ -2452,15 +2450,6 @@ define_class!(
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     editor::open(app, self.mtm());
-                }
-            });
-        }
-
-        #[unsafe(method(cageEditAction:))]
-        fn cage_edit_action(&self, sender: &AnyObject) {
-            APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
-                    editor::action(app, sender);
                 }
             });
         }
