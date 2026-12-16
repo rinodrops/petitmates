@@ -161,7 +161,13 @@ Enable **Settings → Display → Startup pet placement → Restore last placeme
 
 ### Editing a vivarium on macOS and Windows 11
 
-Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pause the residents. Choose a prop from **All** or a category in **Props**, then click inside the vivarium to place it. Drag a placed prop to move it, or use its controls to flip it horizontally, rotate it, scale it (50–150%), or remove it. In the pond, use **Water & ground** to put the pool on the left or right, then adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides. **Background** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub. **Apply** checks the routes for the current residents, saves the layout, and resumes the animals. If a turtle cannot surface and reach land or a bearded dragon lacks a connected dry path, the editor stays open so you can adjust the layout. **Cancel** or closing the panel restores the previous layout.
+Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pause the residents. Click a prop in the vivarium or choose it from **List** in the inspector. The selected prop gets a white outline. Use the list to select overlapping props. Drag the prop to move it, or use the inspector to flip it horizontally, rotate it, scale it (50–150%), or remove it.
+
+- **Add prop** opens the full catalog. Choose a prop from **All** or a category, then click inside the vivarium to place it. **Back** returns to your selection without losing edits.
+- In the pond, **Ground** lets you put the pool on the left or right and adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides.
+- **Environment** previews day or night lighting for this editing session only. **Backdrop** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub.
+
+Each drag or slider adjustment counts as one undo or redo step. **Apply** checks the routes for the current residents, saves the layout, and resumes the animals. If a turtle cannot surface and reach land or a bearded dragon lacks a connected dry path, the editor stays open so you can adjust the layout. **Cancel** or closing the panel restores the previous layout.
 
 In **Settings → Display → Vivarium Zoom**, drag the value or type a multiplier from 0.25× to 2× (25–200%). The default is 0.5× (50%). Zoom scales the glass, props, and residents together on this device. It preserves the saved dimensions, walking surfaces, and Free Roam pet size. Hiding the vivarium pauses its residents until you show it again.
 

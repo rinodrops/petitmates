@@ -7,6 +7,24 @@ use crate::vivarium::{
 };
 use std::rc::Rc;
 
+mod inspector;
+pub use inspector::{Editor, HEIGHT, Outcome, WIDTH};
+
+pub const PLACED: isize = 15;
+pub const UNDO: isize = 16;
+pub const REDO: isize = 17;
+pub const BEGIN: isize = 18;
+pub const END: isize = 19;
+pub const TIME: isize = 25;
+pub const POSITION: isize = 26;
+
+const SELECTION: isize = 0;
+const WATER: isize = 1;
+const BACKGROUND: isize = 2;
+const CATALOG: isize = 3;
+const LIST: isize = 4;
+const ENVIRONMENT: isize = 5;
+
 pub const LIB_PAGE: usize = 6;
 pub const CATEGORY: isize = 10;
 pub const PREV: isize = 11;
@@ -109,7 +127,10 @@ pub const GROUPS: &[Category] = &[
 ];
 
 // Popup index zero lists every placeable prop. Later indices follow GROUPS.
-pub fn picker_ids(category: usize, parts: &vivarium::PartCatalog) -> impl Iterator<Item = &'static str> {
+pub fn picker_ids(
+    category: usize,
+    parts: &vivarium::PartCatalog,
+) -> impl Iterator<Item = &'static str> {
     GROUPS
         .iter()
         .enumerate()
@@ -138,7 +159,20 @@ struct StaticLayers {
     glass: vivarium::Framebuffer,
 }
 
+// Only authoring data is undoable. Never retain raster layers or walk surfaces.
+#[derive(Clone)]
+struct Snapshot {
+    draft: vivarium::LayoutConfig,
+    selected: Option<usize>,
+    time: u8,
+}
+
 pub struct Session {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    gesture: Option<Snapshot>,
+    time: u8,
+    pub night: bool,
     layers: Option<StaticLayers>,
     pub ja: bool,
     pub draft: vivarium::LayoutConfig,
@@ -163,8 +197,29 @@ impl Session {
         edit::prepare(&mut draft);
         let inherited_bg = cfg.back.image.clone();
         let active_bg = draft.background.as_deref().unwrap_or(&inherited_bg);
-        let bg_page = BACKDROPS.iter().position(|b| b.id == active_bg).unwrap_or(0) / BG_PAGE_SIZE;
+        let bg_page = BACKDROPS
+            .iter()
+            .position(|b| b.id == active_bg)
+            .unwrap_or(0)
+            / BG_PAGE_SIZE;
+        let selected = preview
+            .placed
+            .iter()
+            .find(|p| p.part_id == "basking_lamp")
+            .or_else(|| preview.placed.iter().find(|p| edit::catalog_id(&p.part_id)))
+            .filter(|p| {
+                draft
+                    .instances
+                    .get(p.index)
+                    .is_some_and(|item| item.part == p.part_id)
+            })
+            .map(|p| representative(&draft, p.index));
         Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            gesture: None,
+            time: 1,
+            night: false,
             layers: None,
             ja,
             inherited_bg,
@@ -173,14 +228,10 @@ impl Session {
             original: draft.clone(),
             draft,
             preview,
-            selected: None,
+            selected,
             armed: None,
             drag: None,
-            tab: if cfg.habitat == habitat::Habitat::Pond {
-                1
-            } else {
-                0
-            },
+            tab: SELECTION,
             category: 0,
             page: 0,
             bg_page,
@@ -209,20 +260,10 @@ impl Session {
     }
 
     pub fn active_bg(&self) -> &str {
-        self.draft.background.as_deref().unwrap_or(&self.inherited_bg)
-    }
-    pub fn dimensions(&self, parts: &vivarium::PartCatalog) -> String {
-        let Some(i) = self.selected else {
-            return String::new();
-        };
-        let inst = &self.draft.instances[i];
-        let p = &parts[&inst.part];
-        format!(
-            "{}   {:.1} × {:.1} cm",
-            prop_name(&inst.part, p, self.ja),
-            p.dest_w as f64 * inst.scale / PX_PER_CM,
-            p.dest_h as f64 * inst.scale / PX_PER_CM
-        )
+        self.draft
+            .background
+            .as_deref()
+            .unwrap_or(&self.inherited_bg)
     }
     pub fn selected_beam(&self) -> Option<u8> {
         let item = self.draft.instances.get(self.selected?)?;
@@ -247,7 +288,76 @@ impl Session {
         ];
         Some(vals)
     }
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            draft: self.draft.clone(),
+            selected: self.selected,
+            time: self.time,
+        }
+    }
+
+    fn record(&mut self, before: Snapshot) {
+        if self.draft != before.draft || self.time != before.time {
+            if self.undo.len() == 100 {
+                self.undo.remove(0);
+            }
+            self.undo.push(before);
+            self.redo.clear();
+        }
+    }
+
+    fn finish_gesture(&mut self) {
+        if let Some(before) = self.gesture.take() {
+            self.record(before);
+        }
+        self.drag = None;
+    }
+
+    fn history(&mut self, undo: bool) {
+        self.finish_gesture();
+        let current = self.snapshot();
+        let (from, to) = if undo {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        if let Some(state) = from.pop() {
+            to.push(current);
+            self.draft = state.draft;
+            self.time = state.time;
+            self.selected = state.selected;
+            self.armed = None;
+            if matches!(self.tab, CATALOG | LIST) {
+                self.tab = SELECTION;
+            }
+        }
+    }
+
     pub fn change(
+        &mut self,
+        tag: isize,
+        value: f64,
+        parts: &vivarium::PartCatalog,
+    ) -> Result<(), &'static str> {
+        match tag {
+            BEGIN => {
+                self.finish_gesture();
+                self.gesture = Some(self.snapshot());
+            }
+            END => self.finish_gesture(),
+            UNDO | REDO => self.history(tag == UNDO),
+            _ => {
+                let before = self.gesture.is_none().then(|| self.snapshot());
+                self.perform(tag, value, parts)?;
+                if let Some(snapshot) = before {
+                    self.record(snapshot);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn perform(
         &mut self,
         tag: isize,
         value: f64,
@@ -260,7 +370,11 @@ impl Session {
         }
         self.cage_focus = false;
         match tag {
-            1 if (0.0..=2.).contains(&value) => {
+            1 if (0.0..=ENVIRONMENT as f64).contains(&value) => {
+                if value as isize == CATALOG && self.tab != CATALOG {
+                    self.category = 0;
+                    self.page = 0;
+                }
                 self.tab = value as isize;
                 self.armed = None;
             }
@@ -269,17 +383,39 @@ impl Session {
                 self.page = 0;
                 self.armed = None;
             }
+            PLACED => {
+                let i = value as usize;
+                if value >= 0. && self.placeable(i, parts) {
+                    self.selected = Some(i);
+                    self.tab = SELECTION;
+                    self.armed = None;
+                }
+            }
+            TIME if (0.0..=2.0).contains(&value) => self.time = value as u8,
+            POSITION => {
+                if let Some(i) = self.selected {
+                    let inst = &self.draft.instances[i];
+                    let pose = layout::instance_pose(inner, inst, &parts[&inst.part]);
+                    let (s, a) = (inst.scale, inst.angle_deg);
+                    let pt = (inner.x as f64 + value * PX_PER_CM, pose.top + pose.sh);
+                    edit::transform(&mut self.draft, inner, parts, i, Some(pt), s, a);
+                }
+            }
             POOL_SIDE => edit::set_pool_side(&mut self.draft, inner, parts, value == 1.),
             BG_PREV => self.bg_page = self.bg_page.saturating_sub(1),
             BG_NEXT => self.bg_page = (self.bg_page + 1).min((BACKDROPS.len() - 1) / BG_PAGE_SIZE),
-            PREV => self.page = self.page.saturating_sub(1),
+            PREV => {
+                self.armed = None;
+                self.page = self.page.saturating_sub(1);
+            }
             NEXT => {
-                self.page =
-                    (self.page + 1).min(picker_ids(self.category, parts).count().saturating_sub(1) / LIB_PAGE)
+                self.armed = None;
+                self.page = (self.page + 1)
+                    .min(picker_ids(self.category, parts).count().saturating_sub(1) / LIB_PAGE)
             }
             MATERIAL.. if tag < MATERIAL + LIB_PAGE as isize => {
-                if let Some(id) =
-                    picker_ids(self.category, parts).nth(self.page * LIB_PAGE + (tag - MATERIAL) as usize)
+                if let Some(id) = picker_ids(self.category, parts)
+                    .nth(self.page * LIB_PAGE + (tag - MATERIAL) as usize)
                 {
                     if id == "basking_lamp" && self.draft.instances.iter().any(|i| i.part == id) {
                         return Err(jp(
@@ -293,7 +429,6 @@ impl Session {
                     } else {
                         Some(id.into())
                     };
-                    self.selected = None;
                     self.drag = None;
                 }
             }
@@ -367,7 +502,9 @@ impl Session {
     #[cfg(target_os = "macos")]
     pub fn delete_focused(&mut self) -> bool {
         if self.cage_focus && self.tab == 0 && self.selected.is_some() {
+            let before = self.snapshot();
             self.remove();
+            self.record(before);
             true
         } else {
             false
@@ -375,19 +512,30 @@ impl Session {
     }
     pub fn down(&mut self, (x, y): (f64, f64), parts: &vivarium::PartCatalog) -> bool {
         let inner = self.preview.inner;
+        self.finish_gesture();
+        let mut before = self.snapshot();
         let selected = if let Some(id) = self.armed.take() {
             let Some(i) = edit::add(&mut self.draft, &id, parts) else {
                 return false;
             };
             if !edit::transform(&mut self.draft, inner, parts, i, Some((x, y)), 1., 0.) {
                 self.draft.instances.truncate(i);
-                None
+                return false;
             } else {
                 Some(i)
             }
         } else {
-            edit::hit(&self.draft, inner, parts, x, y).map(|i| representative(&self.draft, i))
+            let hit =
+                edit::hit(&self.draft, inner, parts, x, y).map(|i| representative(&self.draft, i));
+            // Undoing a move keeps the moved object selected.
+            before.selected = hit;
+            hit
         };
+        if selected.is_none() && self.draft.bank.is_some() && self.preview.depth_at(x, y) > 0. {
+            self.tab = WATER;
+            self.cage_focus = false;
+            return false;
+        }
         self.selected = selected;
         self.cage_focus = selected.is_some();
         self.drag = selected.map(|i| {
@@ -396,7 +544,8 @@ impl Session {
             (p.left + p.sw / 2. - x, p.top + p.sh - y)
         });
         if selected.is_some() {
-            self.tab = 0;
+            self.gesture = Some(before);
+            self.tab = SELECTION;
         }
 
         self.selected.is_some()
@@ -418,7 +567,11 @@ impl Session {
         )
     }
     pub fn up(&mut self) -> bool {
-        self.drag.take().is_some()
+        if self.drag.is_none() {
+            return false;
+        }
+        self.finish_gesture();
+        true
     }
     pub fn apply<'a>(
         &mut self,
@@ -467,13 +620,17 @@ impl Session {
                 doors_changed
             };
             if paths_changed || uses_changed_target {
-                let side = |cfg: &vivarium::LayoutConfig| cfg.bank.as_ref().is_some_and(|b| b.pool_on_right);
+                let side = |cfg: &vivarium::LayoutConfig| {
+                    cfg.bank.as_ref().is_some_and(|b| b.pool_on_right)
+                };
                 let preferred = if side(&self.original) != side(&self.draft) {
                     (2 * inner.x + inner.w) as f64 - x
                 } else {
                     x
                 };
-                if let Some(foot) = habitat::editor_foothold(&candidate, species, preferred, habitat) {
+                if let Some(foot) =
+                    habitat::editor_foothold(&candidate, species, preferred, habitat)
+                {
                     feet.push((index, foot));
                 } else {
                     return Err(if species == "pond_turtle" {
@@ -493,9 +650,12 @@ impl Session {
                 }
             }
         }
-        loader
-            .save(&self.draft, candidate)
-            .map_err(|err| format!("{} ({err})", jp(ja, "保存できませんでした", "Could not save")))?;
+        loader.save(&self.draft, candidate).map_err(|err| {
+            format!(
+                "{} ({err})",
+                jp(ja, "保存できませんでした", "Could not save")
+            )
+        })?;
         Ok(feet)
     }
     pub fn modified(&self) -> bool {
@@ -505,7 +665,8 @@ impl Session {
         if self.rendered == self.draft {
             return;
         }
-        let same = self.rendered.bank == self.draft.bank && self.rendered.substrate == self.draft.substrate;
+        let same = self.rendered.bank == self.draft.bank
+            && self.rendered.substrate == self.draft.substrate;
         let inner = self.preview.inner;
         let mut preview = layout::assemble(
             inner,
@@ -525,12 +686,29 @@ impl Session {
         self.preview = Rc::new(preview);
         self.rendered = self.draft.clone();
     }
+    // The time preview affects only the editor. Keep the authored lamp and
+    // resident targets in the unmodified scene used by apply().
+    pub fn scene(&self) -> Rc<vivarium::CageLayout> {
+        let mut scene = self.preview.clone();
+        if self.night && scene.lamp.is_some() {
+            Rc::make_mut(&mut scene).lamp = None;
+        }
+        scene
+    }
+
     pub fn outline(
         &self,
         fb: &mut vivarium::Framebuffer,
         cfg: &VivariumConfig,
         parts: &vivarium::PartCatalog,
     ) {
+        if self.night {
+            for px in fb.rgba.chunks_exact_mut(4) {
+                for (c, gain) in px.iter_mut().zip([110u16, 145, 197]) {
+                    *c = (*c as u16 * gain >> 8) as u8;
+                }
+            }
+        }
         let Some(i) = self.selected else { return };
         let inst = &self.draft.instances[i];
         let pts = edit::corners(layout::instance_pose(
@@ -552,13 +730,12 @@ impl Session {
                 let t = j as f64 / n as f64;
                 let a = (x + (u - x) * t).round() as i32;
                 let b = (y + (v - y) * t).round() as i32;
-                if a >= 0 && b >= 0 && (a as u32) < fb.w && (b as u32) < fb.h {
-                    let k = (b as usize * fb.w as usize + a as usize) * 4;
-                    fb.rgba[k..k + 4].copy_from_slice(if j / 6 % 2 == 0 {
-                        &[255, 255, 255, 255]
-                    } else {
-                        &[60, 93, 70, 255]
-                    });
+                let radius = (cfg.backing_scale * 0.85).floor().max(0.) as i32;
+                for y in (b - radius).max(0)..=(b + radius).min(fb.h as i32 - 1) {
+                    for x in (a - radius).max(0)..=(a + radius).min(fb.w as i32 - 1) {
+                        let k = (y as usize * fb.w as usize + x as usize) * 4;
+                        fb.rgba[k..k + 4].copy_from_slice(&[255, 255, 255, 245]);
+                    }
                 }
             }
         }
@@ -567,7 +744,11 @@ impl Session {
 
 pub fn prop_name(id: &str, part: &layout::Part, ja: bool) -> String {
     if ja {
-        if let Some((_, label)) = GROUPS.iter().flat_map(|g| g.items).find(|(key, _)| *key == id) {
+        if let Some((_, label)) = GROUPS
+            .iter()
+            .flat_map(|g| g.items)
+            .find(|(key, _)| *key == id)
+        {
             return label.to_string();
         }
     }
@@ -582,7 +763,8 @@ pub fn art(parts: &vivarium::PartCatalog, id: &str) -> Option<image::RgbaImage> 
     let height = (2. * factor * p.dest_h as f64).round().max(1.) as u32;
     let thumbnail = |p: &layout::Part| {
         let raw =
-            image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(p.img_w, p.img_h, p.rgba.as_slice()).unwrap();
+            image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(p.img_w, p.img_h, p.rgba.as_slice())
+                .unwrap();
         image::imageops::thumbnail(&raw, width, height)
     };
     let mut image = thumbnail(p);
@@ -643,11 +825,22 @@ mod tests {
             assert_eq!(old.lamp, editor.preview.lamp);
         }
         assert_eq!(fs::read_to_string(&path).unwrap(), pond.builtin());
-        assert!(editor.apply(&mut loader, pond, residents()).unwrap().is_empty());
+        assert!(
+            editor
+                .apply(&mut loader, pond, residents())
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(builds(), before);
         let saved = load();
         assert_eq!(saved.current.instances[index("basking_lamp")].beam_deg, 68);
-        assert_eq!(fs::read_to_string(&path).unwrap().matches("beam_deg").count(), 1);
+        assert_eq!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .matches("beam_deg")
+                .count(),
+            1
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -669,7 +862,12 @@ mod tests {
         let builds = || vivarium::occupancy::WALK_BUILDS.with(|n| n.get());
         let mut session = Session::new(&mut loader, &cfg, false);
         let before = builds();
-        assert!(session.apply(&mut loader, pond, residents()).unwrap().is_empty());
+        assert!(
+            session
+                .apply(&mut loader, pond, residents())
+                .unwrap()
+                .is_empty()
+        );
         session.change(TERRAIN, 3., &loader.parts).unwrap();
         session.refresh(&loader.parts);
         assert_eq!(builds(), before);
@@ -725,7 +923,9 @@ mod tests {
         let mut backdrop = Session::new(&mut restored, &cfg, false);
         let before = builds();
         for i in 0..BACKDROPS.len() {
-            backdrop.change(BG + i as isize, 0., &restored.parts).unwrap();
+            backdrop
+                .change(BG + i as isize, 0., &restored.parts)
+                .unwrap();
             assert_eq!(backdrop.active_bg(), BACKDROPS[i].id);
         }
         assert!(

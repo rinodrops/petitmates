@@ -639,18 +639,18 @@ impl Cage {
             if !e.dirty && !repaint && self.layers.is_some() {
                 return;
             }
-            e.state.refresh(&self.layout.parts);
-            vivarium::library::apply_background(cfg, &e.state.draft);
+            e.session.refresh(&self.layout.parts);
+            vivarium::library::apply_background(cfg, &e.session.draft);
             e.dirty = false;
             self.layers = None;
-            e.state.preview.clone()
+            e.session.scene()
         } else {
             vivarium::library::apply_background(cfg, &self.layout.current);
             self.layout.cage(inner)
         };
         let layers = self.layers.get_or_insert_with(|| {
             let (mut back, glass) = match &mut self.editor {
-                Some(e) => e.state.layers(cfg, &self.look),
+                Some(e) => e.session.layers(cfg, &self.look),
                 None => vivarium::static_layers(cfg, &self.look),
             };
             let (props, shelter, front) =
@@ -811,7 +811,7 @@ impl Cage {
             light,
         );
         if let Some(e) = &self.editor {
-            e.state.outline(&mut fb, cfg, &self.layout.parts);
+            e.session.outline(&mut fb, cfg, &self.layout.parts);
         }
         if let Some(t) = self.transfer {
             t.mark_foothold(&mut fb, cfg);
