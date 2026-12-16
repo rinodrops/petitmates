@@ -67,6 +67,9 @@ impl SavedCage {
             || cfg.bank.as_ref().is_some_and(|b| {
                 !(0.0..=1.0).contains(&b.start_fraction)
                     || !(b.start_fraction..=1.0).contains(&b.crest_fraction)
+                    || b.sand_ramp.as_ref().is_some_and(|s| {
+                        !s.valid() || s.required_width() > v::inner_rect(cage.width, cage.height).w as f64 + 1e-6
+                    })
                     || b.rise_px > 4096
                     || b.sand_px.is_some_and(|px| px > 4096)
             })

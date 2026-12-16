@@ -14,6 +14,7 @@ mod compose;
 pub(crate) mod layout;
 mod look;
 mod occupancy;
+mod shore;
 
 pub(super) use compose::{mirror_rgba, over_layer};
 pub use compose::{

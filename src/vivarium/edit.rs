@@ -75,7 +75,8 @@ pub fn hit(
 ) -> Option<usize> {
     for layer in [Layer::Front, Layer::Back] {
         for (i, inst) in cfg.instances.iter().enumerate().rev() {
-            if inst.layer != layer
+            if cfg.bank.as_ref().is_some_and(|b| b.linked(inst))
+                || inst.layer != layer
                 || inner.w + 2 * WALL_GLASS_W < habitat::logical_width(inst.min_width_cm)
             {
                 continue;
@@ -269,10 +270,7 @@ pub fn ground(cfg: &AssemblyConfig, inner: InnerRect, parts: &PartCatalog, x: f6
     let Some(bank) = &cfg.bank else {
         return sand as f64;
     };
-    let t = ((bank.from_pool_side(x / inner.w as f64) - bank.start_fraction)
-        / (bank.crest_fraction - bank.start_fraction).max(0.001))
-    .clamp(0., 1.);
-    bank.sand_px.unwrap_or(sand) as f64 + bank.rise_px as f64 * t * t * (3. - 2. * t)
+    bank.sand_px.unwrap_or(sand) as f64 + bank.height_at(x, inner.w as f64)
 }
 
 pub fn terrain(
@@ -316,7 +314,7 @@ pub fn set_pool_side(cfg: &mut AssemblyConfig, inner: InnerRect, parts: &PartCat
     follow_ground(cfg, &old, inner, parts);
 }
 
-fn follow_ground(
+pub(super) fn follow_ground(
     cfg: &mut AssemblyConfig,
     old: &AssemblyConfig,
     inner: InnerRect,
@@ -328,6 +326,11 @@ fn follow_ground(
         .enumerate()
         .filter(|(_, i)| i.mount == Mount::Floor)
     {
+        if old.bank.as_ref().is_some_and(|b| b.linked(inst))
+            || cfg.bank.as_ref().is_some_and(|b| b.linked(inst))
+        {
+            continue;
+        }
         let Some(p) = parts.get(&inst.part) else {
             continue;
         };

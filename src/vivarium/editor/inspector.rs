@@ -29,7 +29,8 @@ pub enum Outcome {
 impl Session {
     pub(super) fn placeable(&self, i: usize, parts: &PartCatalog) -> bool {
         self.draft.instances.get(i).is_some_and(|item| {
-            edit::catalog_id(&item.part)
+            !self.draft.bank.as_ref().is_some_and(|b| b.linked(item))
+                && edit::catalog_id(&item.part)
                 && parts.contains_key(&item.part)
                 && self.preview.inner.w + 2 * vivarium::WALL_GLASS_W
                     >= habitat::logical_width(item.min_width_cm)
@@ -131,7 +132,20 @@ impl Session {
                         "right": self.draft.bank.as_ref().is_some_and(|bank| bank.pool_on_right),
                         "maxStart": inner.w as f64 / PX_PER_CM * 0.8,
                     });
-                    view["cards"] = json!([{"id":"water_dish"}]);
+                    if let Some(shore) = self.draft.bank.as_ref().and_then(|b| b.sand_ramp.as_ref())
+                    {
+                        view["terrain"]["shore"] = json!({
+                            "values": shore.values(),
+                            "min": vivarium::shore::MIN,
+                            "max": shore.limits(inner),
+                            "run": vivarium::shore::RUN,
+                            "floor": shore.floor_cm(inner),
+                            "depth": (self.draft.water.depth_px - self.sand_depth(parts)) / PX_PER_CM,
+                        });
+                        view["cards"] = json!([{"id":"shore_ramp"}]);
+                    } else {
+                        view["cards"] = json!([{"id":"water_dish"}]);
+                    }
                 }
             }
             BACKGROUND => {
@@ -222,7 +236,7 @@ impl Editor {
                     if let Err(msg) = self.session.change(tag, value, &loader.parts) {
                         error = Some(msg.to_string());
                     }
-                    self.dirty |= matches!(tag, PLACED | UNDO | REDO | TERRAIN..=POSITION | SCALE..=BEAM_DIFFUSE | BG..MATERIAL);
+                    self.dirty |= matches!(tag, PLACED | UNDO | REDO | TERRAIN..=POSITION | SCALE..=BEAM_DIFFUSE | SAND_RAMP..=SHORE_DEPTH | BG..MATERIAL);
                 }
             }
             changed = true;
@@ -351,5 +365,79 @@ mod tests {
         assert_eq!(s.time, 1);
         assert!(s.update_lighting());
         assert_eq!(s.scene().lamp, original.lamp);
+    }
+    #[test]
+    fn sand_ramp_reuses_the_preview_and_preserves_the_original_ramp() {
+        let (loader, mut s) = pond();
+        let parts = &loader.parts;
+        let inner = s.preview.inner;
+        let before = s.draft.clone();
+        let builds = || vivarium::occupancy::WALK_BUILDS.with(|n| n.get());
+        let initial = builds();
+        s.change(1, WATER as f64, parts).unwrap();
+        s.change(SAND_RAMP, 1., parts).unwrap();
+        s.refresh(parts);
+        let v = s.view(parts, None);
+        assert!((v["terrain"]["shore"]["floor"].as_f64().unwrap() - 15.6).abs() < 0.01);
+        assert!(!s.preview.placed.iter().any(|p| p.part_id == "shore_ramp"));
+        s.change(BEGIN, 0., parts).unwrap();
+        for width in [11., 12., 22.] {
+            s.change(SHORE_FIELD + 1, width, parts).unwrap();
+            s.refresh(parts);
+        }
+        s.change(END, 0., parts).unwrap();
+        let shore = |s: &Session| s.draft.bank.as_ref().unwrap().sand_ramp.clone().unwrap();
+        assert!((shore(&s).floor_cm(inner) - 12.).abs() < 0.01);
+        s.change(UNDO, 0., parts).unwrap();
+        assert_eq!(shore(&s).flat_cm, 10.);
+        s.change(REDO, 0., parts).unwrap();
+        s.refresh(parts);
+        assert_eq!(builds(), initial);
+        let resolved = layout::assemble(inner, &s.draft, parts, None, s.preview.bank.as_ref());
+        assert_eq!(builds(), initial + 1);
+        assert!(Rc::ptr_eq(
+            s.preview.bank.as_ref().unwrap(),
+            resolved.bank.as_ref().unwrap()
+        ));
+        let left = resolved.turtle_landings[0];
+        let rest = resolved.pool_rest_x.unwrap();
+        let depth = |x| resolved.depth_at(x, resolved.occupancy.skyline_y(x).unwrap());
+        assert_eq!(depth(left), 0.);
+        assert!((depth(rest) / PX_PER_CM - 7.).abs() < 0.3);
+        for species in ["pond_turtle", "bearded_dragon"] {
+            assert!(
+                habitat::editor_foothold(
+                    &resolved,
+                    species,
+                    if species == "pond_turtle" { rest } else { 980. },
+                    habitat::Habitat::Pond
+                )
+                .is_some(),
+                "{species}"
+            );
+        }
+        let saved = toml::to_string(&s.draft).unwrap();
+        let copy: layout::AssemblyConfig = toml::from_str(&saved).unwrap();
+        assert_eq!(s.draft, copy);
+        s.change(SHORE_DEPTH, 8., parts).unwrap();
+        assert!(!edit::walk_changed(&copy, &s.draft, parts));
+        s.change(POOL_SIDE, 1., parts).unwrap();
+        s.refresh(parts);
+        let sum = (inner.x * 2 + inner.w) as f64;
+        assert!((left + s.preview.turtle_landings[0] - sum).abs() < 0.01);
+        assert!((rest + s.preview.pool_rest_x.unwrap() - sum).abs() < 0.01);
+        s.change(POOL_SIDE, 0., parts).unwrap();
+        s.change(SAND_RAMP, 0., parts).unwrap();
+        s.refresh(parts);
+        assert_eq!(
+            s.preview
+                .placed
+                .iter()
+                .filter(|p| p.part_id == "shore_ramp")
+                .count(),
+            1
+        );
+        assert_eq!(before.water, s.draft.water);
+        assert_eq!(before.bank, s.draft.bank);
     }
 }

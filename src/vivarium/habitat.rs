@@ -113,6 +113,11 @@ impl Resident {
     }
 
     pub fn drawing_foot(&self, cage: &CageLayout, x: f64, y: f64, facing: Dir, time: f64) -> f64 {
+        // A rising bank must not bury paused residents while the old walk
+        // surface is still cached. The final foothold is resolved on apply.
+        let y = cage.preview_water_floor.as_ref()
+            .and_then(|ys| ys.get((x - cage.inner.x as f64) as usize))
+            .map_or(y, |ground| y.min(*ground));
         if self.walking || self.activity != Activity::Breathe {
             // The skyline follows the rear silhouette. Set the feet just inside
             // the painted top face of the sand, branch or bank.
@@ -619,9 +624,28 @@ mod tests {
 
     #[test]
     fn shared_shore_has_a_dry_dragon_route_and_a_return_trip_for_the_turtle() {
-        let mut loader = LayoutLoader::preset(Habitat::Pond);
-        for cm in [45, 60, 90, 120] {
-            let cage = loader.cage(inner_rect(logical_width(cm), 464));
+        use crate::vivarium::{edit, editor, VivariumConfig};
+        for (cm, combined) in [(45, false), (60, false), (90, false), (120, false), (120, true)] {
+            let mut loader = LayoutLoader::preset(Habitat::Pond);
+            let inner = inner_rect(logical_width(cm), 464);
+            let cage = if combined {
+                let cfg = VivariumConfig {
+                    logical_w: logical_width(cm),
+                    logical_h: 464,
+                    habitat: Habitat::Pond,
+                    ..Default::default()
+                };
+                let mut session = editor::Session::new(&mut loader, &cfg, true);
+                session.change(editor::SAND_RAMP, 1., &loader.parts).unwrap();
+                let cage = super::super::layout::resolve_layout(inner, &session.draft, &loader.parts);
+                assert_eq!(cage.turtle_landings.len(), 2);
+                let rest = cage.pool_rest_x.unwrap();
+                let bottom = cage.occupancy.skyline_y(rest).unwrap();
+                assert!((cage.depth_at(rest, bottom) / edit::PX_PER_CM - 7.).abs() < 0.3);
+                Rc::new(cage)
+            } else {
+                loader.cage(inner)
+            };
             let mut dragon = Resident::default();
             let mut turtle = Resident::default();
             let (mut dx, mut dy) =
@@ -632,7 +656,7 @@ mod tests {
             let mut rng = rand::rngs::SmallRng::seed_from_u64(101);
             let (mut warmed, mut cooled, mut hauled, mut returned) = (false, false, false, false);
             let platform = cage.placed.iter().find(|p| p.part_id == "shore_ramp");
-            assert_eq!(platform.is_some(), cm == 120);
+            assert_eq!(platform.is_some(), cm == 120 && !combined);
             let mut visited = vec![false; cage.turtle_landings.len()];
             for _ in 0..16000 {
                 dragon.tick(
@@ -693,7 +717,7 @@ mod tests {
             }
             assert!(
                 cooled && returned && visited.iter().all(|&v| v),
-                "incomplete return trip in {cm} cm"
+                "incomplete return trip in {cm} cm, combined={combined}, warmed={warmed}, cooled={cooled}, returned={returned}, visited={visited:?}"
             );
         }
     }

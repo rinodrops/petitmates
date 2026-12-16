@@ -17,6 +17,9 @@ pub const BEGIN: isize = 18;
 pub const END: isize = 19;
 pub const TIME: isize = 25;
 pub const POSITION: isize = 26;
+pub(super) const SAND_RAMP: isize = 42;
+const SHORE_FIELD: isize = 43;
+const SHORE_DEPTH: isize = 48;
 
 const SELECTION: isize = 0;
 const WATER: isize = 1;
@@ -272,17 +275,9 @@ impl Session {
     pub fn terrain_values(&self, parts: &vivarium::PartCatalog) -> Option<[f64; 4]> {
         let b = self.draft.bank.as_ref()?;
         let inner = self.preview.inner;
-        let sand = b.sand_px.unwrap_or_else(|| {
-            self.draft
-                .substrate
-                .as_ref()
-                .and_then(|s| parts.get(s))
-                .map_or(23, |p| p.dest_h)
-        });
-
         let vals = [
             self.draft.water.depth_px / PX_PER_CM,
-            sand as f64 / PX_PER_CM,
+            self.sand_depth(parts) / PX_PER_CM,
             b.start_fraction * inner.w as f64 / PX_PER_CM,
             b.rise_px as f64 / PX_PER_CM,
         ];
@@ -354,6 +349,88 @@ impl Session {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn sand_depth(&self, parts: &vivarium::PartCatalog) -> f64 {
+        self.draft
+            .bank
+            .as_ref()
+            .and_then(|b| b.sand_px)
+            .or_else(|| {
+                self.draft
+                    .substrate
+                    .as_ref()
+                    .and_then(|id| parts.get(id))
+                    .map(|p| p.dest_h)
+            })
+            .unwrap_or(23) as f64
+    }
+
+    fn edit_shore(
+        &mut self,
+        tag: isize,
+        value: f64,
+        parts: &vivarium::PartCatalog,
+    ) -> Result<(), &'static str> {
+        let inner = self.preview.inner;
+        let sand = self.sand_depth(parts);
+        let old = self.draft.clone();
+        let Some(bank) = self.draft.bank.as_mut() else {
+            return Ok(());
+        };
+        if tag == SAND_RAMP {
+            if (value != 0.) == bank.sand_ramp.is_some() {
+                return Ok(());
+            }
+            if let Some(shore) = bank.sand_ramp.take() {
+                self.draft.water.depth_px = shore.previous_depth_px;
+            } else {
+                // Link the selected ramp, otherwise the existing ramp at the pool edge.
+                let ramp = self
+                    .selected
+                    .and_then(|i| old.instances.get(i))
+                    .filter(|p| p.part == "shore_ramp")
+                    .or_else(|| {
+                        old.instances.iter().find(|p| {
+                            p.part == "shore_ramp"
+                                && p.flip_x != bank.pool_on_right
+                                && parts.get(&p.part).is_some_and(|part| {
+                                    let pose = layout::instance_pose(inner, p, part);
+                                    let x = (pose.left + pose.sw / 2. - inner.x as f64)
+                                        / inner.w as f64;
+                                    bank.from_pool_side(x) < bank.start_fraction
+                                })
+                        })
+                    });
+                let shore = vivarium::shore::SandRamp::new(
+                    inner,
+                    ramp.and_then(|r| r.group),
+                    old.water.depth_px,
+                )
+                .ok_or(jp(
+                    self.ja,
+                    "内幅が足りません。ケージを広げてください。",
+                    "Widen the cage to fit both banks.",
+                ))?;
+                bank.sand_ramp = Some(shore);
+                self.draft.water.depth_px = sand + 7. * PX_PER_CM;
+                if self
+                    .selected
+                    .is_some_and(|i| bank.linked(&old.instances[i]))
+                {
+                    self.selected = None;
+                }
+            }
+        } else if let Some(shore) = &mut bank.sand_ramp {
+            if tag == SHORE_DEPTH {
+                self.draft.water.depth_px =
+                    sand + (value.clamp(3., 8.5) * 10.).round() / 10. * PX_PER_CM;
+                return Ok(());
+            }
+            shore.set(inner, (tag - SHORE_FIELD) as usize, value);
+        }
+        edit::follow_ground(&mut self.draft, &old, inner, parts);
         Ok(())
     }
 
@@ -472,7 +549,14 @@ impl Session {
                     }
                 }
             }
-            TERRAIN..=23 if self.draft.bank.is_some() => {
+            SAND_RAMP..=SHORE_DEPTH => self.edit_shore(tag, value, parts)?,
+            TERRAIN..=23
+                if self
+                    .draft
+                    .bank
+                    .as_ref()
+                    .is_some_and(|b| b.sand_ramp.is_none()) =>
+            {
                 let (lo, hi) = [
                     (3., 16.),
                     (1., 5.),
@@ -531,7 +615,17 @@ impl Session {
             before.selected = hit;
             hit
         };
-        if selected.is_none() && self.draft.bank.is_some() && self.preview.depth_at(x, y) > 0. {
+        let terrain_hit = self
+            .draft
+            .bank
+            .as_ref()
+            .is_some_and(|b| b.sand_ramp.is_some())
+            && y >= (inner.y + inner.h) as f64
+                - edit::ground(&self.draft, inner, parts, x - inner.x as f64);
+        if selected.is_none()
+            && self.draft.bank.is_some()
+            && (terrain_hit || self.preview.depth_at(x, y) > 0.)
+        {
             self.tab = WATER;
             self.cage_focus = false;
             return false;
@@ -841,6 +935,45 @@ mod tests {
                 .count(),
             1
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sand_ramp_survives_apply_reopen_and_depth_only_edits() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("shore.toml");
+        let pond = Habitat::Pond;
+        fs::write(&path, pond.builtin()).unwrap();
+        let cfg = VivariumConfig {
+            habitat: pond,
+            logical_w: 1280,
+            logical_h: 480,
+            ..Default::default()
+        };
+        let load = || vivarium::LayoutLoader::saved(path.clone(), pond).unwrap();
+        let mut loader = load();
+        let builds = || vivarium::occupancy::WALK_BUILDS.with(|n| n.get());
+        let mut session = Session::new(&mut loader, &cfg, false);
+        let before = builds();
+        for (tag, value) in [(SAND_RAMP, 1.), (SHORE_FIELD + 1, 13.6)] {
+            session.change(tag, value, &loader.parts).unwrap();
+            session.refresh(&loader.parts);
+        }
+        assert_eq!(builds(), before);
+        assert_eq!(
+            session.apply(&mut loader, pond, residents()).unwrap().len(),
+            2
+        );
+        assert_eq!(builds(), before + 1);
+        let mut loader = load();
+        let mut reopened = Session::new(&mut loader, &cfg, false);
+        assert_eq!(reopened.draft, session.draft);
+        assert_eq!(reopened.preview.turtle_landings.len(), 2);
+        let before = builds();
+        reopened.change(SHORE_DEPTH, 7.5, &loader.parts).unwrap();
+        reopened.apply(&mut loader, pond, residents()).unwrap();
+        assert_eq!(builds(), before);
         fs::remove_dir_all(dir).unwrap();
     }
 
