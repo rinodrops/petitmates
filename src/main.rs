@@ -18,6 +18,7 @@ mod sprite_map;
 mod storage;
 mod terrestrial_behavior;
 mod user_config;
+mod update;
 mod drag_light;
 mod vivarium;
 mod weather;
@@ -43,9 +44,7 @@ mod windows_runtime;
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
-    if matches!(mode.as_str(), "--cage-library" | "--sync-status")
-        || (cfg!(windows) && mode == "--vivarium-editor")
-    {
+    if matches!(mode.as_str(), "--cage-library" | "--sync-status" | "--vivarium-editor") {
         if let Err(e) = vivarium::library::run(
             &std::env::args().nth(2).unwrap_or_default(),
             &mode,
@@ -54,6 +53,8 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
     #[cfg(target_os = "macos")]
     macos_runtime::run();
 

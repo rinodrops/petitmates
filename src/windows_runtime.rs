@@ -48,6 +48,8 @@ const IDM_EDIT: usize = 13;
 const IDM_SYNC: usize = 12;
 const IDM_LIBRARY: usize = 10;
 const IDM_SHOW_CAGE: usize = 11;
+const IDM_UPDATE: usize = 701;
+const IDM_AUTO: usize = 702;
 const IDM_ABOUT: usize = 1;
 const IDM_EXIT: usize = 2;
 const IDM_ADD_BD: usize = 3;
@@ -1137,7 +1139,7 @@ fn tick_all() {
             let result = cage::switch(app, id);
             app.library.reply(result);
         }
-        if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars); }
+        if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars, app.lang == "ja"); }
 
         // Tiered window-list refresh.
         // Phase 1 — all mutations to win_cache happen here before we borrow wins.
@@ -1449,6 +1451,13 @@ fn release_desktop(ch: &mut CharState, pt: POINT, wins: &[WinInfo]) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        static CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let created = *CREATED.get_or_init(|| RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr()));
+        if msg == created && created != 0 && APP.with(|c| c.try_borrow().is_ok_and(|s|
+            s.as_ref().and_then(|a| a.chars.first()).is_some_and(|ch| ch.hwnd == hwnd))) {
+            add_tray_icon(hwnd, GetModuleHandleW(ptr::null()));
+            return 0;
+        }
         match msg {
             // Pass-through by default; capture when Ctrl is held.
             WM_NCDESTROY => {
@@ -1692,6 +1701,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_TIMER if wp == TIMER_TICK => {
                 tick_all();
+                if crate::update::enabled() {
+                    let before = crate::update::available();
+                    let ja = APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"));
+                    crate::update::tick(ja, || APP.with_borrow_mut(|s| {
+                        s.as_mut().is_none_or(|a| a.cage.as_ref().is_some_and(|c| c.editing())
+                            || a.library.running() || a.sync.update_blocked())
+                    }));
+                    if before != crate::update::available() { update_tray_icon(hwnd); }
+                }
                 0
             }
             WM_TRAY => {
@@ -1772,6 +1790,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         AppendMenuW(weather, MF_STRING | MF_GRAYED, 0, wx_str.as_ptr());
                     }
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                    if crate::update::enabled() {
+                        let state = if crate::update::idle() { 0 } else { MF_GRAYED };
+                        let check = if crate::update::automatic() { MF_CHECKED } else { 0 };
+                        AppendMenuW(menu, MF_STRING | state, IDM_UPDATE, to_wide(&crate::update::title(ja)).as_ptr());
+                        AppendMenuW(menu, MF_STRING | check, IDM_AUTO, to_wide(crate::update::auto_title(ja)).as_ptr());
+                        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                    }
                     AppendMenuW(menu, MF_STRING,    IDM_ABOUT, about_str.as_ptr());
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                     AppendMenuW(menu, MF_STRING,    IDM_EXIT,  exit_str.as_ptr());
@@ -1855,6 +1880,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 DestroyWindow(info.old_hwnd);
                 0
             }
+            WM_COMMAND if matches!(wp & 0xFFFF, IDM_UPDATE | IDM_AUTO) => {
+                let ja = APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"));
+                crate::update::action(wp & 0xFFFF == IDM_AUTO, ja);
+                0
+            }
             WM_COMMAND if (wp & 0xFFFF) == IDM_SETTINGS => {
                 let alt = GetAsyncKeyState(VK_MENU as i32) < 0;
                 if alt {
@@ -1918,7 +1948,7 @@ fn add_tray_icon(hwnd: HWND, hinstance: HINSTANCE) {
         nid.uID             = 1;
         nid.uFlags          = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        let icon_id: usize  = if is_dark_mode() { 3 } else { 2 };
+        let icon_id: usize  = if crate::update::enabled() && crate::update::available() { 4 } else if is_dark_mode() { 3 } else { 2 };
         let cx = GetSystemMetrics(SM_CXSMICON).max(32);
         let cy = GetSystemMetrics(SM_CYSMICON).max(32);
         let hicon = LoadImageW(hinstance, icon_id as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) as HICON;
@@ -1927,13 +1957,14 @@ fn add_tray_icon(hwnd: HWND, hinstance: HINSTANCE) {
         let n = tip.len().min(nid.szTip.len());
         nid.szTip[..n].copy_from_slice(&tip[..n]);
         Shell_NotifyIconW(NIM_ADD, &nid);
+        if !hicon.is_null() { DestroyIcon(hicon); }
     }
 }
 
 fn update_tray_icon(hwnd: HWND) {
     unsafe {
         let hinstance  = GetModuleHandleW(ptr::null());
-        let icon_id: usize = if is_dark_mode() { 3 } else { 2 };
+        let icon_id: usize = if crate::update::enabled() && crate::update::available() { 4 } else if is_dark_mode() { 3 } else { 2 };
         let cx = GetSystemMetrics(SM_CXSMICON).max(32);
         let cy = GetSystemMetrics(SM_CYSMICON).max(32);
         let hicon = LoadImageW(hinstance, icon_id as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) as HICON;
@@ -1945,6 +1976,7 @@ fn update_tray_icon(hwnd: HWND) {
         nid.uFlags  = NIF_ICON;
         nid.hIcon   = hicon;
         Shell_NotifyIconW(NIM_MODIFY, &nid);
+        DestroyIcon(hicon);
     }
 }
 

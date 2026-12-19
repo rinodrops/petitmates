@@ -31,6 +31,13 @@ sublabel = { en = "Restore last placement", ja = "終了時の状態を再現" }
 hint     = { en = "When off, match pets to the active vivarium.", ja = "オフのときはケージに合わせて自動で選択します。" }
 
 [[tabs.fields]]
+key     = "vivarium.hide_clock"
+label   = { en = "Hide the date and time on the glass", ja = "ガラスの日付と時刻を非表示" }
+type    = "bool"
+widget  = "toggle"
+hint    = { en = "Hold Command or Ctrl over the glass to show only the light controls.", ja = "ケージの上で ⌘ または Ctrl を押したとき、時間帯の切り替えだけを表示します。" }
+
+[[tabs.fields]]
 key       = "vivarium.display_scale"
 label     = { en = "Vivarium Zoom", ja = "ケージの表示倍率" }
 type      = "number"
@@ -52,6 +59,13 @@ widget    = "segmented_control"
 options   = ["desktop", "normal", "front"]
 max_width = 280
 hint      = { en = "desktop = behind windows, normal = with windows, front = always on top.", ja = "desktop = ウィンドウの後ろ、normal = 通常、front = 最前面。" }
+
+[[tabs.fields]]
+key    = "vivarium.keep_opaque_on_hover"
+label  = { en = "Keep the vivarium fully visible on hover", ja = "ポインターが重なってもケージの濃さを保つ" }
+type   = "bool"
+widget = "toggle"
+hint   = { en = "With this off, the vivarium fades so you can see the windows behind it. Desktop is unaffected.", ja = "オフのときは、背後のウィンドウが見えるようにケージを薄くします。desktop では常に元の濃さで表示します。" }
 
 [[tabs.fields]]
 key    = "display.sprite_size"
@@ -186,6 +200,7 @@ colors         = [
     { id = "sand", label = { en = "Sand", ja = "サンド" }, hsv = [49, 36, 92] },
     { id = "straw", label = { en = "Straw", ja = "麦わら" }, hsv = [54, 58, 88] },
     { id = "ochre", label = { en = "Muted ochre", ja = "淡い黄土" }, hsv = [58, 48, 73] },
+    { id = "white_sand", label = { en = "White Sand", ja = "白砂" }, hsv = [45, 12, 94] },
 ]
 
 [[tabs.fields]]

@@ -81,6 +81,30 @@ fn transfer(a: &Path, b: &Path) {
     }
 }
 #[test]
+fn white_sand_survives_profile_transfer_and_restart() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let [mac, win, a, b] = ["mac", "win", "a", "b"].map(|s| dir.join(s));
+    for (root, folder, id) in [(&mac, &a, 1), (&win, &b, 3)] {
+        fixture(root, id);
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(
+        mac.join("user.toml"),
+        "[pets]\nbearded_dragon=[{id='first',name='Sora',body_color='white_sand'}]\n",
+    ).unwrap();
+    fs::write(win.join("user.toml"), "[characters]\nbearded_dragon=1\n").unwrap();
+    connect(&mut Engine::default(), &mac, &a);
+    transfer(&a, &b);
+    connect(&mut Engine::default(), &win, &b);
+    let text = fs::read_to_string(win.join("user.toml")).unwrap();
+    let config: crate::user_config::UserConfig = toml::from_str(&text).unwrap();
+    let pet = config.startup_spawns().into_iter().find(|p| p.species == "bearded_dragon").unwrap();
+    assert_eq!(pet.name.as_deref(), Some("Sora"));
+    assert!(matches!(pet.coat, Some(crate::coat::Coat::WhiteSand)));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn separate_folders_converge_and_conflicts_preserve_both_edits() {
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let [mac, win, a, b] = ["mac", "win", "a", "b"].map(|s| dir.join(s));
@@ -363,6 +387,24 @@ fn synced_beams_accept_old_layouts_and_reject_invalid_angles() {
         back: BackConfig::default(), layout,
     });
     assert!(v["layout"]["instances"][index].get("beam_deg").is_none());
+    assert!(v["layout"]["instances"][index].get("watts").is_none());
+    assert_eq!(SavedCage::parse(&v, &ids).unwrap().layout.instances[index].watts, 50);
+    let mut two = v.clone();
+    let mut second = two["layout"]["instances"][index].clone();
+    second["watts"] = json!(35);
+    second["y"] = json!(80.);
+    second["beam_deg"] = json!(68);
+    two["layout"]["instances"].as_array_mut().unwrap().push(second.clone());
+    let saved = SavedCage::parse(&two, &ids).unwrap();
+    let lamp = saved.layout.instances.last().unwrap();
+    assert_eq!((lamp.watts, lamp.y, lamp.beam_deg), (35, 80., 68));
+    two["layout"]["instances"].as_array_mut().unwrap().push(second);
+    assert!(SavedCage::parse(&two, &ids).is_err());
+    for invalid in [101, 255] {
+        let mut invalid_lamp = v.clone();
+        invalid_lamp["layout"]["instances"][index]["watts"] = json!(invalid);
+        assert!(SavedCage::parse(&invalid_lamp, &ids).is_err());
+    }
     let parse = |v: &Value| SavedCage::parse(v, &ids).map(|c| c.layout.instances[index].beam_deg);
     assert_eq!(parse(&v).unwrap(), 50);
     for degrees in [10, 24, 68, 90] {

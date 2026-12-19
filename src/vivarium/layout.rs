@@ -150,6 +150,8 @@ pub enum Mount {
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Instance {
+    #[serde(default = "default_watts", skip_serializing_if = "is_default_watts")]
+    pub watts: u8,
     /// Full cone angle, independent of the fixture's rotation and the pet's heat target.
     #[serde(default = "default_beam", skip_serializing_if = "is_default_beam")]
     pub beam_deg: u8,
@@ -181,6 +183,12 @@ pub struct Instance {
     pub layer: Layer,
 }
 
+pub const DEFAULT_WATTS: u8 = 50;
+pub const MAX_LAMPS: usize = 2;
+
+fn default_watts() -> u8 { DEFAULT_WATTS }
+fn is_default_watts(watts: &u8) -> bool { *watts == DEFAULT_WATTS }
+
 pub const BEAM_MIN: u8 = 10;
 pub const BEAM_DEFAULT: u8 = 50;
 pub const BEAM_MAX: u8 = 90;
@@ -194,6 +202,11 @@ fn default_scale() -> f64 {
 
 impl Instance {
     fn clamp(&mut self, has_bank: bool) {
+        self.watts = if self.part == "basking_lamp" {
+            self.watts.min(100)
+        } else {
+            DEFAULT_WATTS
+        };
         self.beam_deg = if self.part == "basking_lamp" {
             self.beam_deg.clamp(BEAM_MIN, BEAM_MAX)
         } else {
@@ -244,6 +257,8 @@ impl WaterSpec {
 /// A cross-section of the substrate, measured from pool bottom to dry crest.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct BankSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sand_ramp: Option<super::shore::SandRamp>,
     #[serde(default)]
     pub pool_on_right: bool,
     pub start_fraction: f64,
@@ -258,19 +273,22 @@ impl BankSpec {
         if self.pool_on_right { 1.0 - fraction } else { fraction }
     }
 
-    fn bake(&self, inner: InnerRect, sand: &Part) -> std::rc::Rc<(Part, Pose)> {
+    fn bake(&self, inner: InnerRect, sand: &Part, ramp: Option<&Part>) -> std::rc::Rc<(Part, Pose)> {
         let thickness = self.sand_px.unwrap_or(sand.dest_h).clamp(1, inner.h.max(1));
-        let rise = self.rise_px.min(inner.h.saturating_sub(thickness));
+        let rise = self.max_rise().min(inner.h.saturating_sub(thickness));
         let h = thickness + rise;
         let w = inner.w;
         let density = 2;
         let (iw, ih) = (w * density, h * density);
         let mut pixels = vec![0; (iw * ih * 4) as usize];
-        let start = self.start_fraction.clamp(0.0, 1.0);
-        let run = (self.crest_fraction.clamp(start, 1.0) - start).max(1.0 / w as f64);
+        let ramp = self.sand_ramp.as_ref().zip(ramp);
         for x in 0..iw {
-            let t = ((self.from_pool_side((x as f64 + 0.5) / iw as f64) - start) / run).clamp(0.0, 1.0);
-            let height = rise as f64 * t * t * (3.0 - 2.0 * t);
+            let local = (x as f64 + 0.5) / density as f64;
+            let height = self.height_at(local, w as f64).min(rise as f64);
+            let stone = ramp.and_then(|(shore, art)| {
+                let px = self.from_pool_side(local / w as f64) * w as f64;
+                shore.stone_column(px, art).map(|column| (column, art))
+            });
             let first = ((rise as f64 - height) * density as f64).round() as u32;
             for y in first..ih {
                 let depth = y - first;
@@ -290,6 +308,9 @@ impl BankSpec {
                 let src = ((sample_y * sand.img_w + sample_x) * 4) as usize;
                 let dst = ((y * iw + x) * 4) as usize;
                 pixels[dst..dst + 4].copy_from_slice(&sand.rgba[src..src + 4]);
+                if let Some((column, art)) = &stone {
+                    column.blend(art, depth as f64 / density as f64, &mut pixels[dst..dst + 4]);
+                }
                 let shade = 1.0 - 0.22 * depth as f64 / ih as f64;
                 for color in &mut pixels[dst..dst + 3] {
                     *color = (*color as f64 * shade) as u8;
@@ -357,6 +378,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
         },
         instances: vec![
             Instance {
+                watts: DEFAULT_WATTS,
                 beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
@@ -373,6 +395,7 @@ fn hardcoded_assembly() -> AssemblyConfig {
                 layer: Layer::Back,
             },
             Instance {
+                watts: DEFAULT_WATTS,
                 beam_deg: BEAM_DEFAULT,
                 group: None,
                 mount: Mount::Floor,
@@ -394,7 +417,12 @@ fn hardcoded_assembly() -> AssemblyConfig {
 
 impl AssemblyConfig {
     pub fn water_bounds(&self, inner: InnerRect) -> std::ops::Range<f64> {
-        let range = self.water.bounds(inner);
+        let range = if let Some(shore) = self.bank.as_ref().and_then(|b| b.sand_ramp.as_ref()) {
+            let pool = shore.pool(inner.w as f64);
+            inner.x as f64 + pool.start..inner.x as f64 + pool.end
+        } else {
+            self.water.bounds(inner)
+        };
         if self.bank.as_ref().is_some_and(|b| b.pool_on_right) {
             let sum = (2 * inner.x + inner.w) as f64;
             sum - range.end..sum - range.start
@@ -417,7 +445,8 @@ impl AssemblyConfig {
         let mut left_span = 0.0_f64;
         let mut right_span = 0.0_f64;
         for inst in &self.instances {
-            if inst.mount != Mount::Floor
+            if self.bank.as_ref().is_some_and(|b| b.linked(inst))
+                || inst.mount != Mount::Floor
                 || inst.center_fraction.is_some()
                 || current_w < super::habitat::logical_width(inst.min_width_cm)
             {
@@ -433,12 +462,14 @@ impl AssemblyConfig {
                 HAnchor::Free => {}
             }
         }
-        let needed_inner = left_span + right_span;
+        let shore_width = self.bank.as_ref().and_then(|b| b.sand_ramp.as_ref())
+            .map_or(0., |s| s.required_width());
+        let needed_inner = (left_span + right_span).max(shore_width);
         let walls = (WALL_GLASS_W * 2) as f64;
         if (inner.w as f64) + 0.5 < needed_inner {
             return current_w.max(MIN_LOGICAL_W);
         }
-        let needed = (needed_inner + walls).ceil() as u32;
+        let needed = (needed_inner + walls - 1e-6).ceil() as u32;
         needed.max(MIN_LOGICAL_W)
     }
 }
@@ -448,6 +479,9 @@ pub type LayoutConfig = AssemblyConfig;
 
 fn parse_assembly(text: &str) -> Option<AssemblyConfig> {
     let mut cfg: AssemblyConfig = toml::from_str(text).ok()?;
+    if cfg.bank.as_ref().and_then(|b| b.sand_ramp.as_ref()).is_some_and(|s| !s.valid()) {
+        return None;
+    }
     cfg.clamp();
     Some(cfg)
 }
@@ -484,8 +518,20 @@ fn parse_part(id: &str, toml_text: &str, png: &[u8]) -> Option<Part> {
 
 fn load_part_from_dir(dir: &Path, id: &str) -> Option<Part> {
     let toml_text = std::fs::read_to_string(dir.join("part.toml")).ok()?;
-    let png = std::fs::read(dir.join("sprite.png")).ok()?;
-    parse_part(id, &toml_text, &png)
+    match std::fs::read(dir.join("sprite.png")) {
+        Ok(png) => parse_part(id, &toml_text, &png),
+        // The macOS bundle ships these sprites in the executable alongside their fallback specs.
+        #[cfg(target_os = "macos")]
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let png = match id {
+                "soil01" => SOIL_PNG,
+                "wood1" => WOOD_PNG,
+                _ => return None,
+            };
+            parse_part(id, &toml_text, png)
+        }
+        Err(_) => None,
+    }
 }
 
 pub fn load_part_catalog() -> PartCatalog {
@@ -776,20 +822,21 @@ impl LayoutLoader {
             self.parts = load_part_catalog();
             self.part_files = stamps;
         }
-        if parts_changed
-            || self.current.bank != config.bank
-            || self.current.instances != config.instances
-            || self.current.substrate != config.substrate
-        {
+        if parts_changed || super::edit::walk_changed(&self.current, &config, &self.parts) {
             self.resolved = None;
+        } else if self.current.instances != config.instances {
+            if let Some(old) = &mut self.resolved {
+                let updated = assemble(old.inner, &config, &self.parts, Some(old), old.bank.as_ref());
+                *old = std::rc::Rc::new(updated);
+            }
         } else if let Some(cage) = &mut self.resolved {
             let cage = std::rc::Rc::make_mut(cage);
             cage.waterline = ((cage.inner.y + cage.inner.h) as f64 - config.water.depth_px).max(cage.inner.y as f64);
             cage.water_bounds = config.water_bounds(cage.inner);
-            cage.clip_water_to_ground = config.water.span.is_some();
+            cage.clip_water_to_ground = config.water.span.is_some() || config.bank.as_ref().is_some_and(|b| b.sand_ramp.is_some());
             cage.water_alpha = config.water.alpha;
             cage.water_fill.clone_from(&config.water.fill);
-            cage.lamp = light_source(cage.inner, &config, &cage.placed);
+            cage.lamps = super::thermal::sources(cage.inner, &config, &cage.placed);
         }
         self.current = config;
         true
@@ -809,18 +856,6 @@ fn part_stamps(config: &AssemblyConfig) -> Vec<(String, Option<SystemTime>, Opti
         let dir = root.join(id);
         (id.clone(), modified(&dir.join("part.toml")), modified(&dir.join("sprite.png")))
     }).collect()
-}
-
-fn light_source(inner: InnerRect, assembly: &AssemblyConfig, placed: &[PlacedInstance]) -> Option<(f64, f64)> {
-    if let Some(lamp) = placed.iter().find(|p| p.part_id == "basking_lamp") {
-        let pose = lamp.pose;
-        return Some(pose.part_to_cage(0.5 * pose.sw / pose.scale, pose.sh / pose.scale));
-    }
-    // Early layouts specified the beam directly.
-    assembly.basking_offset.map(|offset| (
-        inner.x as f64 + (inner.w as f64 - offset).clamp(0.0, inner.w as f64),
-        inner.y as f64,
-    ))
 }
 
 fn vivarium_dir() -> PathBuf {
@@ -872,7 +907,7 @@ pub fn assemble(
         .map(|(profile, sand)| {
             cached_bank
                 .cloned()
-                .unwrap_or_else(|| profile.bake(inner, sand))
+                .unwrap_or_else(|| profile.bake(inner, sand, parts.get("shore_ramp")))
         });
     if let Some(part) = substrate.filter(|_| bank.is_none()) {
         let tile_w = part.dest_w.max(1);
@@ -899,7 +934,9 @@ pub fn assemble(
         }
     }
     for (index, inst) in assembly.instances.iter().enumerate() {
-        if inner.w + 2 * WALL_GLASS_W < super::habitat::logical_width(inst.min_width_cm) {
+        if assembly.bank.as_ref().is_some_and(|b| b.linked(inst))
+            || inner.w + 2 * WALL_GLASS_W < super::habitat::logical_width(inst.min_width_cm)
+        {
             continue;
         }
         let Some(part) = parts.get(&inst.part) else {
@@ -927,6 +964,13 @@ pub fn assemble(
         });
     }
     let pool_rest_x = assembly.bank.as_ref().and_then(|profile| {
+        if let Some(shore) = &profile.sand_ramp {
+            let w = inner.w as f64;
+            let (landing, rest) = shore.targets(w);
+            let project = |x: f64| inner.x as f64 + w * profile.from_pool_side(x / w);
+            turtle_landings.insert(0, project(landing));
+            return Some(project(rest));
+        }
         let shore = inner.x as f64 + inner.w as f64 * profile.from_pool_side(profile.start_fraction);
         placed.iter().filter(|p| p.part_id == "shore_ramp").find_map(|ramp| {
             let toe = if ramp.pose.flip_x { ramp.pose.left + ramp.pose.sw } else { ramp.pose.left };
@@ -963,12 +1007,12 @@ pub fn assemble(
         turtle_landings,
         pool_rest_x,
         water_bounds: assembly.water_bounds(inner),
-        clip_water_to_ground: assembly.water.span.is_some(),
+        clip_water_to_ground: assembly.water.span.is_some() || assembly.bank.as_ref().is_some_and(|b| b.sand_ramp.is_some()),
         waterline,
         water_fill: assembly.water.fill.clone(),
         water_alpha: assembly.water.alpha,
         inner,
-        lamp: light_source(inner, assembly, &placed),
+        lamps: super::thermal::sources(inner, assembly, &placed),
         placed,
         occupancy: occ,
         preview_water_floor: None,
@@ -1014,6 +1058,25 @@ mod tests {
         assert_eq!(wood.img_h, wood.dest_h * 2);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bundled_part_metadata_uses_embedded_art_until_a_sprite_is_supplied() {
+        let dir = std::env::temp_dir().join(format!("pm-bundled-part-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("part.toml"), "dest_w = 123").unwrap();
+
+        let wood = load_part_from_dir(&dir, "wood1").unwrap();
+        assert_eq!(wood.dest_w, 123);
+        assert_eq!(wood.rgba, decode_rgba(WOOD_PNG).unwrap().2);
+        assert!(load_part_from_dir(&dir, "custom").is_none());
+
+        std::fs::write(dir.join("sprite.png"), SOIL_PNG).unwrap();
+        let replacement = load_part_from_dir(&dir, "wood1").unwrap();
+        assert_eq!(replacement.dest_w, 123);
+        assert_eq!(replacement.rgba, decode_rgba(SOIL_PNG).unwrap().2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn fixtures_keep_their_mounts_and_leave_the_terrain_clear() {
         use super::super::habitat::{Habitat, logical_width};
@@ -1027,7 +1090,7 @@ mod tests {
             let floor_only = resolve_layout(inner, &unlit, &loader.parts);
             let lamp = cage.placed.iter().find(|p| p.part_id == "basking_lamp").unwrap();
             let uvb = cage.placed.iter().find(|p| p.part_id == "uvb_tube").unwrap();
-            let (x, y) = cage.lamp.unwrap();
+            let (x, y) = cage.lamps[0].origin;
             assert_eq!(lamp.pose.top, inner.y as f64);
             assert_eq!(lamp.pose.left + lamp.pose.sw, (inner.x + inner.w) as f64 - 73.0);
             assert_eq!(x, lamp.pose.left + lamp.pose.sw / 2.0);
@@ -1035,7 +1098,7 @@ mod tests {
             assert_eq!(uvb.wall_x, Some(inner.x as f64));
             assert_eq!(uvb.pose.top, inner.y as f64 + 17.0);
             assert!(uvb.pose.left + uvb.pose.sw < lamp.pose.left);
-            assert!(floor_only.lamp.is_none());
+            assert!(floor_only.lamps.is_empty());
             for x in inner.x..inner.x + inner.w {
                 assert_eq!(cage.occupancy.skyline_y(x as f64), floor_only.occupancy.skyline_y(x as f64));
             }
@@ -1067,6 +1130,11 @@ mod tests {
         let revised_water = loader.cage(inner);
         assert_eq!(Rc::as_ptr(&revised_water), original_address);
         assert_eq!(revised_water.waterline, (inner.y + inner.h) as f64 - 110.0);
+        let dim = source.replace("part = \"basking_lamp\"", "part = \"basking_lamp\"\nwatts = 20");
+        reload(&mut loader, &dim);
+        let revised_light = loader.cage(inner);
+        assert_eq!(revised_light.lamps[0].watts, 20);
+        assert!(Rc::ptr_eq(&revised_water.occupancy, &revised_light.occupancy));
         reload(&mut loader, source.split("[[instances]]").next().unwrap());
         let sand = loader.cage(inner);
         assert!(!Rc::ptr_eq(&sand, &revised_water));

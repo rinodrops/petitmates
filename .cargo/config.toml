@@ -1,0 +1,3 @@
+# Keep both executables usable without a separate Visual C++ runtime installer.
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
