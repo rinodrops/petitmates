@@ -43,9 +43,7 @@ mod windows_runtime;
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
-    if matches!(mode.as_str(), "--cage-library" | "--sync-status")
-        || (cfg!(windows) && mode == "--vivarium-editor")
-    {
+    if matches!(mode.as_str(), "--cage-library" | "--sync-status" | "--vivarium-editor") {
         if let Err(e) = vivarium::library::run(
             &std::env::args().nth(2).unwrap_or_default(),
             &mode,

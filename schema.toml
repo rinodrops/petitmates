@@ -61,6 +61,13 @@ max_width = 280
 hint      = { en = "desktop = behind windows, normal = with windows, front = always on top.", ja = "desktop = ウィンドウの後ろ、normal = 通常、front = 最前面。" }
 
 [[tabs.fields]]
+key    = "vivarium.keep_opaque_on_hover"
+label  = { en = "Keep the vivarium fully visible on hover", ja = "ポインターが重なってもケージの濃さを保つ" }
+type   = "bool"
+widget = "toggle"
+hint   = { en = "With this off, the vivarium fades so you can see the windows behind it. Desktop is unaffected.", ja = "オフのときは、背後のウィンドウが見えるようにケージを薄くします。desktop では常に元の濃さで表示します。" }
+
+[[tabs.fields]]
 key    = "display.sprite_size"
 label  = { en = "Character size", ja = "キャラクターサイズ" }
 type   = "number"

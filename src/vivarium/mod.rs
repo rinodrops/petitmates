@@ -2,6 +2,7 @@
 
 pub(crate) mod backdrops;
 pub(crate) mod library;
+pub(crate) mod hover;
 pub(crate) mod startup;
 pub(crate) mod pet_menu;
 pub mod habitat;
@@ -15,6 +16,8 @@ pub(crate) mod cycle;
 pub(crate) mod layout;
 mod look;
 mod occupancy;
+mod shore;
+mod thermal;
 
 pub(super) use compose::{mirror_rgba, over_layer};
 pub use compose::{
@@ -95,6 +98,7 @@ pub struct VivariumConfig {
     pub z_order: ZOrder,
     pub habitat: habitat::Habitat,
     pub display_scale: f64,
+    pub keep_opaque_on_hover: bool,
     pub logical_w: u32,
     pub logical_h: u32,
     /// Native window origin. macOS: bottom-left (Y up). Windows: top-left (Y down).
@@ -135,6 +139,7 @@ impl Default for VivariumConfig {
             z_order: ZOrder::Normal,
             habitat: habitat::Habitat::Dry,
             display_scale: DEFAULT_ZOOM,
+            keep_opaque_on_hover: false,
             logical_w: 1280,
             logical_h: 640,
             origin_x: None,
@@ -248,7 +253,7 @@ impl Floor {
 #[derive(Clone)]
 pub struct CageLayout {
     pub floors: Vec<Floor>,
-    pub lamp: Option<(f64, f64)>,
+    pub lamps: Vec<thermal::Lamp>,
     pub bank: Option<std::rc::Rc<(layout::Part, Pose)>>,
     /// Visual shoreline during a terrain edit, independent of walk geometry.
     pub preview_water_floor: Option<Vec<f64>>,

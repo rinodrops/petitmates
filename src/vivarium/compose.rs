@@ -87,10 +87,15 @@ pub fn static_layers(cfg: &VivariumConfig, look: &LookConfig) -> (Framebuffer, F
 /// Draw behind the furnishings and residents, once per baked layer.
 /// The cross section is sampled once, so extra rays do not add work per pixel.
 fn draw_basking_beam(fb: &mut Framebuffer, cage: &CageLayout, sx: f64, sy: f64) {
-    let Some((center, top)) = cage.lamp else { return };
-    let fixture = cage.placed.iter().find(|p| p.part_id == "basking_lamp");
-    let angle = fixture.map_or(super::layout::BEAM_DEFAULT, |p| p.beam_deg) as f64;
-    let aperture = fixture.map_or(32., |p| 0.34 * p.pose.sw);
+    for lamp in &cage.lamps {
+        draw_cone(fb, cage, lamp, sx, sy);
+    }
+}
+
+fn draw_cone(fb: &mut Framebuffer, cage: &CageLayout, lamp: &super::thermal::Lamp, sx: f64, sy: f64) {
+    let (center, top) = lamp.origin;
+    let angle = lamp.angle as f64;
+    let aperture = lamp.aperture;
     let slope = (angle.to_radians() * 0.5).tan();
     let standard = (super::layout::BEAM_DEFAULT as f64 * 0.5).to_radians().tan();
     let inner = cage.inner;
@@ -113,7 +118,7 @@ fn draw_basking_beam(fb: &mut Framebuffer, cage: &CageLayout, sx: f64, sy: f64) 
         let radius = aperture + depth * slope;
         let focus = ((aperture + depth * standard) / radius).sqrt();
         let fade = (1. - 0.75 * depth / (bottom - top)).max(0.);
-        let strength = 64. * focus * fade;
+        let strength = 64. * focus * fade * (lamp.watts as f64 / super::layout::DEFAULT_WATTS as f64).sqrt();
         let start = ((center - radius).max(inner.x as f64) * sx).ceil() as u32;
         let end = ((center + radius).min((inner.x + inner.w) as f64) * sx) as u32;
         for x in start..end {
@@ -174,7 +179,21 @@ pub fn bake_prop_layers(
             metal(wall.min(joint), wall.max(joint), top, top + 2.0);
             metal(joint - 1.2, joint + 1.2, top, pose.top + 2.0);
         }
-        let unlit = !lit && matches!(inst.part_id.as_str(), "basking_lamp" | "uvb_tube");
+        let lamp = inst.part_id == "basking_lamp";
+        if lamp {
+            let p = inst.pose;
+            let (x, y) = p.part_to_cage(0.5 * p.sw / p.scale, 0.);
+            let left = ((x - 1.45) * sx).max(0.) as u32;
+            let right = ((x + 1.45) * sx).ceil().min(pw as f64) as u32;
+            for row in (cage.inner.y as f64 * sy) as u32..(y * sy).min(ph as f64) as u32 {
+                for col in left..right {
+                    let tone = if col == left { 110 } else { 49 };
+                    over(fb, col, row, tone, tone + 3, tone + 5, 250);
+                }
+            }
+        }
+        let unlit = (!lit && (lamp || inst.part_id == "uvb_tube"))
+            || (lamp && !cage.lamps.iter().any(|l| l.index == Some(inst.index)));
         blit_placed_prop(fb, part, inst.pose, sx, sy, unlit);
     }
     (back, shelter, front)
@@ -864,7 +883,7 @@ mod tests {
             let lamp = layout.instances.iter_mut().find(|i| i.part == "basking_lamp").unwrap();
             lamp.beam_deg = degrees;
             let cage = resolve_layout(inner, &layout, &parts);
-            let (x, y) = cage.lamp.unwrap();
+            let (x, y) = cage.lamps[0].origin;
             let mut fb = Framebuffer { w: 1280, h: 480, rgba: vec![0; 1280 * 480 * 4] };
             draw_basking_beam(&mut fb, &cage, 1., 1.);
             let row = y as u32 + 180;
@@ -987,6 +1006,41 @@ mod tests {
             };
             assert_eq!(frame(0.) == frame(1.), cage.water_alpha == 0);
         }
+    }
+
+    #[test]
+    fn night_extinguishes_both_beams_and_day_respects_each_power_setting() {
+        use crate::vivarium::{edit, habitat::Habitat};
+        let cfg = VivariumConfig {
+            habitat: Habitat::Pond,
+            logical_w: 1280,
+            logical_h: 416,
+            display_scale: 1.,
+            ..Default::default()
+        };
+        let parts = load_part_catalog();
+        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+        let mut layout: LayoutConfig = toml::from_str(cfg.habitat.builtin()).unwrap();
+        let left = edit::add(&mut layout, "basking_lamp", &parts).unwrap();
+        layout.instances[left].center_fraction = Some(0.14);
+        layout.instances[left].y = edit::PX_PER_CM * 4.;
+        let cage = resolve_layout(inner, &layout, &parts);
+        assert_eq!(cage.lamps.len(), 2);
+        let render = |scene, day| bake_prop_layers(&cfg, scene, &parts, day).0;
+        let day = render(&cage, true);
+        let night = render(&cage, false);
+        layout.instances[left].watts = 0;
+        let one = resolve_layout(inner, &layout, &parts);
+        let morning = render(&one, true);
+        for lamp in &cage.lamps {
+            let (x, y) = lamp.origin;
+            let beam = |frame| alpha_at(frame, x as u32, y as u32 + 40);
+            assert!(beam(&day) > 0);
+            assert_eq!(beam(&night), 0);
+            assert_eq!(beam(&morning) > 0, lamp.index != Some(left));
+        }
+        // A fixture already switched off by the user must look the same at night.
+        assert!(night.rgba == render(&one, false).rgba);
     }
 
     #[test]
