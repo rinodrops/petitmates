@@ -54,6 +54,7 @@ darwin-run: _settings-icons
         "dist/darwin-dev/{{app_name}}.app/Contents/MacOS/settings"
     just _copy-assets "dist/darwin-dev/{{app_name}}.app/Contents/Resources"
     just _plist "dist/darwin-dev/{{app_name}}.app/Contents"
+    just _icns "dist/darwin-dev/{{app_name}}.app/Contents/Resources/AppIcon.icns"
     just _adhoc-sign "dist/darwin-dev/{{app_name}}.app"
     -pkill -x {{exe_name}}
     open -n "dist/darwin-dev/{{app_name}}.app"
@@ -241,12 +242,27 @@ _plist contents_dir:
 
 _icns icns_out:
     #!/usr/bin/env bash
-    if [ ! -f "assets/appicon.png" ]; then
-        echo "Note: assets/appicon.png not found — skipping icon generation."
-        exit 0
-    fi
     set -euo pipefail
     ICONSET_WORK="$(mktemp -d)"
+    trap 'rm -rf "$ICONSET_WORK"' EXIT
+    # Keep the common artwork unmasked. Icon Composer supplies a full-bleed
+    # background so macOS does not shrink the dragon onto a system backplate.
+    xcode_major="$(xcodebuild -version 2>/dev/null | awk -F '[ .]' '/^Xcode / {print $2}' || true)"
+    if [[ "${xcode_major:-0}" -ge 26 ]]; then
+        resources="$(cd "$(dirname "{{icns_out}}")" && pwd)"
+        icon="$ICONSET_WORK/AppIcon.icon"
+        mkdir -p "$icon/Assets"
+        cp assets/darwin/icon.json "$icon/icon.json"
+        cp assets/appicon.png "$icon/Assets/dragon.png"
+        xcrun actool --compile "$resources" --platform macosx --target-device mac \
+            --minimum-deployment-target "{{min_macos}}" --app-icon AppIcon \
+            --output-partial-info-plist "$ICONSET_WORK/icons.plist" "$icon"
+        test -s "$resources/Assets.car"
+        test -s "{{icns_out}}"
+        plutil -replace CFBundleIconName -string AppIcon "$resources/../Info.plist"
+        exit 0
+    fi
+    # Older local toolchains only support a standalone ICNS.
     ICONSET="${ICONSET_WORK}/AppIcon.iconset"
     mkdir -p "${ICONSET}"
     SRC_NORM="${ICONSET_WORK}/source-1024.png"
@@ -265,7 +281,6 @@ _icns icns_out:
     mkdir -p "$(dirname "{{icns_out}}")"
     ICNS_OUT_ABS="$(cd "$(dirname "{{icns_out}}")" && pwd)/$(basename "{{icns_out}}")"
     iconutil -c icns "${ICONSET}" -o "${ICNS_OUT_ABS}"
-    rm -rf "${ICONSET_WORK}"
 
 _require-dmgbuild:
     #!/usr/bin/env bash
