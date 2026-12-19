@@ -233,6 +233,8 @@ _copy-assets res_dir:
     cp assets/common/params.toml            "{{res_dir}}/assets/common/"
     mkdir -p "{{res_dir}}/assets/vivarium"
     cp -R assets/vivarium/. "{{res_dir}}/assets/vivarium/"
+    # These images are embedded in the macOS executable. Also prune copies from earlier builds.
+    for image in assets/vivarium/backgrounds/*.jpg assets/vivarium/prop/soil01/sprite.png assets/vivarium/prop/wood1/sprite.png; do rm -f "{{res_dir}}/$image"; done
 
 _plist contents_dir:
     sed 's/@VERSION@/{{version}}/g' assets/darwin/Info.plist > "{{contents_dir}}/Info.plist"

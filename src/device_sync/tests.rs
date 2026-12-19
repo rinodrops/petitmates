@@ -81,6 +81,30 @@ fn transfer(a: &Path, b: &Path) {
     }
 }
 #[test]
+fn white_sand_survives_profile_transfer_and_restart() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let [mac, win, a, b] = ["mac", "win", "a", "b"].map(|s| dir.join(s));
+    for (root, folder, id) in [(&mac, &a, 1), (&win, &b, 3)] {
+        fixture(root, id);
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(
+        mac.join("user.toml"),
+        "[pets]\nbearded_dragon=[{id='first',name='Sora',body_color='white_sand'}]\n",
+    ).unwrap();
+    fs::write(win.join("user.toml"), "[characters]\nbearded_dragon=1\n").unwrap();
+    connect(&mut Engine::default(), &mac, &a);
+    transfer(&a, &b);
+    connect(&mut Engine::default(), &win, &b);
+    let text = fs::read_to_string(win.join("user.toml")).unwrap();
+    let config: crate::user_config::UserConfig = toml::from_str(&text).unwrap();
+    let pet = config.startup_spawns().into_iter().find(|p| p.species == "bearded_dragon").unwrap();
+    assert_eq!(pet.name.as_deref(), Some("Sora"));
+    assert!(matches!(pet.coat, Some(crate::coat::Coat::WhiteSand)));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn separate_folders_converge_and_conflicts_preserve_both_edits() {
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     let [mac, win, a, b] = ["mac", "win", "a", "b"].map(|s| dir.join(s));

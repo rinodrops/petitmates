@@ -200,6 +200,7 @@ colors         = [
     { id = "sand", label = { en = "Sand", ja = "サンド" }, hsv = [49, 36, 92] },
     { id = "straw", label = { en = "Straw", ja = "麦わら" }, hsv = [54, 58, 88] },
     { id = "ochre", label = { en = "Muted ochre", ja = "淡い黄土" }, hsv = [58, 48, 73] },
+    { id = "white_sand", label = { en = "White Sand", ja = "白砂" }, hsv = [45, 12, 94] },
 ]
 
 [[tabs.fields]]
