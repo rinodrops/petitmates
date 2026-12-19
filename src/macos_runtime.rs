@@ -2196,6 +2196,19 @@ fn make_status_item(
         );
         sync.setTarget(Some(handler));
         menu.addItem(&sync);
+        if crate::update::enabled() {
+            for (tag, label, action) in [
+                (701, crate::update::title(ja), objc2::sel!(checkUpdate:)),
+                (702, crate::update::auto_title(ja).into(), objc2::sel!(toggleUpdate:)),
+            ] {
+                let entry = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mt), &NSString::from_str(&label), Some(action), &NSString::from_str(""),
+                );
+                entry.setTarget(Some(handler));
+                entry.setTag(tag);
+                menu.addItem(&entry);
+            }
+        }
 
         menu.addItem(&NSMenuItem::separatorItem(mt));
 
@@ -2405,6 +2418,13 @@ define_class!(
                     let visible = app.vivarium.as_ref().is_some_and(|v| v.cfg.enabled);
                     if let Some(item) = menu.itemWithTag(20) { item.setState(visible as isize); }
                     if let Some(item) = menu.itemWithTag(22) { item.setEnabled(visible); }
+                    if let Some(item) = menu.itemWithTag(701) {
+                        item.setTitle(&NSString::from_str(&crate::update::title(ja)));
+                        item.setEnabled(crate::update::idle());
+                    }
+                    if let Some(item) = menu.itemWithTag(702) {
+                        item.setState(crate::update::automatic() as isize);
+                    }
                     // Tags 10 (location) and 11 (weather) are the info items.
                     let loc_item: Option<&NSMenuItem> = msg_send![menu, itemWithTag: 10_isize];
                     if let Some(item) = loc_item {
@@ -2484,6 +2504,16 @@ define_class!(
                     editor::open(app, self.mtm());
                 }
             });
+        }
+
+        #[unsafe(method(checkUpdate:))]
+        fn check_update(&self, _sender: &AnyObject) {
+            crate::update::action(false, update_ja());
+        }
+
+        #[unsafe(method(toggleUpdate:))]
+        fn toggle_update(&self, _sender: &AnyObject) {
+            crate::update::action(true, update_ja());
         }
 
         #[unsafe(method(openSyncStatus:))]
@@ -3462,6 +3492,27 @@ fn tick_char(
 /// Update the status-item icon to reflect an active debug countdown.
 /// Shows numbered SF Symbols (3.circle.fill / 2 / 1) while counting down,
 /// then restores the default lizard icon when done.
+#[allow(deprecated)]
+fn update_badge(img: &NSImage) -> Retained<NSImage> {
+    unsafe {
+        let out = NSImage::initWithSize(NSImage::alloc(), NSSize::new(21., 19.));
+        out.lockFocus();
+        let draw = |part: &NSImage, x, y, w, h| {
+            part.drawInRect_fromRect_operation_fraction(
+                NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
+                NSRect::new(NSPoint::ZERO, part.size()),
+                objc2_app_kit::NSCompositingOperation::SourceOver, 1.,
+            );
+        };
+        draw(img, 0., 1., 16., 12.);
+        if let Some(arrow) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str("arrow.up.circle.fill"), None,
+        ) { draw(&arrow, 12., 10., 9., 9.); }
+        out.unlockFocus();
+        out
+    }
+}
+
 fn update_status_countdown(
     item: &objc2_app_kit::NSStatusItem,
     remaining: Option<f64>,
@@ -3473,14 +3524,21 @@ fn update_status_countdown(
         Some(n) if n > 2 => "3.circle.fill",
         _                => "lizard.fill",
     };
+    let badge = crate::update::enabled() && crate::update::available();
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(&'static str, bool)>> = const { std::cell::Cell::new(None) };
+    }
+    if LAST.get() == Some((sym, badge)) { return; }
     unsafe {
         let Some(btn) = item.button(mt) else { return };
         if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str(sym),
             None,
         ) {
-            img.setTemplate(true);
-            btn.setImage(Some(&img));
+            let icon = if badge { update_badge(&img) } else { img };
+            icon.setTemplate(true);
+            btn.setImage(Some(&icon));
+            LAST.set(Some((sym, badge)));
         }
     }
 }
@@ -3510,7 +3568,16 @@ fn perform_settings_restart(mt: MainThreadMarker) {
     }
 }
 
+fn update_ja() -> bool {
+    APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"))
+}
+
 fn tick() {
+    if crate::update::enabled() {
+        crate::update::tick(update_ja(), || APP.with_borrow_mut(|s| {
+            s.as_mut().is_none_or(|a| a.editor.is_some() || a.library.running() || a.sync.update_blocked())
+        }));
+    }
     let mt = unsafe { MainThreadMarker::new_unchecked() };
     if crate::user_config::take_restart_request() {
         perform_settings_restart(mt);

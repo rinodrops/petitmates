@@ -18,6 +18,7 @@ mod sprite_map;
 mod storage;
 mod terrestrial_behavior;
 mod user_config;
+mod update;
 mod drag_light;
 mod vivarium;
 mod weather;
@@ -52,6 +53,8 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
     #[cfg(target_os = "macos")]
     macos_runtime::run();
 

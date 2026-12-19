@@ -104,8 +104,16 @@ Screen Recording permission is **not** required. Characters navigate using publi
 1. Download the ZIP for your PC from [Releases](https://github.com/rinodrops/petitmates/releases/latest).
    - **`Petit-Mates-vX.X.X-windows-x86_64.zip`** for Intel or AMD
    - **`Petit-Mates-vX.X.X-windows-arm64.zip`** for Arm processors such as Snapdragon
-2. Extract all files into one folder. Keep **`Settings.exe`** next to **`Petit Mates.exe`**. The x64 package also includes **`WebView2Loader.dll`**.
+2. Extract the complete ZIP into a writable folder. Keep the launcher, **`Update.exe`**, **`.portable`**, and the **`current`** folder together. Settings is inside **`current`**.
 3. Run **`Petit Mates.exe`**. A system tray icon appears.
+
+## Software updates
+
+Release builds check for updates once a day. An arrow on the menu bar or tray icon means a newer version is available. Choose the version in the menu to review the changes. Only after you confirm will Petit Mates download, verify, replace the app and Settings, and restart. Close Settings and vivarium windows first. Profiles and saved vivariums stay in your application data folder.
+
+Use **Check for Updates…** to check manually. **Automatically Check for Updates** applies to this device only. Install the first version with this feature manually.
+
+[Release signing instructions for maintainers](docs/desktop-updates.md)
 
 ## Usage
 
