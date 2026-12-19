@@ -28,7 +28,6 @@ impl LibraryWindow {
     pub(crate) fn open_panel(&mut self, lang: &str, flag: &str) -> Result<()> {
         self.launch(lang, flag, &[])
     }
-    #[cfg(windows)]
     pub(crate) fn open_editor(&mut self, lang: &str, x: i32, y: i32) -> Result<()> {
         self.launch(lang, "--vivarium-editor", &[x.to_string(), y.to_string()])
     }
@@ -189,7 +188,7 @@ pub fn run(lang: &str, mode: &str) -> std::result::Result<(), Box<dyn std::error
     let ja = lang == "ja";
     let builder = WindowBuilder::new()
         .with_title(if editor {
-            if ja { "ケージを編集" } else { "Edit Vivarium" }
+            if ja { "インスペクター" } else { "Inspector" }
         } else if sync {
             if ja { "同期状況" } else { "Sync Status" }
         } else if ja {
@@ -202,26 +201,32 @@ pub fn run(lang: &str, mode: &str) -> std::result::Result<(), Box<dyn std::error
     #[cfg(target_os = "macos")]
     let builder = {
         use tao::platform::macos::WindowBuilderExtMacOS;
+        let inset = if editor { 18. } else { 25. };
         builder
-            .with_traffic_light_inset(tao::dpi::LogicalPosition::new(15., 25.))
+            .with_traffic_light_inset(tao::dpi::LogicalPosition::new(15., inset))
             .with_titlebar_transparent(true)
             .with_title_hidden(true)
             .with_fullsize_content_view(true)
     };
-    #[cfg(windows)]
     let builder = if editor {
         let coords = std::env::args()
             .skip(3)
             .filter_map(|a| a.parse::<i32>().ok())
             .collect::<Vec<_>>();
-        let size = LogicalSize::new(480., 565.);
+        use crate::vivarium::editor::{HEIGHT, WIDTH};
+        let title = if cfg!(target_os = "macos") { 36. } else { 0. };
+        let size = LogicalSize::new(WIDTH, HEIGHT + title);
         let builder = builder
             .with_inner_size(size)
             .with_min_inner_size(size)
             .with_resizable(false)
             .with_always_on_top(true);
         if let [x, y] = coords.as_slice() {
-            builder.with_position(tao::dpi::PhysicalPosition::new(*x, *y))
+            #[cfg(windows)]
+            let pos = tao::dpi::PhysicalPosition::new(*x, *y);
+            #[cfg(target_os = "macos")]
+            let pos = tao::dpi::LogicalPosition::new(*x as f64, *y as f64);
+            builder.with_position(pos)
         } else {
             builder
         }
@@ -247,14 +252,7 @@ pub fn run(lang: &str, mode: &str) -> std::result::Result<(), Box<dyn std::error
             "window.japanese=false"
         })
         .with_html(if editor {
-            #[cfg(windows)]
-            {
-                include_str!("editor.html")
-            }
-            #[cfg(not(windows))]
-            {
-                unreachable!()
-            }
+            include_str!("editor.html")
         } else if sync {
             include_str!("../../device_sync/status.html")
         } else {
@@ -284,7 +282,6 @@ pub fn run(lang: &str, mode: &str) -> std::result::Result<(), Box<dyn std::error
         },
         images: HashMap::new(),
     };
-    #[cfg(windows)]
     let thumbnails = editor.then(|| {
         // Decoding a background must not block panel events or the parent's pipe.
         let proxy = events.create_proxy();
@@ -325,11 +322,11 @@ pub fn run(lang: &str, mode: &str) -> std::result::Result<(), Box<dyn std::error
                 }
             }
             Event::UserEvent(Message::Parent(v)) if v["switched"] == true => cards.snapshot(),
-            #[cfg(windows)]
             Event::UserEvent(Message::Parent(v)) if editor => {
                 if let (Some(tx), Some(page)) = (&thumbnails, v["cards"].as_array()) {
                     for id in page
                         .iter()
+                        .chain(v.get("selection"))
                         .filter_map(|card| card["id"].as_str())
                         .filter(|id| !id.is_empty())
                     {
@@ -354,7 +351,6 @@ pub fn run(lang: &str, mode: &str) -> std::result::Result<(), Box<dyn std::error
     })
 }
 
-#[cfg(windows)]
 fn editor_image(id: &str) -> Option<String> {
     use crate::vivarium::{backdrops, edit, editor, layout};
     // The child only decodes thumbnails for the visible page, once per session.

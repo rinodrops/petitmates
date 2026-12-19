@@ -622,6 +622,7 @@ mod tests {
             },
             instances: vec![
                 Instance {
+                    watts: super::super::layout::DEFAULT_WATTS,
                     beam_deg: super::super::layout::BEAM_DEFAULT,
                     group: None,
                     mount: super::super::layout::Mount::Floor,
@@ -638,6 +639,7 @@ mod tests {
                     layer: Layer::Back,
                 },
                 Instance {
+                    watts: super::super::layout::DEFAULT_WATTS,
                     beam_deg: super::super::layout::BEAM_DEFAULT,
                     group: None,
                     mount: super::super::layout::Mount::Floor,

@@ -158,6 +158,7 @@ impl CharState {
 }
 
 struct VivariumWindow {
+    cycle: vivarium::cycle::Cycle,
     temporary_normal: bool,
     shell_hit: std::cell::Cell<Option<(isize, Instant, macos_wm::DesktopSurface)>>,
     transfer: Option<Transfer>,
@@ -182,6 +183,7 @@ struct VivariumWindow {
     last_blit: Vec<(i32, i32, u32, u32, String, bool, i16, bool)>,
     /// Last CGS backdrop-blur radius actually applied (`None` = not yet).
     backdrop_blur: Option<i64>,
+    hover: vivarium::hover::HoverFade,
     interact: Option<ViviInteract>,
     preview_size: Option<(u32, u32)>,
     light: DragLight,
@@ -435,6 +437,10 @@ fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint) -> bool {
         v.preview_size = None;
         v.drag_start = mouse;
         v.interact = Some(interact);
+        if edge == 0 && v.cfg.z_order == ZOrder::Normal {
+            // An exposed pane accepts a click even if the pointer never moves.
+            unsafe { v.panel.orderFrontRegardless(); }
+        }
     }
     true
 }
@@ -586,6 +592,35 @@ impl VivariumWindow {
         false
     }
 
+    fn update_hover(&mut self, mouse: NSPoint, busy: bool, blur: f64) {
+        let panel = &self.panel;
+        let before = self.hover.opacity();
+        self.hover.update(Instant::now(), &self.cfg, busy, || {
+            if !unsafe { panel.isVisible() } || !point_in_ns_rect(unsafe { panel.frame() }, mouse) {
+                return false;
+            }
+            // AppKit skips click-through panels. If both queries hit the same
+            // window, nothing interactive covers this point on the glass.
+            let hit = |below| unsafe {
+                objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                    mouse,
+                    below,
+                    MainThreadMarker::new().unwrap(),
+                )
+            };
+            let top = hit(0);
+            let cage = panel.windowNumber();
+            top == cage || top == hit(cage)
+        });
+        let opacity = self.hover.opacity();
+        if opacity != before {
+            unsafe { panel.setAlphaValue(opacity) };
+            // The compositor blurs the window underneath even when the glass
+            // itself is nearly transparent. This also runs for static cages.
+            apply_vivarium_backdrop_blur(self, blur);
+        }
+    }
+
     fn resident_point(&self, mouse: NSPoint) -> (i32, i32) {
         let frame = unsafe { self.panel.frame() };
         let x = (mouse.x - frame.origin.x) / frame.size.width;
@@ -625,6 +660,11 @@ fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint) -> bool {
         return true;
     }
     if let Some(v) = &mut app.vivarium {
+        if let Some(point) = v.resident_pointer {
+            if v.cycle.select(&v.cfg, point) {
+                return true;
+            }
+        }
         if let Some(id) = v.residents.hover {
             v.resident_pointer = None;
             if v.residents.begin(id, v.resident_point(mouse)) {
@@ -721,6 +761,8 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         -1
     };
     if let Some(v) = &mut app.vivarium {
+        let busy = command || !idle || v.transfer.is_some();
+        v.update_hover(mouse, busy, app.vivi_look.current.blur);
         let lift = command && flags.contains(NSEventModifierFlags::Shift);
         if v.temporary_normal {
             if (!lift && v.interact.is_none() && v.transfer.is_none()) || !v.cfg.enabled || app.editor.is_some() {
@@ -780,7 +822,9 @@ fn update_cmd_hit_participation(app: &mut AppState) {
     if let Some(v) = &mut app.vivarium {
         let over_cage = preview && point_in_ns_rect(unsafe { v.panel.frame() }, mouse) && v.desktop_glass_at(mouse, front, false);
         v.resident_pointer = over_cage.then(|| v.resident_point(mouse));
-        let hover = v.resident_pointer.and_then(|p| v.residents.pick(p, v.layer_prop_front.as_ref(), v.layer_shelter.as_ref()));
+        let hover = v.resident_pointer
+            .filter(|&p| !vivarium::cycle::Cycle::on_switch(&v.cfg, p))
+            .and_then(|p| v.residents.pick(p, v.layer_prop_front.as_ref(), v.layer_shelter.as_ref()));
         v.resident_dirty |= v.residents.hover != hover;
         v.residents.hover = hover;
         let edge = match v.interact {
@@ -1049,7 +1093,9 @@ fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
         if !v.drag_moved && mouse == v.drag_start {
             return true;
         }
-        if !v.drag_moved && v.cfg.z_order == ZOrder::Normal {
+        if !v.drag_moved && v.cfg.z_order == ZOrder::Normal
+            && matches!(v.interact, Some(ViviInteract::Resize { .. }))
+        {
             // Raise once within the normal level without activating the accessory.
             unsafe { v.panel.orderFrontRegardless(); }
         }
@@ -1192,6 +1238,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
 
 /// iTerm2-style window-server blur. `radius` is points; 0 clears it.
 fn apply_vivarium_backdrop_blur(v: &mut VivariumWindow, blur: f64) {
+    let blur = if v.hover.opacity() < 1.0 { 0.0 } else { blur };
     let radius = blur.round().clamp(0.0, 100.0) as i64;
     if v.backdrop_blur == Some(radius) {
         return;
@@ -1314,6 +1361,7 @@ fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
     }
     let v = app.vivarium.as_mut().unwrap();
     v.cfg = next.config;
+    v.cycle = Default::default();
     v.residents.cancel();
     v.layer_back = None;
     v.dirty = true;
@@ -1362,9 +1410,7 @@ fn present_vivarium(app: &mut AppState) {
         let result = switch_library_cage(app, id);
         app.library.reply(result);
     }
-    if editor::closed(app) {
-        editor::close(app);
-    }
+    editor::poll(app);
     if app.vivi_look.reload_if_changed() {
         if let Some(v) = app.vivarium.as_mut() {
             if !v.layers_look.as_ref().is_some_and(|old| old.raster_eq(&app.vivi_look.current)) {
@@ -1419,6 +1465,15 @@ fn present_vivarium(app: &mut AppState) {
     let (ptw, pth) = cfg.point_size();
     let sx = pw as f64 / cfg.logical_w.max(1) as f64;
     let sy = ph as f64 / cfg.logical_h.max(1) as f64;
+    if let Some(v) = &mut app.vivarium {
+        let lit = v.cycle.lamps_on();
+        let controls = v.resident_pointer.is_some() && app.editor.is_none();
+        v.resident_dirty |= v.cycle.update(&cfg, controls, app.lang == "ja");
+        if lit != v.cycle.lamps_on() {
+            v.layer_back = None;
+            v.resident_dirty = true;
+        }
+    }
     let has_mates = app.chars.iter().any(|c| c.affiliation == Affiliation::Vivarium);
     if !has_mates {
         if let Some(vivi) = app.vivarium.as_ref() {
@@ -1437,7 +1492,7 @@ fn present_vivarium(app: &mut AppState) {
     let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
     let cage = if let Some(e) = &mut app.editor {
         e.session.refresh(&app.vivi_layout.parts);
-        e.session.preview.clone()
+        e.session.scene()
     } else {
         app.vivi_layout.cage(inner)
     };
@@ -1537,8 +1592,12 @@ fn present_vivarium(app: &mut AppState) {
                 Some(e) => e.session.layers(&cfg, &look),
                 None => vivarium::static_layers(&cfg, &look),
             };
-            let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts);
+            let lit = app.editor.as_ref().map_or_else(|| vivi.cycle.lamps_on(), |e| !e.session.night);
+            let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts, lit);
             vivarium::over_layer(&mut back, &prop_back);
+            if let Some(e) = &app.editor {
+                e.session.paint_thermal(&mut back, &cfg, parts);
+            }
             vivi.layer_back = Some(back);
             vivi.layer_glass = Some(glass);
             vivi.layer_shelter = shelter;
@@ -1548,7 +1607,7 @@ fn present_vivarium(app: &mut AppState) {
         }
         let mut poses = vivi.residents.frame(
             mate_pix,
-            vivi.resident_pointer,
+            vivi.resident_pointer.filter(|&p| !vivarium::cycle::Cycle::on_switch(&cfg, p)),
             vivi.layer_prop_front.as_ref(),
             vivi.layer_shelter.as_ref(),
         );
@@ -1596,6 +1655,10 @@ fn present_vivarium(app: &mut AppState) {
             t_sec,
             vivi.light,
         );
+        // The inspector previews its own lighting without changing the live cycle.
+        if app.editor.is_none() {
+            vivi.cycle.finish(&mut fb);
+        }
         if let Some(t) = vivi.transfer {
             t.mark_foothold(&mut fb, &cfg);
         }
@@ -1718,7 +1781,7 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
     let Some(v) = app.vivarium.as_ref().filter(|v| v.cfg.enabled) else { return };
     let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
     let cage = app.vivi_layout.cage(inner);
-    let daylight = (7..18).contains(&chrono::Timelike::hour(&chrono::Local::now()));
+    let daylight = v.cycle.daylight();
     let mut rng = rand::rng();
     for ch in &mut app.chars {
         if ch.affiliation == Affiliation::Vivarium
@@ -2439,15 +2502,6 @@ define_class!(
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     editor::open(app, self.mtm());
-                }
-            });
-        }
-
-        #[unsafe(method(cageEditAction:))]
-        fn cage_edit_action(&self, sender: &AnyObject) {
-            APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
-                    editor::action(app, sender);
                 }
             });
         }
@@ -3933,8 +3987,10 @@ pub fn run() {
             layers_look: None,
             layers_layout: None,
             last_water_frame: 0,
+            hover: Default::default(),
             last_blit: Vec::new(),
             backdrop_blur: None,
+            cycle: Default::default(),
             interact: None,
             preview_size: None,
             light: DragLight::Off,

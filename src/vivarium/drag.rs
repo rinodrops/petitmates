@@ -295,7 +295,7 @@ mod tests {
         };
         let mut loader = LayoutLoader::preset(cfg.habitat);
         let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
-        let (_, facade, front) = bake_prop_layers(&cfg, &cage, &loader.parts);
+        let (_, facade, front) = bake_prop_layers(&cfg, &cage, &loader.parts, true);
         let facade = facade.unwrap();
         let mut drag = ResidentDrag::default();
         let doors: Vec<_> = cage.placed.iter().filter_map(|p| p.shelter_door()).collect();
