@@ -5,7 +5,7 @@ pub struct Backdrop {
     pub jpeg: Option<&'static [u8]>,
 }
 
-pub const ALL: &[Backdrop] = &[
+pub static ALL: &[Backdrop] = &[
     Backdrop {
         id: "",
         ja: "透明",

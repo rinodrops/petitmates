@@ -518,8 +518,20 @@ fn parse_part(id: &str, toml_text: &str, png: &[u8]) -> Option<Part> {
 
 fn load_part_from_dir(dir: &Path, id: &str) -> Option<Part> {
     let toml_text = std::fs::read_to_string(dir.join("part.toml")).ok()?;
-    let png = std::fs::read(dir.join("sprite.png")).ok()?;
-    parse_part(id, &toml_text, &png)
+    match std::fs::read(dir.join("sprite.png")) {
+        Ok(png) => parse_part(id, &toml_text, &png),
+        // The macOS bundle ships these sprites in the executable alongside their fallback specs.
+        #[cfg(target_os = "macos")]
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let png = match id {
+                "soil01" => SOIL_PNG,
+                "wood1" => WOOD_PNG,
+                _ => return None,
+            };
+            parse_part(id, &toml_text, png)
+        }
+        Err(_) => None,
+    }
 }
 
 pub fn load_part_catalog() -> PartCatalog {
@@ -1044,6 +1056,25 @@ mod tests {
         assert_eq!(wood.dest_h, 133);
         assert_eq!(wood.img_w, wood.dest_w * 2);
         assert_eq!(wood.img_h, wood.dest_h * 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bundled_part_metadata_uses_embedded_art_until_a_sprite_is_supplied() {
+        let dir = std::env::temp_dir().join(format!("pm-bundled-part-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("part.toml"), "dest_w = 123").unwrap();
+
+        let wood = load_part_from_dir(&dir, "wood1").unwrap();
+        assert_eq!(wood.dest_w, 123);
+        assert_eq!(wood.rgba, decode_rgba(WOOD_PNG).unwrap().2);
+        assert!(load_part_from_dir(&dir, "custom").is_none());
+
+        std::fs::write(dir.join("sprite.png"), SOIL_PNG).unwrap();
+        let replacement = load_part_from_dir(&dir, "wood1").unwrap();
+        assert_eq!(replacement.dest_w, 123);
+        assert_eq!(replacement.rgba, decode_rgba(SOIL_PNG).unwrap().2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
