@@ -208,6 +208,8 @@ Choose the pond in **Vivarium Library**, then use **Pets → Move All to Vivariu
 
 Open **Settings → Pets** to save named profiles and reorder them for each species. At startup and when you add a character, Petit Mates uses the first profile of that species that is available. Dismissing a pet makes its profile available again. When every named profile is already out, a bearded dragon or pond turtle uses a randomly chosen preset from the same palette.
 
+For a bearded dragon, choose **White Sand** for an ivory coat with sand markings and a hint of orange below the ear. This color is available by selection only.
+
 Choose **Original** to restore the artwork, or open **Custom…** to edit hue, saturation, and value and watch the preview. Pond turtles have separate shell and skin colors.
 
 ## Customization
