@@ -100,6 +100,7 @@ impl Cage {
             if let Some(feet) = feet {
                 match vivarium::library::Library::resize(r.size.0, r.size.1) {
                     Ok(()) => {
+                        self.drop_point = None;
                         origin = r.origin;
                         (self.cfg.logical_w, self.cfg.logical_h) = r.size;
                         self.layers = None;
