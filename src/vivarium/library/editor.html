@@ -536,6 +536,32 @@
         border-radius: 5px;
         min-width: 15px;
       }
+      .lamp.pad { gap: 6px; }
+      .lamp .field { grid-template-columns: 96px minmax(45px, 1fr) 59px; }
+      .lamp .fields { gap: 1px; }
+      .lamp .head { min-height: 45px; padding-bottom: 4px; }
+      .lamp .head img { max-height: 42px; }
+      .heat-row, .temperatures, .legend {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .heat-row { min-height: 26px; }
+      .temperatures { font-weight: 600; color: var(--tint); }
+      .temperatures button { font-size: 12px; padding: 4px 6px; border-radius: 6px; color: inherit; }
+      .temperatures button[aria-pressed=true] { background: var(--select); }
+      .legend { font-size: 11px; }
+      .heat-scale {
+        flex: 1;
+        display: flex;
+        justify-content: space-between;
+        border-radius: 4px;
+        background: linear-gradient(90deg,#313180,#1a74ba,#1ac6b2,#ffda55,#fc642b,#c0204c) top / 100% 7px no-repeat;
+        padding-top: 9px;
+      }
     </style>
   </head>
   <body>
@@ -665,7 +691,7 @@
         input.min = min;
         input.max = max;
         input.disabled = min >= max;
-        input.step = unit === " cm" ? 0.1 : 1;
+        input.step = tag === 39 ? 0.5 : tag === 38 ? 5 : unit === " cm" ? 0.1 : 1;
         input.value = value;
         input.setAttribute("aria-label", label);
         function draw() {
@@ -704,6 +730,27 @@
         div(stack, "muted", subtitle);
         button(row, t("一覧", "List"), "pill", () => tab(4), "layers");
       }
+      let placement = false;
+      function readings(p, v) {
+        p.replaceChildren();
+        (v.readings || []).forEach(({ index, temp }, i) => {
+          const side = v.readings.length === 2
+            ? (i ? t("右 ", "R ") : t("左 ", "L ")) : "";
+          const b = button(p, side + temp.toFixed(1) + "°C", "", () => send(15, index));
+          pressed(b, index === v.selection?.index);
+        });
+      }
+      function heatPanel(p, v) {
+        const tools = div(p, "heat-row");
+        toggle(tools, t("サーモグラフィー", "Thermography"), v.thermal, 49);
+        if (!v.thermal) return;
+        readings(div(tools, "temperatures"), v);
+        const row = div(p, "legend");
+        div(row, "muted", t("仮想表面温度 °C", "Simulated °C"));
+        const scale = div(row, "heat-scale");
+        for (const tick of ["20", "25", "30", "35", "40", "45+"])
+          node(scale, "span", "", tick);
+      }
       function selection(p, v) {
         const s = v.selection;
         if (!s) {
@@ -727,6 +774,27 @@
           return;
         }
         head(p, s, s.category);
+        if (s.beam != null) {
+          segment(p, [t("照明", "Light"), t("配置", "Placement")], Number(placement), (i) => {
+            placement = Boolean(i);
+            window.updateLibrary(last);
+          });
+          if (!placement) {
+            const fields = div(p, "fields");
+            if (!s.wall) range(fields, t("水平位置", "Horizontal"), 26, 0, v.width, s.x, " cm");
+            if (s.drop != null) range(fields, t("吊り下げ長", "Suspension"), 39, 0, 9, s.drop, " cm");
+            range(fields, t("出力", "Power"), 38, 0, 100, s.watts, " W");
+            range(fields, t("光の広がり", "Beam angle"), 34, 10, 90, s.beam, "°");
+            segment(
+              fields,
+              [t("集光", "Focused"), t("標準", "Normal"), t("拡散", "Wide")],
+              [10, 50, 90].indexOf(s.beam),
+              (i) => send(35 + i),
+            );
+            heatPanel(p, v);
+            return;
+          }
+        }
         const fields = div(p, "fields");
         range(fields, t("倍率", "Scale"), 30, 50, 150, s.scale, "%");
         range(fields, t("角度", "Angle"), 31, -180, 180, s.angle, "°");
@@ -740,15 +808,6 @@
             s.x,
             " cm",
           );
-        if (s.beam != null) {
-          range(fields, t("光の広がり", "Beam angle"), 34, 10, 90, s.beam, "°");
-          segment(
-            fields,
-            [t("集光", "Focused"), t("標準", "Normal"), t("拡散", "Wide")],
-            [10, 50, 90].indexOf(s.beam),
-            (i) => send(35 + i),
-          );
-        }
         const strip = div(p, "inset row");
         div(strip, "", t("寸法", "Dimensions"));
         div(strip, "size", s.size);
@@ -942,6 +1001,7 @@
             "Only affects the preview. Auto shows daylight from 7 AM to 6 PM local time.",
           ),
         );
+        heatPanel(p, v);
       }
       const footer = q("footer"),
         tools = footer.firstElementChild;
@@ -982,6 +1042,7 @@
         if (sliding) {
           if (q(".pool-floor") && v.terrain?.shore)
             q(".pool-floor").textContent = poolWidth(v.terrain.shore);
+          if (q(".temperatures")) readings(q(".temperatures"), v);
           if (q(".size") && v.selection)
             q(".size").textContent = v.selection.size;
           return;
@@ -990,7 +1051,9 @@
         const top = q("header"),
           body = q("section"),
           scroll = last?.tab === v.tab && !!last?.terrain?.shore === !!v.terrain?.shore ? q("main").scrollTop : 0;
+        if (last?.selection?.index !== v.selection?.index) placement = false;
         last = v;
+        body.classList.toggle("lamp", v.selection?.beam != null);
         top.replaceChildren();
         body.replaceChildren();
         body.classList.toggle("dense", v.selection?.beam != null || !!v.terrain);

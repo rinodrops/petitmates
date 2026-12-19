@@ -712,6 +712,9 @@ impl Cage {
             let (props, shelter, front) =
                 vivarium::bake_prop_layers(cfg, &cage, &self.layout.parts);
             vivarium::over_layer(&mut back, &props);
+            if let Some(e) = &self.editor {
+                e.session.paint_thermal(&mut back, cfg, &self.layout.parts);
+            }
             // Windows hit-tests layered windows by alpha. Keep clear glass
             // pickable under Ctrl; WS_EX_TRANSPARENT handles ordinary clicks.
             for pixel in back.rgba.chunks_exact_mut(4) {

@@ -16,6 +16,7 @@ pub(crate) mod layout;
 mod look;
 mod occupancy;
 mod shore;
+mod thermal;
 
 pub(super) use compose::{mirror_rgba, over_layer};
 pub use compose::{
@@ -249,7 +250,7 @@ impl Floor {
 #[derive(Clone)]
 pub struct CageLayout {
     pub floors: Vec<Floor>,
-    pub lamp: Option<(f64, f64)>,
+    pub lamps: Vec<thermal::Lamp>,
     pub bank: Option<std::rc::Rc<(layout::Part, Pose)>>,
     /// Visual shoreline during a terrain edit, independent of walk geometry.
     pub preview_water_floor: Option<Vec<f64>>,

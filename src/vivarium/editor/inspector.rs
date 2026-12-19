@@ -56,6 +56,8 @@ impl Session {
             "cards": [],
             "time": self.time,
             "night": self.night,
+            "thermal": self.thermal,
+            "readings": self.thermal.then(|| self.heat_readings(parts).into_iter().map(|(index,temp)| json!({"index":index,"temp":temp})).collect::<Vec<_>>()),
             "undo": !self.undo.is_empty(),
             "redo": !self.redo.is_empty(),
             "armed": self.armed.is_some(),
@@ -88,6 +90,14 @@ impl Session {
                 if let Some(i) = self.selected {
                     let mut selected = item(i);
                     selected["beam"] = json!(self.selected_beam());
+                    if self.selected_beam().is_some() {
+                        let inst = &self.draft.instances[i];
+                        let pose = layout::instance_pose(inner, inst, &parts[&inst.part]);
+                        selected["watts"] = json!(inst.watts);
+                        if inst.mount == layout::Mount::Ceiling {
+                            selected["drop"] = json!(edit::suspension(pose, inner));
+                        }
+                    }
                     view["selection"] = selected;
                 }
             }
@@ -197,6 +207,9 @@ impl Editor {
     }
 
     pub fn update(&mut self, parts: &PartCatalog, error: Option<&str>) {
+        if self.session.thermal {
+            self.session.refresh(parts);
+        }
         if self.ready
             && let Err(e) = self.window.send(&self.session.view(parts, error))
         {
@@ -236,7 +249,7 @@ impl Editor {
                     if let Err(msg) = self.session.change(tag, value, &loader.parts) {
                         error = Some(msg.to_string());
                     }
-                    self.dirty |= matches!(tag, PLACED | UNDO | REDO | TERRAIN..=POSITION | SCALE..=BEAM_DIFFUSE | SAND_RAMP..=SHORE_DEPTH | BG..MATERIAL);
+                    self.dirty |= matches!(tag, PLACED | UNDO | REDO | TERRAIN..=POSITION | SCALE..=DROP | THERMAL | SAND_RAMP..=SHORE_DEPTH | BG..MATERIAL);
                 }
             }
             changed = true;
@@ -352,19 +365,19 @@ mod tests {
     fn preview_lighting_never_modifies_the_saved_lamp_or_walk_surface() {
         let (loader, mut s) = pond();
         let original = s.preview.clone();
-        assert!(original.lamp.is_some());
+        assert!(!original.lamps.is_empty());
         s.change(TIME, 2., &loader.parts).unwrap();
         assert!(s.update_lighting());
         assert!(!s.update_lighting());
         let night = s.scene();
-        assert!(night.lamp.is_none());
+        assert!(night.lamps.is_empty());
         assert!(Rc::ptr_eq(&original.occupancy, &night.occupancy));
-        assert_eq!(s.preview.lamp, original.lamp);
+        assert_eq!(s.preview.lamps, original.lamps);
         assert!(!s.modified());
         s.change(UNDO, 0., &loader.parts).unwrap();
         assert_eq!(s.time, 1);
         assert!(s.update_lighting());
-        assert_eq!(s.scene().lamp, original.lamp);
+        assert_eq!(s.scene().lamps, original.lamps);
     }
     #[test]
     fn sand_ramp_reuses_the_preview_and_preserves_the_original_ramp() {

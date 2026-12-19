@@ -75,6 +75,7 @@ impl SavedCage {
             })
             || cfg.basking_offset.is_some_and(|p| p.abs() > 8192.)
             || cfg.instances.len() > 512
+            || cfg.instances.iter().filter(|i| i.part == "basking_lamp").count() > v::layout::MAX_LAMPS
             || cfg.instances.iter().any(|i| {
                 !assets.contains(&i.part)
                     || !(0.5..=1.5).contains(&i.scale)
@@ -84,6 +85,8 @@ impl SavedCage {
                         .into_iter()
                         .flatten()
                         .any(|n| !(0.0..=1.0).contains(&n))
+                    || i.watts > 100
+                    || (i.part != "basking_lamp" && i.watts != v::layout::DEFAULT_WATTS)
                     || !(v::layout::BEAM_MIN..=v::layout::BEAM_MAX).contains(&i.beam_deg)
                     || (i.part != "basking_lamp" && i.beam_deg != v::layout::BEAM_DEFAULT)
                     || i.angle_deg.abs() > 180.

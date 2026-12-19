@@ -87,10 +87,15 @@ pub fn static_layers(cfg: &VivariumConfig, look: &LookConfig) -> (Framebuffer, F
 /// Draw behind the furnishings and residents, once per baked layer.
 /// The cross section is sampled once, so extra rays do not add work per pixel.
 fn draw_basking_beam(fb: &mut Framebuffer, cage: &CageLayout, sx: f64, sy: f64) {
-    let Some((center, top)) = cage.lamp else { return };
-    let fixture = cage.placed.iter().find(|p| p.part_id == "basking_lamp");
-    let angle = fixture.map_or(super::layout::BEAM_DEFAULT, |p| p.beam_deg) as f64;
-    let aperture = fixture.map_or(32., |p| 0.34 * p.pose.sw);
+    for lamp in &cage.lamps {
+        draw_cone(fb, cage, lamp, sx, sy);
+    }
+}
+
+fn draw_cone(fb: &mut Framebuffer, cage: &CageLayout, lamp: &super::thermal::Lamp, sx: f64, sy: f64) {
+    let (center, top) = lamp.origin;
+    let angle = lamp.angle as f64;
+    let aperture = lamp.aperture;
     let slope = (angle.to_radians() * 0.5).tan();
     let standard = (super::layout::BEAM_DEFAULT as f64 * 0.5).to_radians().tan();
     let inner = cage.inner;
@@ -113,7 +118,7 @@ fn draw_basking_beam(fb: &mut Framebuffer, cage: &CageLayout, sx: f64, sy: f64) 
         let radius = aperture + depth * slope;
         let focus = ((aperture + depth * standard) / radius).sqrt();
         let fade = (1. - 0.75 * depth / (bottom - top)).max(0.);
-        let strength = 64. * focus * fade;
+        let strength = 64. * focus * fade * (lamp.watts as f64 / super::layout::DEFAULT_WATTS as f64).sqrt();
         let start = ((center - radius).max(inner.x as f64) * sx).ceil() as u32;
         let end = ((center + radius).min((inner.x + inner.w) as f64) * sx) as u32;
         for x in start..end {
@@ -143,7 +148,7 @@ pub fn bake_prop_layers(
     let mut shelter = None;
     draw_basking_beam(&mut back, cage, sx, sy);
     if let Some((part, pose)) = cage.bank.as_deref() {
-        blit_placed_prop(&mut back, part, *pose, sx, sy);
+        blit_placed_prop(&mut back, part, *pose, sx, sy, false);
     }
     for inst in &cage.placed {
         let Some(part) = parts.get(&inst.part_id) else {
@@ -173,7 +178,21 @@ pub fn bake_prop_layers(
             metal(wall.min(joint), wall.max(joint), top, top + 2.0);
             metal(joint - 1.2, joint + 1.2, top, pose.top + 2.0);
         }
-        blit_placed_prop(fb, part, inst.pose, sx, sy);
+        let lamp = inst.part_id == "basking_lamp";
+        if lamp {
+            let p = inst.pose;
+            let (x, y) = p.part_to_cage(0.5 * p.sw / p.scale, 0.);
+            let left = ((x - 1.45) * sx).max(0.) as u32;
+            let right = ((x + 1.45) * sx).ceil().min(pw as f64) as u32;
+            for row in (cage.inner.y as f64 * sy) as u32..(y * sy).min(ph as f64) as u32 {
+                for col in left..right {
+                    let tone = if col == left { 110 } else { 49 };
+                    over(fb, col, row, tone, tone + 3, tone + 5, 250);
+                }
+            }
+        }
+        let unlit = lamp && !cage.lamps.iter().any(|l| l.index == Some(inst.index));
+        blit_placed_prop(fb, part, inst.pose, sx, sy, unlit);
     }
     (back, shelter, front)
 }
@@ -198,10 +217,20 @@ fn blit_placed_prop(
     pose: super::Pose,
     sx: f64,
     sy: f64,
+    unlit: bool,
 ) {
     let dw = (pose.sw * sx).round().max(1.0) as u32;
     let dh = (pose.sh * sy).round().max(1.0) as u32;
-    let scaled = scale_rgba_triangle(&part.rgba, part.img_w, part.img_h, dw, dh);
+    let mut scaled = scale_rgba_triangle(&part.rgba, part.img_w, part.img_h, dw, dh);
+    if unlit {
+        // Suppress the bright bulb/tube before transforming the fixture. Keep the housing.
+        for pixel in scaled.chunks_exact_mut(4) {
+            let power = (pixel[0] as u16 + pixel[1] as u16).saturating_sub(260).min(170);
+            for channel in &mut pixel[..3] {
+                *channel = (*channel as u16 * (255 - power) / 255) as u8;
+            }
+        }
+    }
     let scaled = if pose.flip_x {
         mirror_rgba(&scaled, dw, dh)
     } else {
@@ -762,7 +791,7 @@ fn put(fb: &mut Framebuffer, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) {
     fb.rgba[i + 3] = a;
 }
 
-fn over(fb: &mut Framebuffer, x: u32, y: u32, sr: u8, sg: u8, sb: u8, sa: u8) {
+pub(super) fn over(fb: &mut Framebuffer, x: u32, y: u32, sr: u8, sg: u8, sb: u8, sa: u8) {
     if sa == 0 {
         return;
     }
@@ -852,7 +881,7 @@ mod tests {
             let lamp = layout.instances.iter_mut().find(|i| i.part == "basking_lamp").unwrap();
             lamp.beam_deg = degrees;
             let cage = resolve_layout(inner, &layout, &parts);
-            let (x, y) = cage.lamp.unwrap();
+            let (x, y) = cage.lamps[0].origin;
             let mut fb = Framebuffer { w: 1280, h: 480, rgba: vec![0; 1280 * 480 * 4] };
             draw_basking_beam(&mut fb, &cage, 1., 1.);
             let row = y as u32 + 180;
@@ -934,7 +963,7 @@ mod tests {
                     h: 60,
                     rgba: vec![0; 100 * 60 * 4],
                 };
-                blit_placed_prop(&mut fb, &part, pose, scale, scale);
+                blit_placed_prop(&mut fb, &part, pose, scale, scale, false);
                 for (i, pixel) in fb.rgba.chunks_exact(4).enumerate() {
                     let expected =
                         (left..left + w).contains(&(i % 100)) && (left..left + h).contains(&(i / 100));
@@ -999,7 +1028,7 @@ mod tests {
             w: logical_width(120), h: 464,
             rgba: vec![0; (logical_width(120) * 464 * 4) as usize],
         };
-        blit_placed_prop(&mut fb, part, ramp.pose, 1.0, 1.0);
+        blit_placed_prop(&mut fb, part, ramp.pose, 1.0, 1.0, false);
         let painted_top = |fraction: f64| {
             let x = (ramp.pose.left + ramp.pose.sw * fraction) as u32;
             let top = (0..fb.h).find(|&y| alpha_at(&fb, x, y) > 32).unwrap();
