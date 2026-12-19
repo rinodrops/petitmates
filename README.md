@@ -138,7 +138,7 @@ Drop anywhere — onto a window edge, a wall, or the desktop floor — and the c
 
 Move your cursor over a character and it fades to 25% opacity, letting you interact with whatever is behind it.
 
-Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the vivarium. An open hand and a white outline identify the pet. As you drag, the hand closes, the outline turns cyan and a ring appears under the pet’s feet. Drag through the glass to move that pet between Free Roam and the vivarium. A marker inside the vivarium shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The vivarium stays open when its last pet leaves.
+Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the vivarium. A white outline identifies the pet. As you drag, the outline turns cyan and a ring appears under the pet’s feet. On macOS, the pointer may stay an arrow while another app is active. Drag through the glass to move that pet between Free Roam and the vivarium. A marker inside the vivarium shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The vivarium stays open when its last pet leaves.
 
 Hold **⌘** or **Ctrl** over the glass to see the local date and time and choose **Auto**, **Day**, or **Night**. Auto turns the lamps on at 07:00 local time and off at 18:00. Choosing Day or Night overrides the light cycle until you select Auto, switch vivariums, or restart. The clock always shows local time. To show only the controls, enable **Settings → Display → Hide the date and time on the glass**.
 
@@ -190,7 +190,7 @@ In **Settings → Display → Vivarium Zoom**, drag the value or type a multipli
 
 When the pointer rests over the vivarium in **normal** or **front**, the entire cage fades to 10% opacity. Clicks still reach the window behind it. Move the pointer away to restore the view, or hold **⌘** on macOS or **Ctrl** on Windows to restore it immediately. Editing and **desktop** keep full opacity. To turn off fading, enable **Settings → Display → Keep the vivarium fully visible on hover**.
 
-The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. A directional cursor and white lines indicate which edges will move. Release to save or press Esc to cancel the resize.
+The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. White lines indicate which edges will move. Release to save or press Esc to cancel the resize.
 
 Place up to two basking lamps from **Add prop → Lighting**. Select a lamp and choose **Light** to adjust its horizontal position, suspension (0–9 cm), power (0–100 W), and beam angle (10–90°). Drag a ceiling lamp vertically to change its suspension. Set power to 0 W to turn it off. **Placement** contains the scale, rotation, flip, and removal controls. **Apply** saves each lamp separately.
 
@@ -263,6 +263,18 @@ leopard_gecko_params.toml    ← optional override
 If no override file is present, built-in defaults derived from personality are used.
 
 ## Release Notes
+
+### v2.0.0
+
+**Vivarium** brings a glass habitat to macOS and Windows 11 alongside Free Roam. Open **Vivarium → Vivarium Library…** and try **Pond and basking bank** to see a turtle surface for air while a bearded dragon explores the dry bank.
+
+- **Move pets.** Hold ⌘ on macOS or Ctrl on Windows and drag a pet through the glass. Right-click with the same key for that pet’s menu.
+- **Edit the habitat.** Place, turn, flip and scale props directly in the vivarium. Shape the banks, set the water level and pick a backdrop. Adjust two basking lamps and preview simulated surface temperatures.
+- **Watch the daily routine.** Hold ⌘ or Ctrl over the glass to see the clock and choose Auto, Day or Night. Leopard geckos explore longer after dark.
+- **Save layouts.** Create or copy vivariums, filter by width and reorder them. Switching layouts keeps pets inside or outside. Turn on **Restore last placement** to restore each startup pet’s location next time.
+- **Sync devices.** Share saved vivariums and named profiles through a synced folder. Each device keeps its own active vivarium and zoom (25–200%).
+- **Meet White Sand.** Choose this new coat for your bearded dragon in Settings.
+- **Desktop updates.** Windows 11 now has native Arm64 and x64 packages. Pets and speech bubbles follow the display scale across monitors. On both platforms, review available updates in the menu and confirm before downloading.
 
 ### v1.2.0
 
