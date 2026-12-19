@@ -11,6 +11,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 env:
   PM_UPDATE_PUBLIC_KEY: ${{ vars.PM_UPDATE_PUBLIC_KEY }}
 
@@ -83,9 +86,11 @@ jobs:
         # which makes notarytool return HTTP 401 (Invalid credentials).
         run: |
           trim() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
-          echo "APPLE_ID=$(trim "$APPLE_ID")" >> "$GITHUB_ENV"
-          echo "APPLE_DEVELOPER_TEAM_ID=$(trim "$APPLE_DEVELOPER_TEAM_ID")" >> "$GITHUB_ENV"
-          echo "APPLE_DEVELOPER_APP_PASSWORD=$(trim "$APPLE_DEVELOPER_APP_PASSWORD")" >> "$GITHUB_ENV"
+          {
+            echo "APPLE_ID=$(trim "$APPLE_ID")"
+            echo "APPLE_DEVELOPER_TEAM_ID=$(trim "$APPLE_DEVELOPER_TEAM_ID")"
+            echo "APPLE_DEVELOPER_APP_PASSWORD=$(trim "$APPLE_DEVELOPER_APP_PASSWORD")"
+          } >> "$GITHUB_ENV"
 
       - name: Validate notarization credentials
         run: |
@@ -95,6 +100,11 @@ jobs:
           test "${#APPLE_DEVELOPER_APP_PASSWORD}" -eq 19 || \
             { echo "APPLE_DEVELOPER_APP_PASSWORD must be 19 characters (got ${#APPLE_DEVELOPER_APP_PASSWORD}); use an app-specific password from appleid.apple.com" >&2; exit 1; }
 
+      - name: Use an isolated update key for manual macOS runs
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: petitmates
+        run: python3 scripts/desktop_update.py test-key
+
       - name: Build and notarize (${{ matrix.arch }})
         working-directory: petitmates
         run: just darwin-notarize-${{ matrix.arch }}
@@ -103,7 +113,7 @@ jobs:
         working-directory: petitmates
         run: just _darwin-update-${{ matrix.arch }}
         env:
-          PM_UPDATE_PRIVATE_KEY: ${{ secrets.PM_UPDATE_PRIVATE_KEY }}
+          PM_UPDATE_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.PM_UPDATE_PRIVATE_KEY || env.PM_UPDATE_TEST_KEY }}
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
@@ -144,6 +154,7 @@ jobs:
 
       - name: Expose Git Bash utilities to just
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source)
           "$gitRoot\usr\bin" >> $env:GITHUB_PATH
@@ -208,7 +219,8 @@ jobs:
             petitmates/dist/update-windows-${{ matrix.arch }}.json
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    # A manual run can target a tag, but its packages use disposable update keys.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [macos, windows]
     runs-on: ubuntu-latest
     permissions:
