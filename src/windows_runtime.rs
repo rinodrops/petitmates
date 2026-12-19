@@ -4,8 +4,6 @@
 //! Windows runtime: transparent layered window, 10 Hz tick loop (WM_TIMER),
 //! full state-machine integration, and system-tray icon.
 //!
-//! Phase 1: full behavior state machine, no ⌘+drag (planned for Phase 2).
-//!
 //! ## Coordinate system
 //! All positions use Windows screen coordinates (top-left origin, Y down),
 //! which are identical to CG coordinates used throughout the engine.  No
@@ -13,6 +11,11 @@
 //! to screen top-left directly.
 
 use rand::{Rng, SeedableRng};
+mod cage;
+mod pointer;
+mod pet_menu;
+use crate::drag_light::DragLight;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem;
@@ -28,7 +31,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::behavior::{BehaviorContext, BehaviorScript, Dir, LandingMode, Side, State, Surface, SurfaceEdge, Transition};
+use crate::behavior::{BehaviorContext, BehaviorScript, Dir, Side, State, Surface, SurfaceEdge, Transition};
 use crate::config::{make_shared_win_for, SharedConfig};
 use crate::engine::{advance_anim, vertical_offset};
 use crate::manifest;
@@ -41,19 +44,22 @@ use crate::windows_wm::{self, ScreenInfo, WinInfo};
 // ---- Constants ----
 
 const WM_TRAY: u32 = WM_APP + 1;
+const IDM_EDIT: usize = 13;
+const IDM_SYNC: usize = 12;
+const IDM_LIBRARY: usize = 10;
+const IDM_SHOW_CAGE: usize = 11;
+const IDM_UPDATE: usize = 701;
+const IDM_AUTO: usize = 702;
 const IDM_ABOUT: usize = 1;
 const IDM_EXIT: usize = 2;
 const IDM_ADD_BD: usize = 3;
-const IDM_REMOVE_CHAR: usize = 4;
 const IDM_ADD_PT: usize = 5;
 const IDM_SETTINGS: usize = 6;
 const IDM_ADD_LG: usize = 7;
 const TIMER_TICK: usize = 1;
 /// Base command ID for debug trigger menu items (reserves 100–199).
 const IDM_DEBUG_BASE: usize = 100;
-/// Command ID for the debug "Remove This Character" menu item.
-const IDM_DEBUG_REMOVE: usize = 200;
-/// Custom window message: deferred character removal (wp = char index).
+/// Deferred character removal (wp is the stable runtime pet ID).
 /// Posted to a SURVIVING character's hwnd so the destruction happens outside
 /// any TrackPopupMenu call stack, avoiding re-entrancy issues.
 const WM_APP_REMOVE_CHAR: u32 = WM_APP + 2;
@@ -91,62 +97,13 @@ fn is_dark_mode() -> bool {
 
 // ---- App state ----
 
-// ---- Window-list tiered cache ----
-
-/// Returns the win_id (HWND as u32) of the window this surface is anchored to.
-fn surface_host_win_id(surface: &Surface) -> Option<u32> {
-    match surface {
-        Surface::WindowTop { win_id, .. }
-        | Surface::WindowWall { win_id, .. }
-        | Surface::WindowUpperCorner { win_id, .. }
-        | Surface::WindowBottom { win_id, .. }
-        | Surface::WindowInterior { win_id, .. } => Some(*win_id),
-        _ => None,
-    }
-}
-
-/// Reusable window-list buffer with a countdown-based refresh schedule.
-/// See the equivalent struct in `macos.rs` for the full interval rationale.
-struct WinListCache {
-    wins: Vec<WinInfo>,
-    ticks_until_refresh: u32,
-}
-
-impl WinListCache {
-    fn new() -> Self { Self { wins: Vec::new(), ticks_until_refresh: 0 } }
-}
-
-const WIN_CACHE_IMMEDIATE: u32 = 1;
-const WIN_CACHE_HIGH_FREQ: u32 = 15;
-const WIN_CACHE_LOW_FREQ: u32 = 150;
-
-fn next_refresh_interval(chars: &[CharState], wins: &[WinInfo], attract_dist: f64) -> u32 {
-    use crate::behavior::State;
-    for ch in chars {
-        if matches!(&ch.anim_state, State::Falling { .. } | State::JumpRunup { .. }) {
-            return WIN_CACHE_IMMEDIATE;
-        }
-        if surface_host_win_id(&ch.surface).is_some() {
-            return WIN_CACHE_HIGH_FREQ;
-        }
-    }
-    for ch in chars {
-        if let Surface::Desktop { x } = &ch.surface {
-            for win in wins {
-                let dist_r = win.x - x;
-                let dist_l = x - win.right();
-                if (dist_r >= 0.0 && dist_r < attract_dist)
-                    || (dist_l >= 0.0 && dist_l < attract_dist)
-                {
-                    return WIN_CACHE_HIGH_FREQ;
-                }
-            }
-        }
-    }
-    WIN_CACHE_LOW_FREQ
-}
+use crate::window_tracking::{WinListCache, next_refresh_interval, surface_host_win_id};
 
 struct CharState {
+    menu_id: usize,
+    dpi: u32,
+    species: &'static str,
+    occupant: Option<cage::Occupant>,
     hwnd: HWND,
     assets: Rc<SpriteAssets>,
     config: SharedConfig,
@@ -162,6 +119,8 @@ struct CharState {
     char_pos: (f64, f64),
     last_tick: Instant,
     visible: bool,
+    /// Original Free Roam state to restore when a transfer is cancelled.
+    drag_origin: Option<(State, Surface, (f64, f64))>,
     /// Cursor offset from sprite top-left at drag start (screen coords).
     drag_offset: Option<(f64, f64)>,
     /// Last rendered sprite top-left in screen coords.
@@ -179,9 +138,13 @@ struct CharState {
     last_sprite_w: f64,
     /// True while this character is within snap range of a surface during drag.
     snap_highlight: bool,
+    drag_moved: bool,
+    /// An airborne release plays its reaction on first contact.
+    pending_drop: bool,
     /// Water-physics state; `Some` when character is in `Surface::WindowInterior`.
     aquatic: Option<crate::behavior::AquaticState>,
     pet_name: Option<String>,
+    startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
 }
 
@@ -194,6 +157,9 @@ fn next_pet(app: &AppState, species: &'static str) -> crate::user_config::Spawn 
 }
 
 struct AppState {
+    library: crate::vivarium::library::LibraryWindow,
+    sync: crate::device_sync::Desktop,
+    cage: Option<cage::Cage>,
     chars: Vec<CharState>,
     bd_assets: Rc<SpriteAssets>,
     pt_assets: Rc<SpriteAssets>,
@@ -201,7 +167,7 @@ struct AppState {
     bd_config: SharedConfig,
     pt_config: SharedConfig,
     lg_config: SharedConfig,
-    /// Character index whose debug menu is currently being shown.
+    /// Runtime ID of the pet whose debug menu is currently being shown.
     debug_menu_char: usize,
     /// Target states stored between menu construction and WM_COMMAND dispatch.
     debug_menu_targets: Vec<State>,
@@ -222,6 +188,7 @@ struct AppState {
     weather_cfg: crate::user_config::WeatherConfig,
     /// Reusable window-list cache with tiered refresh schedule.
     win_cache: WinListCache,
+    local_wins: Vec<WinInfo>,
     /// fps configured for AC power (from user.toml).
     tick_rate_ac: u32,
     /// fps configured for battery power (from user.toml).
@@ -251,7 +218,7 @@ unsafe fn set_layered_content(
     x: i32,
     y: i32,
     alpha: u8,
-) {
+) -> bool {
     unsafe {
         let hdc_screen = GetDC(ptr::null_mut());
         let hdc_mem    = CreateCompatibleDC(hdc_screen);
@@ -282,7 +249,7 @@ unsafe fn set_layered_content(
             }
             DeleteDC(hdc_mem);
             ReleaseDC(ptr::null_mut(), hdc_screen);
-            return;
+            return false;
         }
         ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, need);
 
@@ -296,44 +263,42 @@ unsafe fn set_layered_content(
             SourceConstantAlpha: alpha,
             AlphaFormat:         AC_SRC_ALPHA as u8,
         };
-        UpdateLayeredWindow(hwnd, hdc_screen, &pt_dst, &size, hdc_mem, &pt_src, 0, &blend, ULW_ALPHA);
+        let updated = UpdateLayeredWindow(hwnd, hdc_screen, &pt_dst, &size, hdc_mem, &pt_src, 0, &blend, ULW_ALPHA);
 
         SelectObject(hdc_mem, old);
         DeleteObject(hbmp);
         DeleteDC(hdc_mem);
         ReleaseDC(ptr::null_mut(), hdc_screen);
+        updated != 0
     }
 }
 
 // ---- Speech bubble rendering (Windows GDI) ----
 
-const WIN_BUBBLE_PADDING: i32 = 12;
-const WIN_BUBBLE_CORNER:  i32 = 10; // rounded rect ellipse diameter
-const WIN_BUBBLE_TAIL_H:  i32 = 10;
-const WIN_BUBBLE_TAIL_W:  i32 = 14;
-const WIN_BUBBLE_MARGIN:  i32 = 8;
-const WIN_BUBBLE_MAX_W:   i32 = 240;
-const WIN_BUBBLE_MIN_W:   i32 = 60;
-
-/// Render a speech bubble into a BGRA pixel buffer using GDI.
-///
-/// Returns `(Vec<u8>, width, height)`.  Pixels outside the bubble shape are
-/// transparent (`alpha = 0`); pixels inside are fully opaque (`alpha = 255`).
-///
-/// `tail_at_bottom` — tail points down (bubble above character).
+/// Render at the speaking window's DPI, returning its balloon's screen bounds.
 unsafe fn render_bubble_bgra(
     text: &str,
-    tail_at_bottom: bool,
-    font_size: i32,
-) -> (Vec<u8>, i32, i32) {
+    font_points: i32,
+    dpi: u32,
+    pet: RECT,
+    work: RECT,
+) -> Option<(Vec<u8>, RECT)> {
+    let px = |dip: i32| (f64::from(dip) * f64::from(dpi) / 96.).round() as i32;
+    let padding = px(12);
+    let margin = px(8);
+    let corner = px(10);
+    let tail_h = px(10);
+    let half_tail = px(7);
+    let border = px(1).max(1);
+    let font_height = (f64::from(font_points) * f64::from(dpi) / 72.).round() as i32;
     unsafe {
     let hdc_screen = GetDC(ptr::null_mut());
     let hdc_mem    = CreateCompatibleDC(hdc_screen);
 
     // ---- Create font ----
-    // Negative height = font size in points (logical height).
+    // A negative GDI height specifies the character height in device pixels.
     let hfont = CreateFontW(
-        -font_size,    // height (negative = pt size)
+        -font_height,
         0, 0, 0,
         FW_NORMAL as i32,
         FALSE as u32, FALSE as u32, FALSE as u32,
@@ -348,25 +313,33 @@ unsafe fn render_bubble_bgra(
 
     // ---- Measure text ----
     let text_wide   = to_wide(text);
-    let max_text_w  = WIN_BUBBLE_MAX_W - WIN_BUBBLE_PADDING * 2;
+    let max_text_w  = (px(240).min(work.right - work.left) - 2 * padding).max(1);
     let mut measure = RECT { left: 0, top: 0, right: max_text_w, bottom: 2000 };
     DrawTextW(
         hdc_mem, text_wide.as_ptr(), -1,
         &mut measure,
-        DT_WORDBREAK | DT_CALCRECT,
+        DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
     );
     let text_w = measure.right  - measure.left;
     let text_h = measure.bottom - measure.top;
 
     // ---- Layout ----
-    let bubble_w = (text_w + WIN_BUBBLE_PADDING * 2).max(WIN_BUBBLE_MIN_W);
-    let bubble_h = text_h + WIN_BUBBLE_PADDING * 2;
-    let total_h  = bubble_h + WIN_BUBBLE_TAIL_H;
+    let bubble_w = (text_w + padding * 2).max(px(60));
+    let bubble_h = text_h + padding * 2;
+    let total_h  = bubble_h + tail_h;
     let img_w    = bubble_w;
     let img_h    = total_h;
 
-    // body_top_y in GDI coords (Y-down from top of image)
-    let body_top_y = if tail_at_bottom { 0 } else { WIN_BUBBLE_TAIL_H };
+    let above = pet.top - work.top - margin;
+    let below = work.bottom - pet.bottom - margin;
+    let tail_at_bottom = above >= img_h || above >= below;
+    let center = pet.left + (pet.right - pet.left) / 2;
+    let x = (center - img_w / 2).clamp(work.left, (work.right - img_w).max(work.left));
+    let y = if tail_at_bottom { pet.top - margin - img_h } else { pet.bottom + margin }
+        .clamp(work.top, (work.bottom - img_h).max(work.top));
+    let bounds = RECT { left: x, top: y, right: x + img_w, bottom: y + img_h };
+
+    let body_top_y = if tail_at_bottom { 0 } else { tail_h };
 
     // ---- Create DIB section ----
     let bmi = BITMAPINFO {
@@ -389,6 +362,14 @@ unsafe fn render_bubble_bgra(
     let hbmp = CreateDIBSection(
         hdc_mem, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0,
     );
+    if hbmp.is_null() || bits.is_null() {
+        if !hbmp.is_null() { DeleteObject(hbmp); }
+        SelectObject(hdc_mem, old_font);
+        DeleteObject(hfont);
+        DeleteDC(hdc_mem);
+        ReleaseDC(ptr::null_mut(), hdc_screen);
+        return None;
+    }
     let old_bmp = SelectObject(hdc_mem, hbmp);
 
     // ---- Draw bubble using combined GDI region (no arc rounding artifacts) ----
@@ -396,29 +377,30 @@ unsafe fn render_bubble_bgra(
     // Instead use CreateRoundRectRgn (body) + CreatePolygonRgn (tail) combined
     // with CombineRgn(RGN_OR).  FillRgn + FrameRgn then trace only the outer
     // boundary, so there is no seam line at the tail junction.
-    let cx = bubble_w / 2;
+    let inset = corner / 2 + half_tail;
+    let cx = (center - x).clamp(inset, bubble_w - inset);
 
     // Body region (rounded rect).
     let body_rgn = if tail_at_bottom {
         CreateRoundRectRgn(0, 0, bubble_w, bubble_h,
-                           WIN_BUBBLE_CORNER, WIN_BUBBLE_CORNER)
+                           corner, corner)
     } else {
-        CreateRoundRectRgn(0, WIN_BUBBLE_TAIL_H, bubble_w, total_h,
-                           WIN_BUBBLE_CORNER, WIN_BUBBLE_CORNER)
+        CreateRoundRectRgn(0, tail_h, bubble_w, total_h,
+                           corner, corner)
     };
 
     // Tail triangle — base overlaps body by 2 px so CombineRgn(RGN_OR) merges
     // without a pixel gap.
     let tail_pts: [POINT; 3] = if tail_at_bottom {
         [
-            POINT { x: cx - WIN_BUBBLE_TAIL_W / 2, y: bubble_h - 2 },
-            POINT { x: cx + WIN_BUBBLE_TAIL_W / 2, y: bubble_h - 2 },
+            POINT { x: cx - half_tail, y: bubble_h - px(2) },
+            POINT { x: cx + half_tail, y: bubble_h - px(2) },
             POINT { x: cx,                          y: total_h      },
         ]
     } else {
         [
-            POINT { x: cx - WIN_BUBBLE_TAIL_W / 2, y: WIN_BUBBLE_TAIL_H + 2 },
-            POINT { x: cx + WIN_BUBBLE_TAIL_W / 2, y: WIN_BUBBLE_TAIL_H + 2 },
+            POINT { x: cx - half_tail, y: tail_h + px(2) },
+            POINT { x: cx + half_tail, y: tail_h + px(2) },
             POINT { x: cx,                          y: 0                     },
         ]
     };
@@ -430,7 +412,7 @@ unsafe fn render_bubble_bgra(
     let fill_brush   = CreateSolidBrush(0x00FFFFFF_u32);
     let border_brush = CreateSolidBrush(0x00B3B3B3_u32);
     FillRgn(hdc_mem, combined_rgn, fill_brush);
-    FrameRgn(hdc_mem, combined_rgn, border_brush, 1, 1);
+    FrameRgn(hdc_mem, combined_rgn, border_brush, border, border);
     DeleteObject(combined_rgn);
     DeleteObject(body_rgn);
     DeleteObject(tail_rgn);
@@ -449,7 +431,7 @@ unsafe fn render_bubble_bgra(
         right:  text_x + text_w + 1,
         bottom: text_y + text_h + 1,
     };
-    DrawTextW(hdc_mem, text_wide.as_ptr(), -1, &mut text_rect, DT_WORDBREAK);
+    DrawTextW(hdc_mem, text_wide.as_ptr(), -1, &mut text_rect, DT_WORDBREAK | DT_NOPREFIX);
 
     // ---- Read pixels and fix alpha ----
     GdiFlush();
@@ -474,7 +456,7 @@ unsafe fn render_bubble_bgra(
     DeleteDC(hdc_mem);
     ReleaseDC(ptr::null_mut(), hdc_screen);
 
-    (bgra, img_w, img_h)
+    Some((bgra, bounds))
     } // unsafe
 }
 
@@ -495,43 +477,24 @@ unsafe fn create_bubble_hwnd(hinstance: HINSTANCE, char_hwnd: HWND) -> HWND {
 }
 
 /// Render and position the bubble HWND above or below the character sprite.
-unsafe fn update_bubble_hwnd(
-    bubble_hwnd: HWND,
-    char_hwnd: HWND,
-    text: &str,
-    font_size: i32,
-    char_x: i32, char_y: i32,
-    char_w: i32, char_h: i32,
-    screen_w: i32, screen_h: i32,
-    alpha_u8: u8,
-) {
-    // Choose placement.
-    let est_h = 60 + WIN_BUBBLE_TAIL_H;
-    let tail_at_bottom =
-        char_y - est_h - WIN_BUBBLE_MARGIN > 0; // space *above* char (Y-down coords)
-
-    let (bgra, bw, bh) = unsafe { render_bubble_bgra(text, tail_at_bottom, font_size) };
-
-    let bx = {
-        let cx = char_x + char_w / 2;
-        (cx - bw / 2).max(0).min(screen_w - bw)
-    };
-    let by = if tail_at_bottom {
-        (char_y - bh - WIN_BUBBLE_MARGIN).max(0)
-    } else {
-        (char_y + char_h + WIN_BUBBLE_MARGIN).min(screen_h - bh)
-    };
-
-    unsafe { set_layered_content(bubble_hwnd, &bgra, bw, bh, bx, by, alpha_u8); }
-
-    // Ensure window is visible.
-    unsafe { ShowWindow(bubble_hwnd, SW_SHOWNOACTIVATE); }
-    // Keep just above the character HWND.
+unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i32, alpha: u8, dpi: u32) {
     unsafe {
+        let mut pet: RECT = mem::zeroed();
+        let mut monitor: MONITORINFO = mem::zeroed();
+        monitor.cbSize = mem::size_of::<MONITORINFO>() as u32;
+        let display = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        if GetWindowRect(owner, &mut pet) == 0 || GetMonitorInfoW(display, &mut monitor) == 0 {
+            return;
+        }
+        pointer::unpad(owner, &mut pet);
+        let Some((pixels, r)) = render_bubble_bgra(text, font_size, dpi, pet, monitor.rcWork) else {
+            return;
+        };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        set_layered_content(bubble, &pixels, w, h, r.left, r.top, alpha);
         SetWindowPos(
-            bubble_hwnd, char_hwnd,
-            bx, by, bw, bh,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            bubble, owner, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
 }
@@ -548,7 +511,6 @@ fn surface_to_screen_pos(
     char_pos: (f64, f64),
     (sw, sh): (f64, f64),
     anchor: Anchor,
-    stand_anchor_y: f64,
     wins: &[WinInfo],
     si: &ScreenInfo,
 ) -> (i32, i32) {
@@ -557,11 +519,12 @@ fn surface_to_screen_pos(
         Surface::Airborne => (char_pos.0 as i32, char_pos.1 as i32),
 
         // Floor: foot on the desktop floor, centred on x.
-        // stand_anchor_y adjusts so every sprite sits at the same visual
-        // foot level regardless of sprite height.
         Surface::Desktop { x } => {
             let sx = (x - sw / 2.0) as i32;
-            let sy = (si.floor_y() - sh + anchor.y - stand_anchor_y) as i32;
+            // The taskbar occludes all pixels below the work area. The floor
+            // poses are cropped to the feet; window-edge anchors sit farther
+            // inside the pose so feet can hang in front of a window.
+            let sy = (si.floor_y() - sh).round() as i32;
             (sx, sy)
         }
 
@@ -571,7 +534,7 @@ fn surface_to_screen_pos(
                 return (-4096, -4096);
             };
             let sx = (win.x + x_local - sw / 2.0) as i32;
-            let sy = (win.y - sh + anchor.y) as i32;
+            let sy = (win.y - sh + anchor.y).round() as i32;
             (sx, sy)
         }
 
@@ -598,7 +561,7 @@ fn surface_to_screen_pos(
             let Some(win) = windows_wm::find_win(*win_id, wins) else {
                 return (-4096, -4096);
             };
-            let sy = (win.y - sh + anchor.y) as i32;
+            let sy = (win.y - sh + anchor.y).round() as i32;
             let sx = if anchor.x > 0.0 {
                 match side {
                     Side::Right => (win.right() - anchor.x) as i32,
@@ -691,7 +654,7 @@ fn windows_coated(
         .unwrap_or_else(|| Rc::clone(base))
 }
 
-unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: SharedConfig, char_name: &str) -> CharState {
+unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: SharedConfig, char_name: &'static str) -> CharState {
     let hinstance  = unsafe { GetModuleHandleW(ptr::null()) };
     let class_name = to_wide("PetitMatesOverlay");
     let hwnd = unsafe {
@@ -704,9 +667,15 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
             ptr::null_mut(), ptr::null_mut(), hinstance, ptr::null(),
         )
     };
-    let stand_size = assets.size("s-stand", false);
-    let (sx, sy) = physics::startup_drop(&si.physics_screen(), stand_size.0, -stand_size.1);
-    if let Some(init) = assets.sprite("s-stand", false) {
+    let dpi = windows_wm::window_dpi(hwnd);
+    let stand_size = assets.size("s-stand", dpi);
+    // Preserve the usual fall from above unless that space belongs to
+    // another display, where an upper taskbar would catch the pet.
+    let (sx, mut sy) = physics::startup_drop(&si.physics_screen(), stand_size.0, si.top - stand_size.1);
+    if windows_wm::screen_at(POINT { x: (sx + stand_size.0 / 2.) as i32, y: sy as i32 }) != *si {
+        sy = si.top;
+    }
+    if let Some(init) = assets.sprite("s-stand", false, dpi) {
         unsafe { set_layered_content(hwnd, &init.bgra, init.w, init.h, -4096, -4096, 255) };
     }
     let behavior_engine = {
@@ -721,6 +690,9 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
     let speech_engine = crate::speech::SpeechEngine::new(crate::speech::load(char_name));
     let effective_config = compute_effective_config(&config, &behavior_engine);
     CharState {
+        dpi,
+        species: char_name,
+        occupant: None,
         hwnd,
         assets,
         config,
@@ -732,6 +704,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         char_pos:        (sx, sy),
         last_tick:       Instant::now(),
         visible:         false,
+        drag_origin: None,
         drag_offset:     None,
         last_screen_pos: (-4096, -4096),
         debug_trigger:   None,
@@ -741,41 +714,106 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         bubble_hwnd: ptr::null_mut(),
         last_sprite_w: 150.0,
         snap_highlight: false,
+        drag_moved: false,
+        pending_drop: false,
         aquatic: None,
+        menu_id: crate::vivarium::pet_menu::new_id(),
         pet_name: None,
+        startup_key: None,
         pet_profile: None,
     }
 }
 
-// ---- Snap-zone visual highlight ----
-
-/// Brighten a pre-multiplied BGRA buffer to indicate snap-zone proximity.
-fn brighten_bgra(bgra: &mut [u8], delta: u8) {
-    for chunk in bgra.chunks_mut(4) {
-        let a = chunk[3];
-        if a == 0 { continue; }
-        // Additive brightness scaled to alpha (pre-multiply invariant: channel ≤ alpha).
-        let add = (delta as u32 * a as u32 / 255) as u8;
-        chunk[0] = chunk[0].saturating_add(add).min(a); // B
-        chunk[1] = chunk[1].saturating_add(add).min(a); // G
-        chunk[2] = chunk[2].saturating_add(add).min(a); // R
+/// Resize the HWND before uploading a new-density bitmap. UpdateLayeredWindow
+/// alone may leave a stationary overlay reporting its previous DPI.
+fn sync_pet_window_size(hwnd: HWND, sprite: &windows_assets::Sprite) {
+    unsafe {
+        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, sprite.w, sprite.h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
-fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, wins: &[WinInfo], sprite_size: f64) {
+/// Use the current support point, even if its host has just crossed a
+/// monitor boundary and the layered pet window is still on the old display.
+fn pet_point(ch: &CharState, wins: &[WinInfo]) -> POINT {
+    let (x, y) = match &ch.surface {
+        Surface::Desktop { x } => (*x, ch.char_pos.1),
+        Surface::Airborne => (ch.char_pos.0 + ch.last_sprite_w / 2., ch.char_pos.1),
+        surface => {
+            let Some(win) = surface_host_win_id(surface).and_then(|id| windows_wm::find_win(id, wins)) else {
+                return POINT {
+                    x: ch.last_screen_pos.0,
+                    y: ch.last_screen_pos.1,
+                };
+            };
+            match surface {
+                Surface::WindowTop { x_local, .. } => (win.x + x_local, win.y),
+                Surface::WindowBottom { x_local, .. } => (win.x + x_local, win.bottom() - 1.),
+                Surface::WindowWall { side, y_local, .. } => (
+                    if *side == Side::Left {
+                        win.x
+                    } else {
+                        win.right() - 1.
+                    },
+                    win.y + y_local,
+                ),
+                Surface::WindowUpperCorner { side, .. } => (
+                    if *side == Side::Left {
+                        win.x
+                    } else {
+                        win.right() - 1.
+                    },
+                    win.y,
+                ),
+                Surface::WindowInterior { x_local, y_local, .. } => (win.x + x_local, win.y + y_local),
+                _ => unreachable!(),
+            }
+        }
+    };
+    POINT {
+        x: x.floor() as i32,
+        y: y.floor() as i32,
+    }
+}
+
+fn tick_char(
+    ch: &mut CharState,
+    cfg: &crate::config::Config,
+    si: &ScreenInfo,
+    wins: &[WinInfo],
+    sprite_size: f64,
+    dpi: u32,
+) {
     let assets: &SpriteAssets = &ch.assets;
+    let density_changed = ch.dpi != dpi;
+    ch.dpi = dpi;
+    let scale = dpi as f64 / 96.;
+    let sprite_size = sprite_size * scale;
     // While being dragged, skip the state machine and just render at the
     // position set by WM_MOUSEMOVE.
     if ch.drag_offset.is_some() {
         ch.last_tick = Instant::now(); // keep dt fresh so release doesn't jump
-        let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-        let Some(sprite) = assets.sprite(&sr.name, sr.mirror) else { return };
-        let (px, py) = (ch.char_pos.0 as i32, ch.char_pos.1 as i32);
-        let mut bgra = sprite.bgra.clone();
-        if ch.snap_highlight {
-            brighten_bgra(&mut bgra, 80);
+        // Until the first movement keep the same pose that was hit.
+        let pose = match &ch.drag_origin {
+            Some((pose, _, _)) if !ch.drag_moved => pose,
+            _ => &ch.anim_state,
+        };
+        let sr = sprite_for_state(pose, ch.facing, &ch.assets.animations);
+        let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
+        let (px, py) = (ch.char_pos.0.round() as i32, ch.char_pos.1.round() as i32);
+        if density_changed {
+            sync_pet_window_size(ch.hwnd, &sprite);
         }
-        unsafe { set_layered_content(ch.hwnd, &bgra, sprite.w, sprite.h, px, py, 200); }
+        let level = if !ch.drag_moved {
+            DragLight::Hover
+        } else if ch.snap_highlight {
+            DragLight::Landing
+        } else {
+            DragLight::Held
+        };
+        unsafe {
+            pointer::draw(ch.hwnd, &sprite, level, px, py, 255);
+        }
         return;
     }
 
@@ -825,10 +863,10 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
                 let was_resting = aq.resting;
                 if aq.resting {
                     let wake_p = (cfg.water.wake_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(wake_p) { aq.resting = false; }
+                    if rng.random_bool(wake_p) { aq.resting = false; }
                 } else if *y_local > win.h - cfg.water.thigmotaxis_margin {
                     let rest_p = (cfg.water.rest_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(rest_p) { aq.resting = true; }
+                    if rng.random_bool(rest_p) { aq.resting = true; }
                 }
                 // Flip animation state when rest/swim mode changes.
                 if was_resting != aq.resting {
@@ -848,7 +886,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
                         let exit_prob = (cfg.water.exit_prob_per_sec * (1.0 - wa) * dt).clamp(0.0, 1.0);
                         let side = if xl < win.w / 2.0 { Side::Left } else { Side::Right };
                         let corner_x = match side { Side::Left => 0.0, Side::Right => win.w };
-                        if (xl - corner_x).abs() < sprite_size && rng.gen_bool(exit_prob) {
+                        if (xl - corner_x).abs() < sprite_size && rng.random_bool(exit_prob) {
                             ch.surface = Surface::WindowUpperCorner { win_id: eid, side };
                             ch.aquatic = None;
                             ch.anim_state = State::CornerTransitionFront {
@@ -879,11 +917,16 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
     let prev_cy = ch.char_pos.1;
 
     let psi = si.physics_screen();
+    if let Surface::Desktop { x } = &mut ch.surface {
+        // A display may have vanished or its work area may have shrunk.
+        *x = psi.clamp_center(*x, sprite_size / 2.);
+        ch.char_pos.0 = *x;
+    }
 
     // Sprite sizes needed by physics functions.
-    let stand_size = assets.size("s-stand", false);
-    let jump_size  = assets.size("s-jump", false);
-    let hang_h     = assets.size("s-hang-wall-0", false).1;
+    let stand_size = assets.size("s-stand", dpi);
+    let jump_size  = assets.size("s-jump", dpi);
+    let hang_h     = assets.size("s-hang-wall-0", dpi).1;
 
     physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, dt, wins);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
@@ -891,8 +934,8 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
 
     // Off-screen safeguard: only applies to free-flying states.
     // Window-anchored surfaces use local coordinates; surface_still_valid handles disappearance.
-    if matches!(&ch.surface, Surface::Airborne | Surface::Desktop { .. }) {
-        physics::check_off_screen(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &psi, stand_size, -stand_size.1);
+    if matches!(&ch.surface, Surface::Airborne) {
+        physics::check_off_screen(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &psi, stand_size, si.top);
     }
 
     // Landing detection (swept check).
@@ -907,10 +950,14 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
             };
             ch.behavior.on_landed(&ctx)
         };
-        let stand_anchor = assets.anchor("s-stand").unwrap_or(Anchor { x: 0.0, y: 0.0 });
+        let stand_anchor = assets.anchor("s-stand", dpi).unwrap_or(Anchor { x: 0.0, y: 0.0 });
         ch.char_pos   = (li.foot_x - jump_size.0 / 2.0, li.surface_y - stand_size.1 + stand_anchor.y);
         ch.surface    = li.new_surface;
-        ch.anim_state = new_anim;
+        ch.anim_state = if std::mem::take(&mut ch.pending_drop) {
+            ch.behavior_engine.state_after_drop(new_anim)
+        } else {
+            new_anim
+        };
     }
 
     // Compute surface_progress, at_edge, jump_target.
@@ -921,7 +968,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         }
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
-    let sprite_sz = assets.size(&sr_for_ctx.name, sr_for_ctx.mirror);
+    let sprite_sz = assets.size(&sr_for_ctx.name, dpi);
     ch.last_sprite_w = sprite_sz.0;
     let (surface_progress, at_edge, jump_target, attract_target) = physics::surface_context(
         &ch.surface, sprite_sz.0, ch.facing,
@@ -954,7 +1001,7 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
             let sz = physics::TerrestrialSizes {
                 hang_h,
                 stand_w:  stand_size.0,
-                walk_w:   assets.size("s-walk-0", false).0,
+                walk_w:   assets.size("s-walk-0", dpi).0,
                 jump_w:   jump_size.0,
                 jump_h:   jump_size.1,
                 sprite_w: sprite_sz.0,
@@ -995,29 +1042,32 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
 
-    let Some(sprite) = assets.sprite(&sr.name, sr.mirror) else { return };
+    let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
     let (sw, sh) = (sprite.w as f64, sprite.h as f64);
 
-    let anchor         = assets.anchor(&sr.name).unwrap_or(Anchor { x: 0.0, y: 0.0 });
-    let stand_anchor_y = assets.anchor("s-stand").map(|a| a.y).unwrap_or(0.0);
+    let anchor         = assets.anchor(&sr.name, dpi).unwrap_or(Anchor { x: 0.0, y: 0.0 });
     let (px, py) = surface_to_screen_pos(
-        &ch.surface, ch.char_pos, (sw, sh), anchor, stand_anchor_y, wins, si,
+        &ch.surface, ch.char_pos, (sw, sh), anchor, wins, si,
     );
-    let py = py - vertical_offset(&ch.anim_state, &assets.animations) as i32;
+    let py = py - (vertical_offset(&ch.anim_state, &assets.animations) * scale).round() as i32;
 
     // Hover: check whether cursor is over the sprite.
-    let alpha: u8 = unsafe {
+    let (alpha, level) = unsafe {
         let mut pt = POINT { x: 0, y: 0 };
         let over = GetCursorPos(&mut pt) != 0
             && pt.x >= px && pt.x < px + sprite.w
             && pt.y >= py && pt.y < py + sprite.h;
-        if over { cfg.display.hover_alpha.clamp(0.0, 1.0).mul_add(254.0, 1.0) as u8 }
-        else    { 255 }
+        if over && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
+            && WindowFromPoint(pt) == ch.hwnd {
+            (255, DragLight::Hover)
+        } else if over {
+            (cfg.display.hover_alpha.clamp(0.0, 1.0).mul_add(254.0, 1.0) as u8, DragLight::Off)
+        } else { (255, DragLight::Off) }
     };
 
-    let bgra = sprite.bgra.clone();
+    if density_changed { sync_pet_window_size(ch.hwnd, &sprite); }
     unsafe {
-        set_layered_content(ch.hwnd, &bgra, sprite.w, sprite.h, px, py, alpha);
+        pointer::draw(ch.hwnd, &sprite, level, px, py, alpha);
 
         // Z-order: place the character just above its host window so the host
         // is visible underneath the character, but windows in front of the host
@@ -1052,6 +1102,10 @@ fn tick_char(ch: &mut CharState, cfg: &crate::config::Config, si: &ScreenInfo, w
             ch.visible = true;
         }
     }
+    if !matches!(ch.surface, Surface::Airborne) {
+        // Keep the last rendered location for loss of a host window.
+        ch.char_pos = (px as f64, py as f64);
+    }
     ch.last_screen_pos = (px, py);
 }
 
@@ -1076,22 +1130,40 @@ fn tick_all() {
             app.last_full_tick = Instant::now();
         }
 
-        let si = windows_wm::screen_info();
+        pointer::reset_if_idle();
+        if app.cage.as_mut().is_some_and(|c| c.poll_editor(&mut app.chars)) {
+            app.library.reply(Ok(()));
+        }
+        cage::sync(app);
+        if let Some(id) = app.library.requested() {
+            let result = cage::switch(app, id);
+            app.library.reply(result);
+        }
+        if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars, app.lang == "ja"); }
 
         // Tiered window-list refresh.
         // Phase 1 — all mutations to win_cache happen here before we borrow wins.
         let full_refresh = app.win_cache.ticks_until_refresh == 0;
         if full_refresh {
-            windows_wm::list_windows_into(&mut app.win_cache.wins, &si);
+            windows_wm::list_windows_into(&mut app.win_cache.wins);
             let attract_dist = app.chars.first()
                 .map(|ch| ch.config.lock().unwrap().current.jump.climb_attract_dist)
                 .unwrap_or(600.0);
             app.win_cache.ticks_until_refresh =
-                next_refresh_interval(&app.chars, &app.win_cache.wins, attract_dist);
+                next_refresh_interval(
+                    app.chars.iter().filter(|ch| ch.occupant.is_none())
+                        .map(|ch| (&ch.anim_state, &ch.surface)),
+                    &app.win_cache.wins,
+                    attract_dist,
+                    15,
+                );
         } else {
             app.win_cache.ticks_until_refresh -= 1;
             // Per-tick host-window update via GetWindowRect — essentially free on Windows.
             for i in 0..app.chars.len() {
+                if app.chars[i].occupant.is_some() {
+                    continue;
+                }
                 if let Some(host_id) = surface_host_win_id(&app.chars[i].surface) {
                     match windows_wm::host_win_info(host_id) {
                         Some(fresh) => {
@@ -1124,8 +1196,23 @@ fn tick_all() {
                         compute_effective_config(&app.chars[i].config, &app.chars[i].behavior_engine);
                 }
             }
+            if app.chars[i].occupant.is_some()
+                || app
+                    .cage
+                    .as_ref()
+                    .is_some_and(|c| c.carrying(app.chars[i].hwnd))
+            {
+                continue;
+            }
             let cfg = app.chars[i].effective_config.clone();
-            tick_char(&mut app.chars[i], &cfg, &si, &wins, app.sprite_size);
+            let ch = &mut app.chars[i];
+            let pt = pet_point(ch, wins);
+            let si = windows_wm::screen_at(pt);
+            let dpi = windows_wm::dpi_at(pt, ch.hwnd);
+            // Ignore windows entirely on other monitors when choosing a target.
+            app.local_wins.clear();
+            app.local_wins.extend(wins.iter().copied().filter(|w| si.overlaps(w)));
+            tick_char(ch, &cfg, &si, &app.local_wins, app.sprite_size, dpi);
         }
 
         // Post-tick: separate resting characters that are too close on the same surface.
@@ -1134,6 +1221,7 @@ fn tick_all() {
             for _ in 0..2 {
                 for i in 0..n {
                     for j in (i + 1)..n {
+                        if app.chars[i].occupant.is_some() || app.chars[j].occupant.is_some() { continue; }
                         let resting_i = matches!(&app.chars[i].anim_state,
                             State::SitIdle { .. } | State::LieIdle { .. } |
                             State::Sleeping { .. } | State::CornerRest { .. }
@@ -1159,23 +1247,30 @@ fn tick_all() {
 
                         if is_win_i != is_win_j || id_i != id_j { continue; }
 
-                        let half_sprite = app.sprite_size * 0.5;
+                        let half_sprite = app.sprite_size * (app.chars[i].dpi + app.chars[j].dpi) as f64 / (4. * 96.);
                         let dist = (pos_i - pos_j).abs();
                         if dist >= half_sprite { continue; }
 
                         let nudge = if pos_j >= pos_i { half_sprite - dist } else { -(half_sprite - dist) };
                         let edge_buf = app.chars[j].last_sprite_w / 2.0 + 3.0;
-                        match &mut app.chars[j].surface {
+                        let (before, after) = app.chars.split_at_mut(j);
+                        let other = &before[i];
+                        let pet = &mut after[0];
+                        match &mut pet.surface {
                             Surface::Desktop { x } => {
-                                let new_x = (*x + nudge).clamp(edge_buf, si.width - edge_buf);
+                                let a = windows_wm::screen_at(pet_point(other, wins));
+                                let b = windows_wm::screen_at(POINT { x: *x as i32, y: pet.char_pos.1 as i32 });
+                                if a != b { continue; }
+                                let new_x = a.physics_screen().clamp_center(*x + nudge, edge_buf);
                                 *x = new_x;
-                                app.chars[j].char_pos.0 = new_x;
+                                pet.char_pos.0 = new_x;
                             }
                             Surface::WindowTop { win_id, x_local } => {
                                 let win_w = windows_wm::find_win(*win_id, &wins)
                                     .map(|w| w.w)
                                     .unwrap_or(f64::MAX);
-                                *x_local = (*x_local + nudge).clamp(edge_buf, win_w - edge_buf);
+                                let inset = edge_buf.min(win_w / 2.);
+                                *x_local = (*x_local + nudge).clamp(inset, win_w - inset);
                             }
                             _ => {}
                         }
@@ -1207,25 +1302,14 @@ fn tick_all() {
                     } else if !ch.bubble_hwnd.is_null() {
                         // Reposition to track character.
                         let alpha = (bs.alpha() * 255.0) as u8;
-                        let (cx, cy) = ch.last_screen_pos;
-                        let (sw, sh) = (si.width as i32, si.height as i32);
-                        let sprite_w = ch.assets.sprite("s-stand", false)
-                            .map(|s| s.w).unwrap_or(150);
-                        let sprite_h = ch.assets.sprite("s-stand", false)
-                            .map(|s| s.h).unwrap_or(150);
-                        let text = bs.text.clone();
-                        unsafe {
-                            update_bubble_hwnd(
-                                ch.bubble_hwnd, ch.hwnd, &text, font_sz,
-                                cx, cy, sprite_w, sprite_h, sw, sh, alpha,
-                            );
-                        }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, alpha, ch.dpi); }
                     }
                 }
             }
 
             // Check for new speech lines.
             for i in 0..app.chars.len() {
+                if app.chars[i].occupant.is_some() { continue; }
                 let state = app.chars[i].anim_state.clone();
                 let weather_info = app.weather.get();
                 if let Some(line) = app.chars[i].speech_engine.tick(&state, lock, weather_info.as_ref()) {
@@ -1237,19 +1321,8 @@ fn tick_all() {
                             app.chars[i].bubble_hwnd =
                                 unsafe { create_bubble_hwnd(hinstance, char_hwnd) };
                         }
-                        let (cx, cy) = app.chars[i].last_screen_pos;
-                        let (sw, sh) = (si.width as i32, si.height as i32);
-                        let sprite_w = app.chars[i].assets.sprite("s-stand", false)
-                            .map(|s| s.w).unwrap_or(150);
-                        let sprite_h = app.chars[i].assets.sprite("s-stand", false)
-                            .map(|s| s.h).unwrap_or(150);
-                        let text = bs.text.clone();
-                        unsafe {
-                            update_bubble_hwnd(
-                                app.chars[i].bubble_hwnd, app.chars[i].hwnd, &text, font_sz,
-                                cx, cy, sprite_w, sprite_h, sw, sh, 255,
-                            );
-                        }
+                        let ch = &app.chars[i];
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, 255, ch.dpi); }
                         app.chars[i].bubble_state = Some(bs);
                     }
                     // Fire OneShot animation alongside speech if specified.
@@ -1275,6 +1348,7 @@ fn tick_all() {
         {
             let weather_info = app.weather.get();
             for i in 0..app.chars.len() {
+                if app.chars[i].occupant.is_some() { continue; }
                 let has_bubble = app.chars[i].bubble_state.is_some();
                 let state      = app.chars[i].anim_state.clone();
                 if let Some(anim_name) = app.chars[i].behavior_engine.tick(
@@ -1323,15 +1397,95 @@ fn update_tray_countdown(hwnd: HWND, remaining: Option<f64>) {
     }
 }
 
+fn desktop_target(ch: &CharState, pt: POINT, wins: &[WinInfo]) -> ((f64, f64), Option<Surface>) {
+    let si = windows_wm::screen_at(pt);
+    let dpi = windows_wm::dpi_at(pt, ch.hwnd);
+    let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+    let (w, h) = ch.assets.size(&sr.name, dpi);
+    let foot = (ch.char_pos.0 + w / 2., ch.char_pos.1 + h);
+    let mut target = windows_wm::find_drop_surface(foot.0, foot.1, wins, &si, dpi);
+    if let Some(Surface::Desktop { x }) = &mut target {
+        *x = si.physics_screen().clamp_center(*x, w / 2.);
+    }
+    (foot, target)
+}
+
+fn release_desktop(ch: &mut CharState, pt: POINT, wins: &[WinInfo]) {
+    ch.drag_origin = None;
+    ch.drag_offset = None;
+    ch.snap_highlight = false;
+    let (foot, target) = desktop_target(ch, pt, wins);
+    ch.pending_drop = target.is_none();
+    let Some(new_surface) = target else {
+        let (w, h) = ch.assets.size("s-jump", windows_wm::dpi_at(pt, ch.hwnd));
+        ch.char_pos = (foot.0 - w / 2., foot.1 - h);
+        ch.surface = Surface::Airborne;
+        ch.anim_state = State::Falling { vx: 0., vy: 0., shocked: 0. };
+        return;
+    };
+    let cfg = ch.config.lock().unwrap().current.clone();
+    let new_anim = {
+        let ctx = BehaviorContext {
+            state: &State::Grabbed,
+            surface: &new_surface,
+            elapsed_secs: 0.0,
+            config: &cfg,
+            rng01: 0.0,
+            surface_progress: 0.5,
+            facing: ch.facing,
+            at_edge: false,
+            surface_edge_info: SurfaceEdge::None,
+            jump_target: None,
+            attract_target: None,
+        };
+        ch.behavior.on_landed(&ctx)
+    };
+    ch.anim_state = ch.behavior_engine.state_after_drop(new_anim);
+    if matches!(new_surface, Surface::Desktop { .. }) {
+        ch.char_pos.1 = windows_wm::screen_at(pt).floor_y() - 1.;
+    }
+    ch.surface = new_surface;
+}
+
 // ---- Window procedure ----
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        static CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let created = *CREATED.get_or_init(|| RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr()));
+        if msg == created && created != 0 && APP.with(|c| c.try_borrow().is_ok_and(|s|
+            s.as_ref().and_then(|a| a.chars.first()).is_some_and(|ch| ch.hwnd == hwnd))) {
+            add_tray_icon(hwnd, GetModuleHandleW(ptr::null()));
+            return 0;
+        }
         match msg {
             // Pass-through by default; capture when Ctrl is held.
+            WM_NCDESTROY => {
+                pointer::forget(hwnd);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_NCHITTEST if cage::ignoring_pet(hwnd) => HTTRANSPARENT as LRESULT,
             WM_NCHITTEST => {
                 let ctrl = GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000 != 0;
-                if ctrl { HTCLIENT as LRESULT } else { HTTRANSPARENT as LRESULT }
+                if ctrl && pointer::hit(hwnd, lp) {
+                    HTCLIENT as LRESULT
+                } else {
+                    HTTRANSPARENT as LRESULT
+                }
+            }
+            WM_SETCURSOR if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
+                let held = GetCapture() == hwnd
+                    && APP.with(|cell| {
+                        let Ok(state) = cell.try_borrow() else {
+                            return false;
+                        };
+                        state.as_ref().is_some_and(|app| {
+                            app.cage.as_ref().is_some_and(|c| c.carrying(hwnd))
+                                || app.chars.iter().any(|ch| ch.hwnd == hwnd && ch.drag_moved)
+                        })
+                    });
+                pointer::set(0, held);
+                1
             }
             WM_LBUTTONDOWN => {
                 let mut pt = POINT { x: 0, y: 0 };
@@ -1340,7 +1494,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     if let Some(app) = cell.borrow_mut().as_mut() {
                         let idx = app.chars.iter().position(|c| c.hwnd == hwnd);
                         if let Some(i) = idx {
-                            let (lx, ly) = app.chars[i].last_screen_pos;
+                            let mut r: RECT = mem::zeroed();
+                            GetWindowRect(hwnd, &mut r);
+                            pointer::unpad(hwnd, &mut r);
+                            let (lx, ly) = (r.left, r.top);
+                            if let Some(c) = &mut app.cage {
+                                app.chars[i].drag_origin = Some((
+                                    app.chars[i].anim_state.clone(),
+                                    app.chars[i].surface.clone(),
+                                    app.chars[i].char_pos,
+                                ));
+                                c.begin_desktop(
+                                    hwnd,
+                                    pt,
+                                    (
+                                        (pt.x - r.left) as f64 / (r.right - r.left).max(1) as f64,
+                                        (pt.y - r.top) as f64 / (r.bottom - r.top).max(1) as f64,
+                                    ),
+                                );
+                            }
+                            app.chars[i].drag_moved = false;
                             app.chars[i].drag_offset = Some((
                                 pt.x as f64 - lx as f64,
                                 pt.y as f64 - ly as f64,
@@ -1354,17 +1527,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 SetCapture(hwnd);
                 0
             }
-            // Alt+Ctrl+right-click: show debug context menu for this character.
-            // Ctrl is already required by WM_NCHITTEST to deliver the click here.
+            // Adding Alt to the individual menu gesture opens the behavior debugger.
             WM_RBUTTONDOWN => {
                 let alt = GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000 != 0;
-                if !alt { return 0; }
+                if GetAsyncKeyState(VK_CONTROL as i32) >= 0 { return 0; }
+                if !alt {
+                    pet_menu::individual(hwnd, hwnd, false);
+                    return 0;
+                }
 
                 struct MenuInfo {
                     header: String,
                     outing_str: String,
                     target_labels: Vec<String>,
-                    can_remove: bool,
                 }
 
                 let result = APP.with(|cell| -> Option<MenuInfo> {
@@ -1394,9 +1569,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     if targets.is_empty() { return None; }
 
                     let labels: Vec<String> = targets.iter().map(|t| t.label.clone()).collect();
-                    app.debug_menu_char    = idx;
+                    app.debug_menu_char = ch.menu_id;
                     app.debug_menu_targets = targets.into_iter().map(|t| t.state).collect();
-                    Some(MenuInfo { header, outing_str, target_labels: labels, can_remove: app.chars.len() > 1 })
+                    Some(MenuInfo { header, outing_str, target_labels: labels })
                 });
 
                 let Some(info) = result else { return 0; };
@@ -1416,13 +1591,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 for (i, w) in wide_labels.iter().enumerate() {
                     AppendMenuW(menu, MF_STRING, IDM_DEBUG_BASE + i, w.as_ptr());
                 }
-                // Separator + destructive Remove item (only when more than one character).
-                if info.can_remove {
-                    AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                    let ja = APP.with(|cell| cell.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                    let rm_w = to_wide(if ja { "このキャラクターを削除…" } else { "Remove This Character\u{2026}" });
-                    AppendMenuW(menu, MF_STRING, IDM_DEBUG_REMOVE, rm_w.as_ptr());
-                }
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 SetForegroundWindow(hwnd);
@@ -1440,24 +1608,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if dragging {
                     let mut pt = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut pt);
+                    if APP.with(|cell| {
+                        cell.borrow_mut()
+                            .as_mut()
+                            .is_some_and(|app| cage::drag(app, hwnd, pt, false))
+                    }) {
+                        return 0;
+                    }
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
                             let idx = app.chars.iter().position(|c| c.hwnd == hwnd);
                             if let Some(i) = idx {
                                 if let Some((ox, oy)) = app.chars[i].drag_offset {
-                                    app.chars[i].char_pos = (pt.x as f64 - ox, pt.y as f64 - oy);
+                                    let pos = (pt.x as f64 - ox, pt.y as f64 - oy);
+                                    app.chars[i].drag_moved |= app.chars[i].char_pos != pos;
+                                    app.chars[i].char_pos = pos;
                                 }
-                                // Snap-zone feedback.
-                                let sr = sprite_for_state(&app.chars[i].anim_state, app.chars[i].facing, &app.chars[i].assets.animations);
-                                let (sw, sh) = app.chars[i].assets.size(&sr.name, sr.mirror);
-                                let (cx, cy) = app.chars[i].char_pos;
-                                let foot_x = cx + sw / 2.0;
-                                let foot_y = cy + sh;
-                                let si = windows_wm::screen_info();
-                                let in_snap = {
-                                    let wins: &[_] = &app.win_cache.wins;
-                                    windows_wm::find_drop_surface(foot_x, foot_y, wins, &si).is_some()
-                                };
+                                let in_snap = desktop_target(&app.chars[i], pt, &app.win_cache.wins).1.is_some();
                                 app.chars[i].snap_highlight = in_snap;
                             }
                         }
@@ -1474,48 +1641,48 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         .unwrap_or(false)
                 });
                 if was_dragging {
-                    ReleaseCapture();
+                    let mut pt: POINT = mem::zeroed();
+                    GetCursorPos(&mut pt);
+                    if APP.with(|cell| {
+                        cell.borrow_mut()
+                            .as_mut()
+                            .is_some_and(|app| cage::drag(app, hwnd, pt, true))
+                    }) {
+                        ReleaseCapture();
+                        return 0;
+                    }
                     APP.with(|cell| {
                         if let Some(app) = cell.borrow_mut().as_mut() {
                             if let Some(ch) = app.chars.iter_mut().find(|ch| ch.hwnd == hwnd) {
-                                ch.drag_offset = None;
-                                ch.snap_highlight = false;
-                                let si   = windows_wm::screen_info();
-                                let wins = windows_wm::list_windows(&si);
-                                let sr   = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-                                let (sw, sh) = ch.assets.size(&sr.name, sr.mirror);
-                                let anchor_cx = ch.char_pos.0 + sw / 2.0;
-                                let anchor_cy = ch.char_pos.1 + sh;
-                                let drop_surface = windows_wm::find_surface_for_drop(
-                                    anchor_cx, anchor_cy, &wins, &si,
-                                );
-                                let landed_on_surface = drop_surface.is_some();
-                                let new_surface = drop_surface.unwrap_or_else(|| {
-                                    Surface::Desktop { x: anchor_cx.clamp(sw / 2.0, si.width - sw / 2.0) }
-                                });
-                                let cfg = ch.config.lock().unwrap().current.clone();
-                                let new_anim = {
-                                    let ctx = BehaviorContext {
-                                        state: &State::Grabbed, surface: &new_surface,
-                                        elapsed_secs: 0.0, config: &cfg, rng01: 0.0,
-                                        surface_progress: 0.5, facing: ch.facing,
-                                        at_edge: false, surface_edge_info: SurfaceEdge::None,
-                                        jump_target: None, attract_target: None,
-                                    };
-                                    ch.behavior.on_landed(&ctx)
-                                };
-                                ch.anim_state = if landed_on_surface {
-                                    ch.behavior_engine.state_after_drop(new_anim)
-                                } else {
-                                    new_anim
-                                };
-                                ch.surface = new_surface;
+                                windows_wm::list_windows_into(&mut app.win_cache.wins);
+                                release_desktop(ch, pt, &app.win_cache.wins);
                             }
                         }
                     });
+                    ReleaseCapture();
                     tick_all();
                 }
                 0
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                APP.with(|cell| {
+                    if let Ok(mut state) = cell.try_borrow_mut() {
+                        if state.as_mut().is_some_and(|app| cage::cancel(app, hwnd)) {
+                            return;
+                        }
+                        if let Some(ch) = state
+                            .as_mut()
+                            .and_then(|app| app.chars.iter_mut().find(|ch| ch.hwnd == hwnd))
+                        {
+                            if ch.drag_offset.take().is_some() {
+                                ch.drag_moved = false;
+                                ch.snap_highlight = false;
+                                ch.anim_state = State::Falling { vx: 0., vy: 0., shocked: 0. };
+                            }
+                        }
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_POWERBROADCAST => {
                 // PBT_APMPOWERSTATUSCHANGE (0xA): AC adapter plugged or unplugged.
@@ -1534,34 +1701,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_TIMER if wp == TIMER_TICK => {
                 tick_all();
+                if crate::update::enabled() {
+                    let before = crate::update::available();
+                    let ja = APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"));
+                    crate::update::tick(ja, || APP.with_borrow_mut(|s| {
+                        s.as_mut().is_none_or(|a| a.cage.as_ref().is_some_and(|c| c.editing())
+                            || a.library.running() || a.sync.update_blocked())
+                    }));
+                    if before != crate::update::available() { update_tray_icon(hwnd); }
+                }
                 0
             }
             WM_TRAY => {
                 if (lp as u32) & 0xFFFF == WM_RBUTTONUP {
-                    let (char_count, ja, weather_info, weather_geo, weather_cfg) = APP.with(|cell| {
+                    let (ja, weather_info, weather_geo, weather_cfg) = APP.with(|cell| {
                         cell.borrow().as_ref()
                             .map(|app| (
-                                app.chars.len(),
                                 app.lang == "ja",
                                 app.weather.get(),
                                 app.weather.geo_status(),
                                 app.weather_cfg.clone(),
                             ))
-                            .unwrap_or((1, false, None, crate::weather::GeoStatus::Unavailable, Default::default()))
+                            .unwrap_or((false, None, crate::weather::GeoStatus::Unavailable, Default::default()))
                     });
                     let menu       = CreatePopupMenu();
-                    let add_bd_str  = to_wide(if ja { "フトアゴを追加" } else { "Add Bearded Dragon" });
-                    let add_pt_str  = to_wide(if ja { "クサガメを追加" } else { "Add Pond Turtle" });
-                    let add_lg_str  = to_wide(if ja { "レオパを追加" } else { "Add Leopard Gecko" });
-                    let remove_str  = to_wide(if ja { "最後のキャラクターを削除" } else { "Remove Last" });
                     let about_str    = to_wide(if ja { "Petit Mates について" } else { "About Petit Mates" });
-                    let alt_held = unsafe {
-                        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
-                            windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MENU as i32,
-                        ) as u16
-                            & 0x8000
-                            != 0
-                    };
+                    let alt_held = GetAsyncKeyState(VK_MENU as i32) < 0;
                     let settings_str = to_wide(if alt_held {
                         if ja { "設定ファイルを開く" } else { "Open Settings File" }
                     } else if ja {
@@ -1570,13 +1735,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         "Settings…"
                     });
                     let exit_str     = to_wide(if ja { "終了" } else { "Quit" });
-                    AppendMenuW(menu, MF_STRING, IDM_ADD_BD, add_bd_str.as_ptr());
-                    AppendMenuW(menu, MF_STRING, IDM_ADD_PT, add_pt_str.as_ptr());
-                    AppendMenuW(menu, MF_STRING, IDM_ADD_LG, add_lg_str.as_ptr());
-                    let remove_flags = if char_count > 1 { MF_STRING } else { MF_STRING | MF_GRAYED };
-                    AppendMenuW(menu, remove_flags, IDM_REMOVE_CHAR, remove_str.as_ptr());
+                    APP.with(|cell| {
+                        if let Some(app) = cell.borrow_mut().as_mut() { pet_menu::sections(menu, app, false); }
+                    });
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                    AppendMenuW(menu, MF_STRING,    IDM_SETTINGS, settings_str.as_ptr());
+                    AppendMenuW(menu, MF_STRING, IDM_SETTINGS, settings_str.as_ptr());
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        IDM_SYNC,
+                        to_wide(if ja {
+                            "同期状況…"
+                        } else {
+                            "Sync Status…"
+                        })
+                        .as_ptr(),
+                    );
                     // Non-interactive info items: location + weather.
                     if weather_cfg.enabled {
                         use crate::weather::GeoStatus;
@@ -1610,11 +1784,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         };
                         let loc_str = to_wide(&loc_text);
                         let wx_str  = to_wide(&wx_text);
-                        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-                        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, loc_str.as_ptr());
-                        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wx_str.as_ptr());
+                        let weather=CreatePopupMenu();
+                        AppendMenuW(menu, MF_POPUP, weather as usize, to_wide(if ja {"天気"} else {"Weather"}).as_ptr());
+                        AppendMenuW(weather, MF_STRING | MF_GRAYED, 0, loc_str.as_ptr());
+                        AppendMenuW(weather, MF_STRING | MF_GRAYED, 0, wx_str.as_ptr());
                     }
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                    if crate::update::enabled() {
+                        let state = if crate::update::idle() { 0 } else { MF_GRAYED };
+                        let check = if crate::update::automatic() { MF_CHECKED } else { 0 };
+                        AppendMenuW(menu, MF_STRING | state, IDM_UPDATE, to_wide(&crate::update::title(ja)).as_ptr());
+                        AppendMenuW(menu, MF_STRING | check, IDM_AUTO, to_wide(crate::update::auto_title(ja)).as_ptr());
+                        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+                    }
                     AppendMenuW(menu, MF_STRING,    IDM_ABOUT, about_str.as_ptr());
                     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
                     AppendMenuW(menu, MF_STRING,    IDM_EXIT,  exit_str.as_ptr());
@@ -1626,17 +1808,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 0
             }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_ADD_BD => {
+            WM_COMMAND if matches!(
+                wp & 0xffff,
+                IDM_EDIT | IDM_SYNC | IDM_LIBRARY | IDM_SHOW_CAGE | cage::ENTER | cage::LEAVE
+                    | IDM_ADD_BD | IDM_ADD_PT | IDM_ADD_LG
+            ) => {
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {
-                        let si = windows_wm::screen_info();
-                        let spawn = next_pet(app, "bearded_dragon");
-                        let assets = windows_coated("bearded_dragon", &app.bd_assets, app.sprite_size, spawn.coat);
-                        let config = app.bd_config.clone();
-                        let mut ch = spawn_char_hwnd(&si, assets, config, "bearded_dragon");
-                        ch.pet_name = spawn.name;
-                        ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                        app.chars.push(ch);
+                        pet_menu::command(app, wp & 0xffff, false);
                     }
                 });
                 0
@@ -1649,9 +1828,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let idx = (wp & 0xFFFF) as usize - IDM_DEBUG_BASE;
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {
-                        let char_idx = app.debug_menu_char;
+                        let id = app.debug_menu_char;
                         if let Some(target) = app.debug_menu_targets.get(idx) {
-                            if let Some(ch) = app.chars.get_mut(char_idx) {
+                            if let Some(ch) = app.chars.iter_mut().find(|ch| ch.menu_id == id) {
                                 ch.debug_trigger = Some((
                                     target.clone(),
                                     crate::debug_menu::COUNTDOWN_SECS,
@@ -1662,84 +1841,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 });
                 0
             }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_ADD_PT => {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        let si = windows_wm::screen_info();
-                        let spawn = next_pet(app, "pond_turtle");
-                        let assets = windows_coated("pond_turtle", &app.pt_assets, app.sprite_size, spawn.coat);
-                        let config = app.pt_config.clone();
-                        let mut ch = spawn_char_hwnd(&si, assets, config, "pond_turtle");
-                        ch.pet_name = spawn.name;
-                        ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                        app.chars.push(ch);
-                    }
-                });
-                0
-            }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_ADD_LG => {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        let si     = windows_wm::screen_info();
-                        let assets = Rc::clone(&app.lg_assets);
-                        let config = app.lg_config.clone();
-                        let spawn = next_pet(app, "leopard_gecko");
-                        let mut ch = spawn_char_hwnd(&si, assets, config, spawn.species);
-                        ch.pet_name = spawn.name;
-                        ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                        app.chars.push(ch);
-                    }
-                });
-                0
-            }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_REMOVE_CHAR => {
-                // Extract hwnd BEFORE releasing the borrow — DestroyWindow triggers
-                // WM_DESTROY synchronously, which would conflict with an active borrow_mut.
-                let h = APP.with(|cell| {
-                    cell.borrow_mut().as_mut().and_then(|app| {
-                        if app.chars.len() > 1 { Some(app.chars.pop().unwrap().hwnd) } else { None }
-                    })
-                });
-                if let Some(h) = h { DestroyWindow(h); }
-                0
-            }
-            WM_COMMAND if (wp & 0xFFFF) == IDM_DEBUG_REMOVE => {
-                // Collect confirmation info and the survivor hwnd (the window that will
-                // still exist after the removal, and that receives WM_APP_REMOVE_CHAR).
-                let (char_idx, can, survivor) = APP.with(|cell| {
-                    cell.borrow().as_ref()
-                        .map(|a| {
-                            let can = a.chars.len() > 1;
-                            // Pick any surviving hwnd: if removing index 0, use index 1 and vice versa.
-                            let survivor = if a.debug_menu_char == 0 {
-                                a.chars.get(1).map(|c| c.hwnd).unwrap_or(ptr::null_mut())
-                            } else {
-                                a.chars.get(0).map(|c| c.hwnd).unwrap_or(ptr::null_mut())
-                            };
-                            (a.debug_menu_char, can, survivor)
-                        })
-                        .unwrap_or((0, false, ptr::null_mut()))
-                });
-                if can && !survivor.is_null() {
-                    let ja = APP.with(|cell| cell.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                    let msg   = to_wide(if ja { "このキャラクターをデスクトップから削除しますか？" } else { "Remove this character from the desktop?" });
-                    let title = to_wide(if ja { "キャラクターの削除" } else { "Remove Character" });
-                    let result = MessageBoxW(
-                        ptr::null_mut(), msg.as_ptr(), title.as_ptr(),
-                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                    );
-                    if result == IDYES as i32 {
-                        // Defer the actual destruction: post to the surviving window's
-                        // queue so it is processed AFTER TrackPopupMenu fully unwinds.
-                        PostMessageW(survivor, WM_APP_REMOVE_CHAR, char_idx, 0);
-                    }
-                }
-                0
-            }
             WM_APP_REMOVE_CHAR => {
-                // Deferred removal posted by IDM_DEBUG_REMOVE.
                 // Runs outside any TrackPopupMenu call stack, so DestroyWindow is safe.
-                let char_idx = wp as usize;
+
                 struct MigrationInfo {
                     old_hwnd:  HWND,
                     /// Set when chars[0] was removed: (new_host_hwnd, hinstance as isize).
@@ -1749,8 +1853,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let info = APP.with(|cell| -> Option<MigrationInfo> {
                     let mut b = cell.borrow_mut();
                     let app = b.as_mut()?;
-                    if app.chars.len() <= 1 || char_idx >= app.chars.len() {
-                        return None;
+                    let char_idx = crate::vivarium::pet_menu::removal_index(&app.chars, wp, |ch| ch.menu_id)?;
+                    if let Some(c) = &mut app.cage {
+                        c.restore(&mut app.chars);
                     }
                     if char_idx == 0 {
                         // Removing the host: kill its timer + tray before we Vec::remove it.
@@ -1770,23 +1875,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 // Re-add tray + timer on the new host BEFORE destroying the old window.
                 if let Some((new_hwnd, hinstance)) = info.new_host {
                     add_tray_icon(new_hwnd, hinstance);
-                    SetTimer(new_hwnd, TIMER_TICK, 100, None);
+                    SetTimer(new_hwnd, TIMER_TICK, 17, None);
                 }
                 DestroyWindow(info.old_hwnd);
                 0
             }
+            WM_COMMAND if matches!(wp & 0xFFFF, IDM_UPDATE | IDM_AUTO) => {
+                let ja = APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"));
+                crate::update::action(wp & 0xFFFF == IDM_AUTO, ja);
+                0
+            }
             WM_COMMAND if (wp & 0xFFFF) == IDM_SETTINGS => {
-                let alt = unsafe {
-                    windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
-                        windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MENU as i32,
-                    ) as u16
-                        & 0x8000
-                        != 0
-                };
+                let alt = GetAsyncKeyState(VK_MENU as i32) < 0;
                 if alt {
                     crate::user_config::open_in_editor();
                 } else {
-                    crate::user_config::launch_settings_ui();
+                    APP.with(|cell| {
+                        if let Some(app) = cell.borrow_mut().as_mut() {
+                            app.sync.open_settings(&app.lang);
+                        }
+                    });
                 }
                 0
             }
@@ -1840,7 +1948,7 @@ fn add_tray_icon(hwnd: HWND, hinstance: HINSTANCE) {
         nid.uID             = 1;
         nid.uFlags          = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        let icon_id: usize  = if is_dark_mode() { 3 } else { 2 };
+        let icon_id: usize  = if crate::update::enabled() && crate::update::available() { 4 } else if is_dark_mode() { 3 } else { 2 };
         let cx = GetSystemMetrics(SM_CXSMICON).max(32);
         let cy = GetSystemMetrics(SM_CYSMICON).max(32);
         let hicon = LoadImageW(hinstance, icon_id as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) as HICON;
@@ -1849,13 +1957,14 @@ fn add_tray_icon(hwnd: HWND, hinstance: HINSTANCE) {
         let n = tip.len().min(nid.szTip.len());
         nid.szTip[..n].copy_from_slice(&tip[..n]);
         Shell_NotifyIconW(NIM_ADD, &nid);
+        if !hicon.is_null() { DestroyIcon(hicon); }
     }
 }
 
 fn update_tray_icon(hwnd: HWND) {
     unsafe {
         let hinstance  = GetModuleHandleW(ptr::null());
-        let icon_id: usize = if is_dark_mode() { 3 } else { 2 };
+        let icon_id: usize = if crate::update::enabled() && crate::update::available() { 4 } else if is_dark_mode() { 3 } else { 2 };
         let cx = GetSystemMetrics(SM_CXSMICON).max(32);
         let cy = GetSystemMetrics(SM_CYSMICON).max(32);
         let hicon = LoadImageW(hinstance, icon_id as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) as HICON;
@@ -1867,6 +1976,7 @@ fn update_tray_icon(hwnd: HWND) {
         nid.uFlags  = NIF_ICON;
         nid.hIcon   = hicon;
         Shell_NotifyIconW(NIM_MODIFY, &nid);
+        DestroyIcon(hicon);
     }
 }
 
@@ -1890,13 +2000,15 @@ unsafe fn wait_for_prior_instance_exit(mutex_name: &[u16]) {
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     for _ in 0..200 {
-        let h = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+        // The caller supplies a NUL-terminated name that outlives the call.
+        let h = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
         if h.is_null() {
             thread::sleep(Duration::from_millis(50));
             continue;
         }
-        let already = GetLastError() == ERROR_ALREADY_EXISTS;
-        CloseHandle(h);
+        // This thread owns one handle for each successful CreateMutexW call.
+        let already = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
+        unsafe { CloseHandle(h) };
         if !already {
             return;
         }
@@ -1907,6 +2019,12 @@ unsafe fn wait_for_prior_instance_exit(mutex_name: &[u16]) {
 
 pub fn run() {
     unsafe {
+        use windows_sys::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+            SetThreadDpiAwarenessContext,
+        };
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mutex_name = to_wide("Local\\PetitMatesSingleInstance");
         if crate::user_config::is_restarting_instance() {
             wait_for_prior_instance_exit(&mutex_name);
@@ -1972,7 +2090,7 @@ pub fn run() {
         // Create character windows. The first serves as the host for timer+tray.
         let si         = windows_wm::screen_info();
         let weather_handle = crate::weather::spawn(&user_cfg.weather);
-        let initial_chars: Vec<CharState> = user_cfg.startup_spawns().into_iter().map(|spawn| {
+        let initial_chars: Vec<CharState> = user_cfg.keyed_startup_spawns().into_iter().map(|(key, spawn)| {
             let (assets, config) = match spawn.species {
                 "pond_turtle" => (
                     windows_coated("pond_turtle", &pt_assets, pt_display_w, spawn.coat),
@@ -1985,6 +2103,7 @@ pub fn run() {
                 ),
             };
             let mut ch = spawn_char_hwnd(&si, assets, config, spawn.species);
+            ch.startup_key = Some(key);
             ch.pet_name = spawn.name;
             ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
             ch
@@ -1996,6 +2115,9 @@ pub fn run() {
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
+                cage: cage::Cage::open(),
+                library: Default::default(),
+                sync: Default::default(),
                 chars:     initial_chars,
                 bd_assets,
                 pt_assets,
@@ -2013,7 +2135,8 @@ pub fn run() {
                 lang: crate::user_config::resolve_display_language(&user_cfg.display.language),
                 weather: weather_handle,
                 weather_cfg: user_cfg.weather,
-                win_cache: WinListCache::new(),
+                win_cache: WinListCache::default(),
+                local_wins: Vec::new(),
                 tick_rate_ac: user_cfg.display.tick_rate_ac.max(1),
                 tick_rate_battery: user_cfg.display.tick_rate_battery.max(1),
                 tick_rate: if crate::power::on_ac_power() {
@@ -2025,6 +2148,19 @@ pub fn run() {
             });
         });
 
+        APP.with(|cell| {
+            if let Some(app) = cell.borrow_mut().as_mut() {
+                if std::env::args().any(|arg| arg == "--open-sync-status") {
+                    if let Err(e) = app.sync.open(&app.lang) {
+                        eprintln!("Cannot open Sync Status: {e}");
+                    }
+                }
+                cage::place_startup(app);
+                if std::env::args().any(|arg| arg == "--edit-vivarium") {
+                    pet_menu::command(app, IDM_EDIT, false);
+                }
+            }
+        });
         add_tray_icon(host_hwnd, hinstance);
         SetTimer(host_hwnd, TIMER_TICK, 17, None);
 
@@ -2036,5 +2172,84 @@ pub fn run() {
         }
 
         remove_tray_icon(host_hwnd);
+    }
+}
+
+#[cfg(test)]
+mod dpi_tests {
+    use super::*;
+
+    #[test]
+    fn speech_glyphs_grow_with_display_dpi_and_the_point_setting() {
+        let pet = RECT { left: 100, top: 450, right: 270, bottom: 540 };
+        let work = RECT { left: 0, top: 0, right: 1000, bottom: 800 };
+        let ink_height = |points, dpi| {
+            let (pixels, r) = unsafe { render_bubble_bgra("H", points, dpi, pet, work) }.unwrap();
+            pixels.chunks_exact((r.right - r.left) as usize * 4)
+                .filter(|row| row.chunks_exact(4).any(|p| p[3] == 255 && p[..3].iter().all(|&c| c < 110)))
+                .count() as f64
+        };
+        let baseline = ink_height(14, 96);
+        assert!(baseline > 8.);
+        for (points, dpi) in [(14, 144), (14, 192), (28, 96)] {
+            let expected = baseline * f64::from(points) / 14. * f64::from(dpi) / 96.;
+            assert!((ink_height(points, dpi) - expected).abs() <= 2.);
+        }
+    }
+
+    #[test]
+    fn speech_uses_the_measured_height_and_owner_monitor_at_each_dpi() {
+        let work = RECT { left: -1920, top: 60, right: 0, bottom: 1080 };
+        for dpi in [96, 144, 192] {
+            let gap = (8 * dpi / 96) as i32;
+            for pet_top in [70, 850] {
+                let pet = RECT { left: -1920, top: pet_top, right: -1840, bottom: pet_top + 80 };
+                let (image, r) = unsafe {
+                    render_bubble_bgra("少しここで休もうかな。\nA quiet spot to rest.", 14, dpi, pet, work)
+                }.unwrap();
+                assert_eq!(r.left, work.left);
+                let width = r.right - r.left;
+                let height = r.bottom - r.top;
+                assert_eq!(image.len(), (width * height * 4) as usize);
+                let above = pet_top == 850;
+                assert_eq!(if above { pet.top - r.bottom } else { r.top - pet.bottom }, gap);
+                let tip_row = if above { height - 3 } else { 2 };
+                let start = (tip_row * width * 4) as usize;
+                let ink = image[start..start + width as usize * 4].chunks_exact(4)
+                    .filter(|px| px[3] != 0).count();
+                assert!(ink > 0 && ink < width as usize / 2);
+            }
+        }
+    }
+
+    #[test]
+    fn gecko_keeps_its_size_and_footing_across_display_scales() {
+        use windows_assets::embedded::leopard_gecko::{MANIFEST_TOML, SPRITES};
+
+        let manifest = manifest::load_from_bytes(MANIFEST_TOML).unwrap();
+        let assets = SpriteAssets::load_embedded(SPRITES, &manifest, 150.).unwrap();
+        let screen = ScreenInfo { left: 0., top: 0., width: 4112., height: 2484. };
+        let window = WinInfo { id: 1, x: 180., y: 600., w: 800., h: 400. };
+        for (dpi, width, height) in [(96, 165, 87), (144, 248, 130), (192, 330, 173), (96, 165, 87)] {
+            let sprite = assets.sprite("s-stand", false, dpi).unwrap();
+            assert_eq!((sprite.w, sprite.h), (width, height));
+            for light in [DragLight::Off, DragLight::Hover, DragLight::Held, DragLight::Landing] {
+                let (pixels, pad) = sprite.pixels(light);
+                assert_eq!(pad == 0, light == DragLight::Off);
+                assert_eq!(pixels.len(), ((width + 2 * pad) * (height + 2 * pad) * 4) as usize);
+                assert!(std::ptr::eq(pixels, sprite.pixels(light).0));
+            }
+            let size = assets.size("s-stand", dpi);
+            let anchor = assets.anchor("s-stand", dpi).unwrap();
+            let (_, floor_top) = surface_to_screen_pos(
+                &Surface::Desktop { x: 500. }, (0., 0.), size, anchor, &[], &screen,
+            );
+            assert_eq!(floor_top + height, screen.floor_y() as i32);
+            let (_, window_top) = surface_to_screen_pos(
+                &Surface::WindowTop { win_id: 1, x_local: 250. }, (0., 0.), size, anchor, &[window], &screen,
+            );
+            // The manifest marks the perch at source row 225 in a 296 px pose.
+            assert!((window_top as f64 + 225. * size.1 / 296. - window.y).abs() <= 0.5);
+        }
     }
 }

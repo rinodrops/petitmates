@@ -1,0 +1,47 @@
+substrate = "fine_sand"
+
+[water]
+depth_px = 0
+alpha = 0
+
+[[instances]]
+part = "dinosaur_hide"
+layer = "back"
+center_fraction = 0.18
+min_width_cm = 75
+y = 10
+
+[[instances]]
+part = "dinosaur_hide_facade"
+layer = "front"
+center_fraction = 0.18
+min_width_cm = 75
+y = 10
+
+[[instances]]
+part = "buffalo_hide"
+layer = "back"
+center_fraction = 0.50
+min_width_cm = 0
+y = 10
+
+[[instances]]
+part = "buffalo_hide_facade"
+layer = "front"
+center_fraction = 0.50
+min_width_cm = 0
+y = 10
+
+[[instances]]
+part = "cork_tunnel"
+layer = "back"
+center_fraction = 0.81
+min_width_cm = 90
+y = 10
+
+[[instances]]
+part = "cork_tunnel_facade"
+layer = "front"
+center_fraction = 0.81
+min_width_cm = 90
+y = 10

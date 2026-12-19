@@ -1,0 +1,6 @@
+name = "Slate Steps"
+dest_w = 309
+dest_h = 69
+allow_back = true
+allow_front = false
+solid = true

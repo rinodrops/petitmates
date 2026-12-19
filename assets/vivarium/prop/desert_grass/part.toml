@@ -1,0 +1,6 @@
+name = "Desert Grass"
+dest_w = 139
+dest_h = 126
+allow_back = true
+allow_front = true
+solid = false

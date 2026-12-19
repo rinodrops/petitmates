@@ -1,0 +1,6 @@
+name = "Reed Clump"
+dest_w = 139
+dest_h = 146
+allow_back = true
+allow_front = true
+solid = false

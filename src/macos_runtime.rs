@@ -1,6 +1,12 @@
 #![cfg(target_os = "macos")]
 #![allow(non_snake_case, unused_unsafe, deprecated)]
 
+mod editor;
+mod pet_menu;
+use crate::drag_light::DragLight;
+use crate::vivarium::drag::{ResidentDrag, ResidentPose};
+use crate::vivarium::habitat::{self, Resident};
+use crate::vivarium::transfer::{Destination, Transfer};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -16,7 +22,7 @@ use objc2::{define_class, msg_send, AnyThread, ClassType, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
     NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSFont, NSImage, NSImageView, NSMenu,
-    NSMenuDelegate, NSMenuItem, NSPanel, NSStatusBar, NSWindowCollectionBehavior,
+    NSMenuDelegate, NSMenuItem, NSPanel, NSScreen, NSStatusBar, NSWindowCollectionBehavior,
     NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -34,6 +40,7 @@ use crate::physics;
 use crate::terrestrial_behavior::TerrestrialBehavior;
 use crate::sprite_map::{sprite_for_state, sprite_for_turn};
 use crate::macos_wm::{self, ScreenInfo, WinInfo};
+use crate::vivarium::{self, Affiliation, VivariumConfig, ZOrder};
 
 // ---- FFI ----
 
@@ -42,82 +49,19 @@ unsafe extern "C" {
     static NSRunLoopCommonModes: *const std::ffi::c_void;
 }
 
-// ---- Surface helpers ----
-
-/// Returns the CGWindowID of the window this surface is anchored to, if any.
-fn surface_host_win_id(surface: &Surface) -> Option<u32> {
-    match surface {
-        Surface::WindowTop { win_id, .. }
-        | Surface::WindowWall { win_id, .. }
-        | Surface::WindowUpperCorner { win_id, .. }
-        | Surface::WindowBottom { win_id, .. }
-        | Surface::WindowInterior { win_id, .. } => Some(*win_id),
-        _ => None,
-    }
+// Private SkyLight symbols, resolved through the CoreGraphics stub (same path
+// as iTerm2 / winit). Backdrop blur; no Screen Recording.
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSMainConnectionID() -> *mut AnyObject;
+    fn CGSSetWindowBackgroundBlurRadius(
+        connection_id: *mut AnyObject,
+        window_id: isize,
+        radius: i64,
+    ) -> i32;
 }
 
-// ---- Window-list tiered cache ----
-
-/// Reusable window-list buffer with a countdown-based refresh schedule.
-///
-/// The refresh interval is set after each full enumeration based on how close
-/// any character is to a window:
-///
-/// - **IMMEDIATE** (1 tick): any character is in a dynamic state
-///   (Falling, JumpRunup) — need fresh surface data every tick.
-/// - **HIGH_FREQ** (5 ticks): a character is on a window surface
-///   or within `attract_dist` of one — keep data reasonably fresh while
-///   window dragging / scrolling occurs. Wall-clock time depends on the
-///   configured tick rate (about 170 ms at 30 fps).
-/// - **LOW_FREQ** (150 ticks ≈ 15 s): all characters are on the Desktop
-///   with no windows nearby — window positions rarely change in this state.
-struct WinListCache {
-    wins: Vec<WinInfo>,
-    /// Remaining ticks before the next full enumeration.
-    ticks_until_refresh: u32,
-}
-
-impl WinListCache {
-    fn new() -> Self {
-        Self { wins: Vec::new(), ticks_until_refresh: 0 }
-    }
-}
-
-const WIN_CACHE_IMMEDIATE: u32 = 1;
-const WIN_CACHE_HIGH_FREQ: u32 = 5;
-const WIN_CACHE_LOW_FREQ: u32 = 150;
-
-/// Determines the next refresh interval based on character states and
-/// proximity to windows.
-fn next_refresh_interval(chars: &[CharState], wins: &[WinInfo], attract_dist: f64) -> u32 {
-    use crate::behavior::State;
-    for ch in chars {
-        // Dynamic states require a fresh window list every tick.
-        if matches!(&ch.anim_state, State::Falling { .. } | State::JumpRunup { .. }) {
-            return WIN_CACHE_IMMEDIATE;
-        }
-        // Characters on a window surface need high-frequency refresh so that
-        // the rendered position tracks window movement within a few ticks.
-        if surface_host_win_id(&ch.surface).is_some() {
-            return WIN_CACHE_HIGH_FREQ;
-        }
-    }
-    // Desktop characters: check proximity to any window.
-    for ch in chars {
-        if let Surface::Desktop { x } = &ch.surface {
-            for win in wins {
-                let dist_r = win.x - x;
-                let dist_l = x - win.right();
-                if (dist_r >= 0.0 && dist_r < attract_dist)
-                    || (dist_l >= 0.0 && dist_l < attract_dist)
-                {
-                    return WIN_CACHE_HIGH_FREQ;
-                }
-            }
-        }
-    }
-    WIN_CACHE_LOW_FREQ
-}
+use crate::window_tracking::{WinListCache, next_refresh_interval, surface_host_win_id};
 
 // ---- Per-character state ----
 
@@ -141,6 +85,7 @@ struct RenderedState {
 }
 
 struct CharState {
+    menu_id: usize,
     panel: Retained<NSPanel>,
     /// NSImageView reused for all sprite swaps — only `setImage:` is called per
     /// frame change; `setContentSize` + `setFrameSize` fire only on size change
@@ -161,6 +106,8 @@ struct CharState {
     /// position use `last_screen_pos`.
     char_pos: (f64, f64),
     last_tick: Instant,
+    /// Original Free Roam state to restore when a transfer is cancelled.
+    drag_origin: Option<(State, Surface, (f64, f64))>,
     /// Mouse offset from panel origin in NS coords when dragging; None otherwise.
     drag_offset: Option<(f64, f64)>,
     /// Pending debug forced transition: (target_state, remaining_countdown_secs).
@@ -176,17 +123,85 @@ struct CharState {
     last_sprite_w: f64,
     /// Size of the panel / NSImageView as last sent to Cocoa (width, height).
     /// Cached to avoid redundant `setContentSize` + `setFrameSize` calls.
-    last_panel_sz: (f64, f64),
+    display_pose: Option<(String, bool, DragLight, f64)>,
+    inset: f64,
     /// Last rendered sprite top-left in CG coordinates (origin = screen top-left, Y down).
     /// Updated every tick (all surfaces). Used for surface-lost fallback and jump trajectory.
     last_screen_pos: (f64, f64),
     /// Snapshot of what was last sent to Cocoa. None on first tick → forces full render.
     last_rendered: Option<RenderedState>,
+    light: DragLight,
+    drag_moved: bool,
+    /// An airborne release plays its reaction on first contact.
+    pending_drop: bool,
+    landing: bool,
     /// Present when the character is in `PhysicsWorld::Water`; `None` on land.
     aquatic: Option<crate::behavior::AquaticState>,
     /// Saved name, when this animal is one of the named pets.
     pet_name: Option<String>,
+    startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
+    #[allow(dead_code)]
+    species: &'static str,
+    resident: Resident,
+    affiliation: Affiliation,
+    /// Foot position in Vivarium logical pixels (origin top-left, Y down).
+    vivi_x: f64,
+    vivi_y: f64,
+}
+
+impl CharState {
+    /// AppKit may assign a new window number after the panel is hidden.
+    fn resident_id(&self) -> usize {
+        Retained::as_ptr(&self.panel) as usize
+    }
+}
+
+struct VivariumWindow {
+    cycle: vivarium::cycle::Cycle,
+    temporary_normal: bool,
+    shell_hit: std::cell::Cell<Option<(isize, Instant, macos_wm::DesktopSurface)>>,
+    transfer: Option<Transfer>,
+    drag_start: NSPoint,
+    residents: ResidentDrag,
+    resident_dirty: bool,
+    resident_pointer: Option<(i32, i32)>,
+    panel: Retained<NSPanel>,
+    image_view: Retained<NSImageView>,
+    cfg: VivariumConfig,
+    dirty: bool,
+    /// Reused so we do not alloc/leak a bitmap every tick.
+    cage_img: Option<Retained<NSImage>>,
+    cage_size: (u32, u32),
+    layer_back: Option<vivarium::Framebuffer>,
+    layer_glass: Option<vivarium::Framebuffer>,
+    layer_shelter: Option<vivarium::Framebuffer>,
+    layer_prop_front: Option<vivarium::Framebuffer>,
+    layers_look: Option<vivarium::LookConfig>,
+    layers_layout: Option<vivarium::LayoutConfig>,
+    last_water_frame: u64,
+    last_blit: Vec<(i32, i32, u32, u32, String, bool, i16, bool)>,
+    /// Last CGS backdrop-blur radius actually applied (`None` = not yet).
+    backdrop_blur: Option<i64>,
+    hover: vivarium::hover::HoverFade,
+    interact: Option<ViviInteract>,
+    preview_size: Option<(u32, u32)>,
+    light: DragLight,
+    drawn_light: DragLight,
+    drag_moved: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ViviInteract {
+    Move {
+        grab: (f64, f64),
+        origin: NSPoint,
+    },
+    Resize {
+        edge: u8,
+        orig_logical: (u32, u32),
+        orig_origin: (f64, f64),
+    },
 }
 
 // ---- App-wide state (singletons) ----
@@ -200,6 +215,8 @@ fn next_pet(app: &AppState, species: &'static str) -> crate::user_config::Spawn 
 }
 
 struct AppState {
+    library: vivarium::library::LibraryWindow,
+    sync: crate::device_sync::Desktop,
     chars: Vec<CharState>,
     bd_assets: Rc<SpriteAssets>,
     pt_assets: Rc<SpriteAssets>,
@@ -212,7 +229,7 @@ struct AppState {
     _timer: Retained<NSTimer>,
     /// Keep event monitors alive for the lifetime of the app.
     _event_monitors: Vec<Retained<AnyObject>>,
-    /// Character index whose debug menu is currently being shown.
+    /// Runtime ID of the pet whose debug menu is currently being shown.
     debug_menu_char: usize,
     /// Target states stored between menu construction and item selection.
     debug_menu_targets: Vec<State>,
@@ -243,6 +260,10 @@ struct AppState {
     tick_rate: u32,
     /// Timestamp of the last physics/rendering tick. Used for rate limiting.
     last_full_tick: Instant,
+    vivarium: Option<VivariumWindow>,
+    vivi_look: vivarium::LookLoader,
+    vivi_layout: vivarium::LayoutLoader,
+    editor: Option<editor::Editor>,
 }
 
 thread_local! {
@@ -297,6 +318,243 @@ fn make_char_panel(
     (panel, iv)
 }
 
+fn make_vivarium_panel(
+    mt: MainThreadMarker,
+    cfg: &VivariumConfig,
+    si: &ScreenInfo,
+) -> (Retained<NSPanel>, Retained<NSImageView>) {
+    let (ptw, pth) = cfg.point_size();
+    let img = NSImage::initWithSize(NSImage::alloc(), NSSize::new(ptw, pth));
+    let iv = make_image_view(&img, mt);
+    let panel = unsafe {
+        let p = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(mt),
+            NSRect::new(NSPoint::ZERO, NSSize::new(ptw, pth)),
+            NSWindowStyleMask::from_bits_retain(128), // Borderless | NonactivatingPanel
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        // Tiny alpha so WindowServer hit-tests the full frame when we accept
+        // mouse events. Fully clear pixels otherwise fall through to Finder.
+        p.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.01)));
+        p.setOpaque(false);
+        // Shadow forces an opaque window backing and can hide the accessory
+        // status item; character panels stay shadowless for the same reason.
+        p.setHasShadow(false);
+        apply_vivarium_z(&p, cfg.z_order);
+        p.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        p.setIgnoresMouseEvents(true);
+        p.setHidesOnDeactivate(false);
+        p.setAlphaValue(1.0);
+        p.setAcceptsMouseMovedEvents(true);
+        p.setContentView(Some(&*iv));
+        let ox = cfg.origin_x.unwrap_or((si.width - ptw).max(40.0) * 0.55);
+        let oy = cfg.origin_y.unwrap_or(si.dock_height + 48.0);
+        p.setFrameOrigin(NSPoint::new(ox, oy));
+        p
+    };
+    (panel, iv)
+}
+
+fn apply_vivarium_z(panel: &NSPanel, z: ZOrder) {
+    use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey as Key};
+
+    let level = match z {
+        ZOrder::Desktop => {
+            let wallpaper = CGWindowLevelForKey(Key::DesktopWindowLevelKey);
+            let icons = CGWindowLevelForKey(Key::DesktopIconWindowLevelKey);
+            (wallpaper + 1).min(icons - 1)
+        }
+        ZOrder::Normal => CGWindowLevelForKey(Key::NormalWindowLevelKey),
+        ZOrder::Front => CGWindowLevelForKey(Key::FloatingWindowLevelKey),
+    } as isize;
+    unsafe {
+        if panel.level() != level {
+            panel.setLevel(level);
+        }
+    }
+}
+
+fn persist_vivi_origin(v: &mut VivariumWindow) {
+    let frame = unsafe { v.panel.frame() };
+    v.cfg.origin_x = Some(frame.origin.x);
+    v.cfg.origin_y = Some(frame.origin.y);
+    crate::user_config::write_vivarium_origin(frame.origin.x, frame.origin.y);
+}
+
+fn clamp_all_vivi_mates(app: &mut AppState) {
+    cancel_transfer(app);
+    let Some(v) = &mut app.vivarium else { return };
+    v.residents.cancel();
+    let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
+    let cage = app.vivi_layout.cage(inner);
+    for ch in &mut app.chars {
+        if ch.affiliation == Affiliation::Vivarium {
+            if let Some((x, y)) = habitat::foothold(&cage, ch.species, ch.vivi_x) {
+                (ch.vivi_x, ch.vivi_y) = (x, y);
+            }
+            ch.resident = Resident::default();
+        }
+    }
+}
+
+fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint) -> bool {
+    let (enabled, frame, orig_logical) = {
+        let Some(v) = app.vivarium.as_ref() else { return false };
+        (v.cfg.enabled, unsafe { v.panel.frame() }, (v.cfg.logical_w, v.cfg.logical_h))
+    };
+    if !enabled {
+        return false;
+    }
+    if mouse.x < frame.origin.x
+        || mouse.x >= frame.origin.x + frame.size.width
+        || mouse.y < frame.origin.y
+        || mouse.y >= frame.origin.y + frame.size.height
+    {
+        return false;
+    }
+    let lx = mouse.x - frame.origin.x;
+    let ly = mouse.y - frame.origin.y;
+    let edge = vivarium::hit_resize_edges(lx, ly, frame.size.width, frame.size.height, true);
+    let interact = if edge != 0 {
+        ViviInteract::Resize {
+            edge,
+            orig_logical,
+            orig_origin: (frame.origin.x, frame.origin.y),
+        }
+    } else {
+        ViviInteract::Move {
+            grab: (lx, ly),
+            origin: frame.origin,
+        }
+    };
+    if let Some(v) = app.vivarium.as_mut() {
+        v.drag_moved = false;
+        v.preview_size = None;
+        v.drag_start = mouse;
+        v.interact = Some(interact);
+        if edge == 0 && v.cfg.z_order == ZOrder::Normal {
+            // An exposed pane accepts a click even if the pointer never moves.
+            unsafe { v.panel.orderFrontRegardless(); }
+        }
+    }
+    true
+}
+
+fn tick_vivi_interact(app: &mut AppState, mouse: NSPoint) {
+    let Some(kind) = app.vivarium.as_ref().and_then(|v| v.interact) else {
+        return;
+    };
+    match kind {
+        ViviInteract::Move { grab, .. } => {
+            if let Some(v) = app.vivarium.as_mut() {
+                unsafe {
+                    v.panel.setFrameOrigin(NSPoint::new(mouse.x - grab.0, mouse.y - grab.1));
+                }
+            }
+        }
+        ViviInteract::Resize {
+            edge,
+            orig_logical,
+            orig_origin,
+        } => {
+            let Some(v) = app.vivarium.as_mut() else { return };
+            let (scale, grid) = (v.cfg.display_scale, v.cfg.grid);
+            let min_w = app
+                .vivi_layout
+                .current
+                .min_logical_w(&app.vivi_layout.parts, orig_logical.0);
+            let (nw, nh, ox, oy) = vivarium::resize_from_drag(
+                edge,
+                mouse.x - v.drag_start.x,
+                mouse.y - v.drag_start.y,
+                orig_logical.0,
+                orig_logical.1,
+                orig_origin.0,
+                orig_origin.1,
+                scale,
+                true,
+                grid,
+                min_w,
+                vivarium::MIN_LOGICAL_H,
+            );
+            if v.preview_size == Some((nw, nh)) {
+                return;
+            }
+            v.preview_size = Some((nw, nh));
+            // Keep the committed layers and walkable surfaces until mouse-up.
+            set_preview_frame(v, (nw, nh), (ox, oy));
+        }
+    }
+}
+
+fn set_preview_frame(v: &VivariumWindow, size: (u32, u32), origin: (f64, f64)) {
+    let sz = NSSize::new(
+        size.0 as f64 * v.cfg.display_scale,
+        size.1 as f64 * v.cfg.display_scale,
+    );
+    unsafe {
+        let _: () = msg_send![&*v.image_view, setImageScaling: 1isize];
+        v.panel
+            .setFrame_display(NSRect::new(NSPoint::new(origin.0, origin.1), sz), true);
+        let _: () = msg_send![&*v.image_view, setFrameSize: sz];
+    }
+}
+
+fn end_vivi_interact(app: &mut AppState, cancel: bool) {
+    let Some(v) = app.vivarium.as_mut() else { return };
+    let Some(operation) = v.interact.take() else {
+        return;
+    };
+    let moved = std::mem::take(&mut v.drag_moved);
+    if !moved {
+        return;
+    }
+    if let ViviInteract::Resize {
+        orig_logical,
+        orig_origin,
+        ..
+    } = operation
+    {
+        let size = v.preview_size.take().unwrap_or(orig_logical);
+        v.resident_dirty = true;
+        if cancel || size == orig_logical {
+            set_preview_frame(v, orig_logical, orig_origin);
+            return;
+        }
+        let candidate = app.vivi_layout.cage(vivarium::inner_rect(size.0, size.1));
+        if app.chars.iter().any(|ch| {
+            ch.affiliation == Affiliation::Vivarium
+                && habitat::foothold(&candidate, ch.species, ch.vivi_x).is_none()
+        }) {
+            set_preview_frame(v, orig_logical, orig_origin);
+            return;
+        }
+        if let Err(e) = vivarium::library::Library::resize(size.0, size.1) {
+            eprintln!("Cannot save cage dimensions: {e}");
+            set_preview_frame(v, orig_logical, orig_origin);
+            return;
+        }
+        (v.cfg.logical_w, v.cfg.logical_h) = size;
+        v.dirty = true;
+        v.layer_back = None;
+        persist_vivi_origin(v);
+        clamp_all_vivi_mates(app);
+    } else if let ViviInteract::Move { origin, .. } = operation {
+        if cancel {
+            unsafe {
+                v.panel.setFrameOrigin(origin);
+            }
+        } else if unsafe { v.panel.frame() }.origin != origin {
+            persist_vivi_origin(v);
+        }
+    }
+}
+
 fn point_in_ns_rect(frame: NSRect, p: NSPoint) -> bool {
     p.x >= frame.origin.x
         && p.x < frame.origin.x + frame.size.width
@@ -304,79 +562,636 @@ fn point_in_ns_rect(frame: NSRect, p: NSPoint) -> bool {
         && p.y < frame.origin.y + frame.size.height
 }
 
-fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint, _option: bool) -> bool {
-    if app.chars.iter().any(|c| c.drag_offset.is_some()) {
-        return true;
+impl VivariumWindow {
+    /// Finder can cover the whole desktop with a single icon window. Only the
+    /// explicit lift gesture may look through that window.
+    fn desktop_glass_at(&self, mouse: NSPoint, mut front: isize, lift: bool) -> bool {
+        use macos_wm::DesktopSurface;
+        let cage = self.panel.windowNumber();
+        let mt = MainThreadMarker::new().unwrap();
+        while front > 0 {
+            if front == cage {
+                return true;
+            }
+            if self.cfg.z_order != ZOrder::Desktop || self.temporary_normal {
+                break;
+            }
+            let surface = match self.shell_hit.get() {
+                Some((id, at, kind)) if id == front && at.elapsed().as_millis() < 500 => kind,
+                _ => {
+                    let kind = macos_wm::desktop_surface(front);
+                    self.shell_hit.set(Some((front, Instant::now(), kind)));
+                    kind
+                }
+            };
+            if surface != DesktopSurface::Shield && !(lift && surface == DesktopSurface::Icons) {
+                break;
+            }
+            front = objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(mouse, front, mt);
+        }
+        false
     }
-    for ch in &mut app.chars {
-        let frame = unsafe { ch.panel.frame() };
-        if point_in_ns_rect(frame, mouse) {
-            let offset = (mouse.x - frame.origin.x, mouse.y - frame.origin.y);
-            ch.drag_offset = Some(offset);
-            ch.anim_state = State::Grabbed;
-            ch.surface = Surface::Airborne;
-            update_cmd_hit_participation(app);
-            return true;
+
+    fn update_hover(&mut self, mouse: NSPoint, busy: bool, blur: f64) {
+        let panel = &self.panel;
+        let before = self.hover.opacity();
+        self.hover.update(Instant::now(), &self.cfg, busy, || {
+            if !unsafe { panel.isVisible() } || !point_in_ns_rect(unsafe { panel.frame() }, mouse) {
+                return false;
+            }
+            // AppKit skips click-through panels. If both queries hit the same
+            // window, nothing interactive covers this point on the glass.
+            let hit = |below| unsafe {
+                objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                    mouse,
+                    below,
+                    MainThreadMarker::new().unwrap(),
+                )
+            };
+            let top = hit(0);
+            let cage = panel.windowNumber();
+            top == cage || top == hit(cage)
+        });
+        let opacity = self.hover.opacity();
+        if opacity != before {
+            unsafe { panel.setAlphaValue(opacity) };
+            // The compositor blurs the window underneath even when the glass
+            // itself is nearly transparent. This also runs for static cages.
+            apply_vivarium_backdrop_blur(self, blur);
         }
     }
-    false
+
+    fn resident_point(&self, mouse: NSPoint) -> (i32, i32) {
+        let frame = unsafe { self.panel.frame() };
+        let x = (mouse.x - frame.origin.x) / frame.size.width;
+        let y = 1.0 - (mouse.y - frame.origin.y) / frame.size.height;
+        ((x * self.cage_size.0 as f64).floor() as i32, (y * self.cage_size.1 as f64).floor() as i32)
+    }
 }
 
-/// While ⌘ is held over a mate (or a ⌘-drag is in progress), accept mouse
-/// events so Finder / the desktop do not see the drag. Without ⌘, panels
-/// stay click-through.
+fn handle_cmd_left_down(app: &mut AppState, mouse: NSPoint) -> bool {
+    if app.editor.is_some() {
+        return false;
+    }
+    if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some() || v.residents.captured().is_some())
+        || app.chars.iter().any(|c| c.drag_offset.is_some())
+    {
+        return true;
+    }
+    update_cmd_hit_participation(app);
+    for ch in &mut app.chars {
+        if ch.light != DragLight::Hover { continue; }
+        let frame = ch.sprite_frame();
+        let grab = (mouse.x - frame.origin.x, mouse.y - frame.origin.y);
+        ch.drag_offset = Some(grab);
+        if let Some(v) = app.vivarium.as_mut() {
+            ch.drag_origin = Some((ch.anim_state.clone(), ch.surface.clone(), ch.char_pos));
+            v.drag_start = mouse;
+            v.transfer = Some(Transfer::new(
+                ch.resident_id(),
+                Affiliation::Desktop,
+                (grab.0 / frame.size.width, 1. - grab.1 / frame.size.height),
+            ));
+        }
+        ch.drag_moved = false;
+        ch.landing = false;
+        ch.anim_state = State::Grabbed;
+        ch.surface = Surface::Airborne;
+        return true;
+    }
+    if let Some(v) = &mut app.vivarium {
+        if let Some(point) = v.resident_pointer {
+            if v.cycle.select(&v.cfg, point) {
+                return true;
+            }
+        }
+        if let Some(id) = v.residents.hover {
+            v.resident_pointer = None;
+            if v.residents.begin(id, v.resident_point(mouse)) {
+                let anchor = v.residents.grab_anchor().unwrap();
+                v.drag_start = mouse;
+                v.transfer = Some(Transfer::new(id, Affiliation::Vivarium, anchor));
+                return true;
+            }
+            return false;
+        }
+    }
+    if !app
+        .vivarium
+        .as_ref()
+        .is_some_and(|v| matches!(v.light, DragLight::Hover | DragLight::Resize(_, false)))
+    {
+        return false;
+    }
+    let started = try_begin_vivi_interact(app, mouse);
+    if started {
+        update_cmd_hit_participation(app);
+    }
+    started
+}
+
+fn pet_pixel_at(ch: &CharState, mouse: NSPoint) -> bool {
+    if ch.affiliation != Affiliation::Desktop || !unsafe { ch.panel.isVisible() } {
+        return false;
+    }
+    let frame = ch.sprite_frame();
+    if !point_in_ns_rect(frame, mouse) {
+        return false;
+    }
+    let Some(pose) = &ch.last_rendered else {
+        return false;
+    };
+    let Some((w, h, rgba)) = ch.assets.cage.native.get(&pose.sprite_name) else {
+        return false;
+    };
+    let panel_x = (mouse.x - frame.origin.x) / frame.size.width;
+    let panel_y = (mouse.y - frame.origin.y) / frame.size.height;
+    let x = ((panel_x * *w as f64) as u32).min(w - 1);
+    let x = if pose.mirror { w - 1 - x } else { x };
+    let y = h - 1 - ((panel_y * *h as f64) as u32).min(h - 1);
+    rgba[((y * w + x) * 4 + 3) as usize] > 8
+}
+
+/// While ⌘ is held over a mate or the cage (or a ⌘-drag is in progress),
+/// accept mouse events so Finder / the desktop do not see the drag. Without
+/// ⌘, panels stay click-through.
 fn update_cmd_hit_participation(app: &mut AppState) {
     let flags = unsafe { NSEvent::modifierFlags_class() };
     let command = flags.contains(NSEventModifierFlags::Command);
     let mouse = unsafe { NSEvent::mouseLocation() };
-    for ch in &mut app.chars {
-        let frame = unsafe { ch.panel.frame() };
-        let over = point_in_ns_rect(frame, mouse);
-        let accept = ch.drag_offset.is_some() || (command && over);
-        unsafe { ch.panel.setIgnoresMouseEvents(!accept) };
+    let idle = app.editor.is_none()
+        && !app.chars.iter().any(|c| c.drag_offset.is_some())
+        && !app.vivarium.as_ref().is_some_and(|v| v.interact.is_some() || v.residents.captured().is_some());
+    let preview = command && idle;
+    let mut candidate = false;
+    for ch in &app.chars {
+        let over = preview && pet_pixel_at(ch, mouse);
+        candidate |= over;
+        let accept = over || ch.drag_offset.is_some();
+        unsafe {
+            if ch.panel.ignoresMouseEvents() == accept {
+                ch.panel.setIgnoresMouseEvents(!accept);
+            }
+        }
     }
+    if let Some(v) = &app.vivarium {
+        let over = preview && v.cfg.enabled && point_in_ns_rect(unsafe { v.panel.frame() }, mouse);
+        candidate |= over;
+        let accept = v.cfg.enabled
+            && (app.editor.is_some()
+                || v.interact.is_some()
+                || v.transfer.is_some()
+                || v.residents.captured().is_some()
+                || over);
+        unsafe {
+            if v.panel.ignoresMouseEvents() == accept {
+                v.panel.setIgnoresMouseEvents(!accept);
+            }
+        }
+    }
+    let mut front = if candidate {
+        unsafe {
+            objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                mouse,
+                0,
+                MainThreadMarker::new().unwrap(),
+            )
+        }
+    } else {
+        -1
+    };
+    if let Some(v) = &mut app.vivarium {
+        let busy = command || !idle || v.transfer.is_some();
+        v.update_hover(mouse, busy, app.vivi_look.current.blur);
+        let lift = command && flags.contains(NSEventModifierFlags::Shift);
+        if v.temporary_normal {
+            if (!lift && v.interact.is_none() && v.transfer.is_none()) || !v.cfg.enabled || app.editor.is_some() {
+                v.temporary_normal = false;
+                if app.editor.is_none() {
+                    apply_vivarium_z(&v.panel, v.cfg.z_order);
+                }
+                let behavior = v.panel.collectionBehavior();
+                v.panel.setCollectionBehavior(behavior & !NSWindowCollectionBehavior::Stationary);
+            }
+        } else if lift && idle && v.cfg.enabled && v.cfg.z_order == ZOrder::Desktop
+            && point_in_ns_rect(unsafe { v.panel.frame() }, mouse)
+            && v.desktop_glass_at(mouse, front, true)
+        {
+            // Show Desktop otherwise moves the panel aside as soon as it becomes normal.
+            let behavior = v.panel.collectionBehavior();
+            v.panel.setCollectionBehavior(behavior | NSWindowCollectionBehavior::Stationary);
+            apply_vivarium_z(&v.panel, ZOrder::Normal);
+            unsafe { v.panel.orderFrontRegardless(); }
+            v.temporary_normal = true;
+            front = v.panel.windowNumber();
+        }
+    }
+    for ch in &mut app.chars {
+        if app
+            .vivarium
+            .as_ref()
+            .and_then(|v| v.transfer)
+            .is_some_and(|t| t.moved && t.id == ch.resident_id())
+        {
+            continue;
+        }
+        let level = if ch.drag_offset.is_some() {
+            if !ch.drag_moved {
+                DragLight::Hover
+            } else if ch.landing {
+                DragLight::Landing
+            } else {
+                DragLight::Held
+            }
+        } else if preview
+            && !unsafe { ch.panel.ignoresMouseEvents() }
+            && ch.panel.windowNumber() == front
+        {
+            DragLight::Hover
+        } else {
+            DragLight::Off
+        };
+        if ch.light != level {
+            ch.light = level;
+            if let Some(pose) = &ch.last_rendered {
+                ch.show_pose(&pose.sprite_name.clone(), pose.mirror);
+            }
+            update_hover_alpha(&ch.panel, &ch.effective_config, level != DragLight::Off);
+        }
+    }
+    if let Some(v) = &mut app.vivarium {
+        let over_cage = preview && point_in_ns_rect(unsafe { v.panel.frame() }, mouse) && v.desktop_glass_at(mouse, front, false);
+        v.resident_pointer = over_cage.then(|| v.resident_point(mouse));
+        let hover = v.resident_pointer
+            .filter(|&p| !vivarium::cycle::Cycle::on_switch(&v.cfg, p))
+            .and_then(|p| v.residents.pick(p, v.layer_prop_front.as_ref(), v.layer_shelter.as_ref()));
+        v.resident_dirty |= v.residents.hover != hover;
+        v.residents.hover = hover;
+        let edge = match v.interact {
+            Some(ViviInteract::Resize { edge, .. }) => edge,
+            None if over_cage && hover.is_none() => {
+                let f = unsafe { v.panel.frame() };
+                vivarium::hit_resize_edges(
+                    mouse.x - f.origin.x,
+                    mouse.y - f.origin.y,
+                    f.size.width,
+                    f.size.height,
+                    true,
+                )
+            }
+            _ => 0,
+        };
+        v.light = if edge != 0 {
+            DragLight::Resize(edge, v.drag_moved)
+        } else if v.interact.is_some() && v.drag_moved {
+            DragLight::Held
+        } else if v.interact.is_some() || (over_cage && hover.is_none()) {
+            DragLight::Hover
+        } else {
+            DragLight::Off
+        };
+    }
+    let mut level = app.vivarium.as_ref().map_or(DragLight::Off, |v| v.light);
+    if app.chars.iter().any(|c| c.drag_moved)
+        || app
+            .vivarium
+            .as_ref()
+            .is_some_and(|v| v.transfer.is_some_and(|t| t.moved))
+    {
+        level = DragLight::Held;
+    } else if app.chars.iter().any(|c| c.light == DragLight::Hover)
+        || app
+            .vivarium
+            .as_ref()
+            .is_some_and(|v| v.residents.hover.is_some() || v.residents.captured().is_some())
+    {
+        level = DragLight::Hover;
+    }
+    set_drag_cursor(level);
+}
+
+/// AppKit did not expose diagonal frame cursors until macOS 15.
+fn diagonal_cursor(rising: bool) -> Retained<objc2_app_kit::NSCursor> {
+    use objc2_app_kit::NSCursor;
+    thread_local! {
+        static PAIR: [Retained<NSCursor>; 2] = [false, true].map(|rising| {
+            let mut rgba = vec![0; 40 * 40 * 4];
+            let ink = |x: i32, y: i32| {
+                let y = if rising { 39 - y } else { y };
+                let tip = |x, y| x >= 5 && y >= 5 && x + y <= 23;
+                tip(x, y) || tip(39 - x, 39 - y)
+                    || ((8..=31).contains(&x) && (x - y).abs() <= 2)
+            };
+            for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (i as i32 % 40, i as i32 / 40);
+                if ink(x, y) {
+                    p.copy_from_slice(&[0, 0, 0, 255]);
+                } else if (-2..=2).any(|a| (-2..=2).any(|b| ink(x + a, y + b))) {
+                    p.fill(255);
+                }
+            }
+            let image = rgba_to_nsimage(&rgba, 40, 40, 20., 20.);
+            NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, NSPoint::new(10., 10.))
+        });
+    }
+    PAIR.with(|pair| pair[rising as usize].clone())
+}
+
+fn set_drag_cursor(level: DragLight) {
+    use objc2_app_kit::{NSCursor, NSCursorFrameResizeDirections as D, NSCursorFrameResizePosition as P};
+    use vivarium::{EDGE_BOTTOM as B, EDGE_LEFT as L, EDGE_RIGHT as R, EDGE_TOP as T};
+    thread_local! { static OWNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    let owned = OWNED.with(|last| last.replace(level != DragLight::Off));
+    let cursor = match level {
+        DragLight::Off if !owned => return,
+        DragLight::Off => NSCursor::arrowCursor(),
+        DragLight::Hover => NSCursor::openHandCursor(),
+        DragLight::Held | DragLight::Landing => NSCursor::closedHandCursor(),
+        DragLight::Resize(edge, _) => {
+            if !objc2::available!(macos = 15.0) {
+                #[allow(deprecated)]
+                if edge.count_ones() == 2 {
+                    diagonal_cursor(edge == (L | B) || edge == (R | T))
+                } else if edge & (L | R) != 0 {
+                    NSCursor::resizeLeftRightCursor()
+                } else {
+                    NSCursor::resizeUpDownCursor()
+                }
+            } else {
+                let position = match edge {
+                    L => P::Left,
+                    R => P::Right,
+                    T => P::Top,
+                    B => P::Bottom,
+                    e if e == L | T => P::TopLeft,
+                    e if e == R | T => P::TopRight,
+                    e if e == L | B => P::BottomLeft,
+                    _ => P::BottomRight,
+                };
+                NSCursor::frameResizeCursorFromPosition_inDirections(position, D::All)
+            }
+        }
+    };
+    cursor.set();
+}
+
+fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
+    let Some(v) = &mut app.vivarium else {
+        return false;
+    };
+    let Some(mut carry) = v.transfer else {
+        return false;
+    };
+    if !carry.moved && mouse == v.drag_start {
+        return true;
+    }
+    let Some(ch) = app
+        .chars
+        .iter_mut()
+        .find(|c| c.resident_id() == carry.id)
+    else {
+        v.transfer = None;
+        return false;
+    };
+    let frame = unsafe { v.panel.frame() };
+    let w = v.cfg.logical_w;
+    let h = v.cfg.logical_h;
+    let logical = (
+        (mouse.x - frame.origin.x) * w as f64 / frame.size.width,
+        (frame.origin.y + frame.size.height - mouse.y) * h as f64 / frame.size.height,
+    );
+    let visible = v.cfg.enabled
+        && point_in_ns_rect(frame, mouse)
+        && unsafe {
+            let ignored = v.panel.ignoresMouseEvents();
+            if ignored {
+                v.panel.setIgnoresMouseEvents(false);
+            }
+            let mt = MainThreadMarker::new().unwrap();
+            let at = |below| {
+                objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                    mouse, below, mt,
+                )
+            };
+            let front = at(0);
+            let below = if front == ch.panel.windowNumber() {
+                at(front)
+            } else {
+                front
+            };
+            let visible = v.desktop_glass_at(mouse, below, false);
+            if ignored {
+                v.panel.setIgnoresMouseEvents(true);
+            }
+            visible
+        };
+    let inner = vivarium::inner_rect(w, h);
+    let layout = app.vivi_layout.cage(inner);
+    let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+    let (nw, _) = ch.assets.cage.native_size(&sr.name);
+    let offset = (0.5 - carry.anchor.0)
+        * vivarium::mate_logical_width(
+            nw,
+            habitat::body_size(ch.species),
+            ch.assets.canonical_width,
+        );
+    let sx = v.cage_size.0 as f64 / w as f64;
+    let sy = v.cage_size.1 as f64 / h as f64;
+    v.residents.move_to(v.resident_point(mouse), inner, sx, sy);
+    let preferred = v.residents.held_foot_x(sx).unwrap_or(logical.0 + offset);
+    let was_inside = !carry.moved || carry.inside();
+    carry.update(&v.cfg, &layout, ch.species, logical, visible, preferred);
+    v.transfer = Some(carry);
+    v.resident_dirty = true;
+    if carry.inside() {
+        if carry.source == Affiliation::Vivarium {
+            unsafe {
+                if ch.panel.isVisible() {
+                    ch.panel.orderOut(None);
+                }
+            }
+        } else {
+            ch.drag_moved = true;
+            unsafe {
+                ch.panel.setAlphaValue(0.);
+            }
+        }
+    } else {
+        let size = ch.assets.size(&sr.name, sr.mirror);
+        let si = macos_wm::screen_info_raw_full();
+        if was_inside {
+            macos_wm::list_windows_into(&mut app.win_cache.wins, &si);
+        }
+        app.win_cache.ticks_until_refresh = 0;
+        ch.char_pos = carry.origin_at((mouse.x, si.height - mouse.y), size);
+        ch.last_rendered = None;
+        ch.drag_moved = true;
+        let foot = (ch.char_pos.0 + size.0 / 2., ch.char_pos.1 + size.1);
+        ch.landing =
+            macos_wm::find_drop_surface(foot.0, foot.1, &app.win_cache.wins, &si).is_some();
+        let level = if ch.landing {
+            DragLight::Landing
+        } else {
+            DragLight::Held
+        };
+        ch.light = level;
+        ch.show_pose(&sr.name, sr.mirror);
+        ch.set_sprite_origin(ch.char_pos.0, si.height - ch.char_pos.1 - size.1);
+        unsafe {
+            ch.panel.setAlphaValue(1.);
+            ch.panel.orderFront(None);
+        }
+    }
+    true
+}
+
+fn cancel_transfer(app: &mut AppState) -> bool {
+    let Some(v) = &mut app.vivarium else {
+        return false;
+    };
+    let Some(carry) = v.transfer.take() else {
+        return false;
+    };
+    v.residents.cancel();
+    v.resident_dirty = true;
+    if let Some(ch) = app
+        .chars
+        .iter_mut()
+        .find(|c| c.resident_id() == carry.id)
+    {
+        ch.drag_offset = None;
+        ch.last_rendered = None;
+        ch.drag_moved = false;
+        ch.landing = false;
+        ch.light = DragLight::Off;
+        if let Some((state, surface, pos)) = ch.drag_origin.take() {
+            ch.anim_state = state;
+            ch.surface = surface;
+            ch.char_pos = pos;
+            unsafe {
+                ch.panel.setAlphaValue(1.);
+            }
+        } else {
+            unsafe {
+                if ch.panel.isVisible() {
+                    ch.panel.orderOut(None);
+                }
+            }
+        }
+    }
+    true
 }
 
 fn handle_left_dragged(app: &mut AppState, mouse: NSPoint) -> bool {
+    if editor::dragged(app, mouse) {
+        return true;
+    }
+    if update_transfer(app, mouse) {
+        return true;
+    }
+    if let Some(v) = app.vivarium.as_mut().filter(|v| v.interact.is_some()) {
+        if !v.drag_moved && mouse == v.drag_start {
+            return true;
+        }
+        if !v.drag_moved && v.cfg.z_order == ZOrder::Normal
+            && matches!(v.interact, Some(ViviInteract::Resize { .. }))
+        {
+            // Raise once within the normal level without activating the accessory.
+            unsafe { v.panel.orderFrontRegardless(); }
+        }
+        v.drag_moved = true;
+        tick_vivi_interact(app, mouse);
+        update_cmd_hit_participation(app);
+        return true;
+    }
     let Some(drag_idx) = app.chars.iter().position(|c| c.drag_offset.is_some()) else {
         return false;
     };
     let off = app.chars[drag_idx].drag_offset.unwrap();
     let new_ns_x = mouse.x - off.0;
     let new_ns_y = mouse.y - off.1;
-    unsafe { app.chars[drag_idx].panel.setFrameOrigin(NSPoint::new(new_ns_x, new_ns_y)) };
-    let sz = unsafe { app.chars[drag_idx].panel.frame().size };
+    app.chars[drag_idx].set_sprite_origin(new_ns_x, new_ns_y);
+    let sz = app.chars[drag_idx].sprite_frame().size;
     let si = macos_wm::screen_info_raw_full();
     app.chars[drag_idx].char_pos = (new_ns_x, si.height - new_ns_y - sz.height);
     let foot_x = new_ns_x + sz.width / 2.0;
     let foot_y = si.height - new_ns_y;
     let wins: &[WinInfo] = &app.win_cache.wins;
     let in_snap = macos_wm::find_drop_surface(foot_x, foot_y, wins, &si).is_some();
-    set_snap_highlight(&app.chars[drag_idx].image_view, in_snap);
+    app.chars[drag_idx].drag_moved = true;
+    app.chars[drag_idx].landing = in_snap;
     update_cmd_hit_participation(app);
     true
 }
 
 fn handle_left_up(app: &mut AppState) -> bool {
+    if editor::up(app) {
+        return true;
+    }
+    if let Some(carry) = app.vivarium.as_ref().and_then(|v| v.transfer) {
+        if !carry.moved || macos_wm::escape_pressed() {
+            return cancel_transfer(app);
+        }
+        let point = unsafe { NSEvent::mouseLocation() };
+        update_transfer(app, point);
+        let v = app.vivarium.as_mut().unwrap();
+        let Some(carry) = v.transfer.take() else {
+            return true;
+        };
+        v.residents.cancel();
+        v.resident_dirty = true;
+        let Some(ch) = app
+            .chars
+            .iter_mut()
+            .find(|c| c.resident_id() == carry.id)
+        else {
+            return true;
+        };
+        match carry.destination {
+            Destination::Cage(Some(foot)) if carry.moved => {
+                house_pet(ch, foot);
+                return true;
+            }
+            Destination::Cage(_) => {
+                v.transfer = Some(carry);
+                cancel_transfer(app);
+                return true;
+            }
+            Destination::Desktop if carry.source == Affiliation::Vivarium => {
+                return_to_desktop(ch);
+                ch.anim_state = State::Grabbed;
+                ch.drag_offset = Some((0., 0.));
+            }
+            Destination::Desktop => {}
+        }
+        ch.drag_origin = None;
+        ch.last_rendered = None;
+    }
+    if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
+        end_vivi_interact(app, macos_wm::escape_pressed());
+        update_cmd_hit_participation(app);
+        return true;
+    }
     let Some(drag_idx) = app.chars.iter().position(|c| c.drag_offset.is_some()) else {
         return false;
     };
     app.chars[drag_idx].drag_offset = None;
-    set_snap_highlight(&app.chars[drag_idx].image_view, false);
+    app.chars[drag_idx].drag_moved = false;
+    app.chars[drag_idx].landing = false;
 
     let si = macos_wm::screen_info_raw_full();
     let wins = macos_wm::list_windows(&si);
     let cfg = app.chars[drag_idx].config.lock().unwrap().current.clone();
     let ch = &mut app.chars[drag_idx];
 
-    let sr = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
-    let (fw, fh) = ch.assets.image(&sr.name, sr.mirror)
-        .map(|img| { let sz = unsafe { img.size() }; (sz.width, sz.height) })
-        .unwrap_or((150.0, 150.0));
+    // Use the same visible pose as the drag preview, excluding the glow.
+    let size = ch.sprite_frame().size;
+    let (fw, fh) = (size.width, size.height);
     let foot_x = ch.char_pos.0 + fw / 2.0;
     let foot_y = ch.char_pos.1 + fh;
 
     let new_surface = macos_wm::find_drop_surface(foot_x, foot_y, &wins, &si);
+    ch.pending_drop = new_surface.is_none();
     match new_surface {
         Some(surf) => {
             let ctx = BehaviorContext {
@@ -401,10 +1216,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
             let snap_y = match &surf {
                 Surface::WindowTop { win_id, .. } =>
                     macos_wm::find_win(*win_id, &wins).map(|w| w.y),
-                Surface::Desktop { .. } => {
-                    let si2 = macos_wm::screen_info_raw_full();
-                    Some(si2.floor_y())
-                }
+                Surface::Desktop { .. } => Some(si.floor_y()),
                 _ => None,
             };
             if let Some(surface_y) = snap_y {
@@ -414,6 +1226,8 @@ fn handle_left_up(app: &mut AppState) -> bool {
             ch.anim_state = ch.behavior_engine.state_after_drop(new_anim);
         }
         None => {
+            let (w, h) = ch.assets.size("s-jump", false);
+            ch.char_pos = (foot_x - w / 2., foot_y - h);
             ch.surface = Surface::Airborne;
             ch.anim_state = State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 };
         }
@@ -422,25 +1236,643 @@ fn handle_left_up(app: &mut AppState) -> bool {
     true
 }
 
-fn swap_sprite(
-    image_view: &NSImageView,
-    panel: &NSPanel,
-    assets: &SpriteAssets,
-    name: &str,
-    mirror: bool,
-    last_sz: &mut (f64, f64),
-) {
-    if let Some(img) = assets.image(name, mirror) {
-        let new_sz = unsafe { img.size() };
-        unsafe { image_view.setImage(Some(img)); }
-        let new_sz_pair = (new_sz.width, new_sz.height);
-        if new_sz_pair != *last_sz {
-            unsafe {
-                panel.setContentSize(new_sz);
-                let _: () = msg_send![image_view, setFrameSize: new_sz];
-            }
-            *last_sz = new_sz_pair;
+/// iTerm2-style window-server blur. `radius` is points; 0 clears it.
+fn apply_vivarium_backdrop_blur(v: &mut VivariumWindow, blur: f64) {
+    let blur = if v.hover.opacity() < 1.0 { 0.0 } else { blur };
+    let radius = blur.round().clamp(0.0, 100.0) as i64;
+    if v.backdrop_blur == Some(radius) {
+        return;
+    }
+    unsafe {
+        let wid: isize = msg_send![&*v.panel, windowNumber];
+        if wid == 0 {
+            return;
         }
+        let conn = CGSMainConnectionID();
+        if conn.is_null() {
+            return;
+        }
+        let _ = CGSSetWindowBackgroundBlurRadius(conn, wid, radius);
+    }
+    v.backdrop_blur = Some(radius);
+}
+
+fn write_premul_rgba(dst: &mut [u8], rgba: &[u8], n: usize) {
+    if rgba.len() < n * 4 || dst.len() < n * 4 {
+        return;
+    }
+    for i in 0..n {
+        let o = i * 4;
+        let a = rgba[o + 3] as u16;
+        dst[o] = ((rgba[o] as u16 * a) / 255) as u8;
+        dst[o + 1] = ((rgba[o + 1] as u16 * a) / 255) as u8;
+        dst[o + 2] = ((rgba[o + 2] as u16 * a) / 255) as u8;
+        dst[o + 3] = rgba[o + 3];
+    }
+}
+
+fn rgba_to_nsimage(rgba: &[u8], w: u32, h: u32, pt_w: f64, pt_h: f64) -> Retained<NSImage> {
+    unsafe {
+        let img = NSImage::initWithSize(NSImage::alloc(), NSSize::new(pt_w, pt_h));
+        let cls = objc2::runtime::AnyClass::get(c"NSBitmapImageRep").expect("NSBitmapImageRep");
+        let alloc: *mut AnyObject = msg_send![cls, alloc];
+        let cs = NSString::from_str("NSCalibratedRGBColorSpace");
+        let planes: *mut *mut u8 = std::ptr::null_mut();
+        let rep: *mut AnyObject = msg_send![alloc,
+            initWithBitmapDataPlanes: planes
+            pixelsWide: w as isize
+            pixelsHigh: h as isize
+            bitsPerSample: 8isize
+            samplesPerPixel: 4isize
+            hasAlpha: true
+            isPlanar: false
+            colorSpaceName: &*cs
+            bytesPerRow: (w * 4) as isize
+            bitsPerPixel: 32isize
+        ];
+        // alloc/init is +1; wrap so addRepresentation's retain is the only leftover.
+        if let Some(rep) = Retained::from_raw(rep) {
+            let data: *mut u8 = msg_send![&*rep, bitmapData];
+            if !data.is_null() {
+                let n = (w as usize) * (h as usize);
+                write_premul_rgba(std::slice::from_raw_parts_mut(data, n * 4), rgba, n);
+            }
+            let _: () = msg_send![&*rep, setSize: NSSize::new(pt_w, pt_h)];
+            let _: () = msg_send![&*img, addRepresentation: &*rep];
+        }
+        img
+    }
+}
+
+fn update_nsimage_pixels(img: &NSImage, rgba: &[u8], w: u32, h: u32) -> bool {
+    unsafe {
+        let reps: *mut AnyObject = msg_send![img, representations];
+        if reps.is_null() {
+            return false;
+        }
+        let rep: *mut AnyObject = msg_send![reps, firstObject];
+        if rep.is_null() {
+            return false;
+        }
+        let rw: isize = msg_send![rep, pixelsWide];
+        let rh: isize = msg_send![rep, pixelsHigh];
+        if rw != w as isize || rh != h as isize {
+            return false;
+        }
+        let data: *mut u8 = msg_send![rep, bitmapData];
+        if data.is_null() {
+            return false;
+        }
+        let n = (w as usize) * (h as usize);
+        write_premul_rgba(std::slice::from_raw_parts_mut(data, n * 4), rgba, n);
+        true
+    }
+}
+
+fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
+    end_vivi_interact(app, true);
+    if app.editor.as_ref().is_some_and(|ed| ed.session.modified()) {
+        return Err(std::io::Error::other(if app.lang == "ja" {
+            "編集中の配置を確定またはキャンセルしてから切り替えてください。"
+        } else {
+            "Apply or cancel the editor changes before switching."
+        }));
+    }
+    let Some(v) = &app.vivarium else {
+        return Err(std::io::Error::other("Cage window unavailable"));
+    };
+    let residents = app
+        .chars
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| ch.affiliation == Affiliation::Vivarium)
+        .map(|(i, ch)| {
+            (
+                i,
+                ch.species,
+                ch.pet_name.as_deref().unwrap_or(ch.species),
+                ch.vivi_x,
+            )
+        });
+    let next = vivarium::library::Switch::prepare(id, &v.cfg, &app.lang, residents)?;
+    cancel_transfer(app);
+    if app.editor.is_some() {
+        editor::close(app);
+    }
+    let v = app.vivarium.as_mut().unwrap();
+    v.cfg = next.config;
+    v.cycle = Default::default();
+    v.residents.cancel();
+    v.layer_back = None;
+    v.dirty = true;
+    app.vivi_layout = next.layout;
+    for (i, (x, y)) in next.feet {
+        let ch = &mut app.chars[i];
+        ch.vivi_x = x;
+        ch.vivi_y = y;
+        ch.resident = Resident::default();
+    }
+    Ok(())
+}
+
+fn present_vivarium(app: &mut AppState) {
+    let residents = app
+        .chars
+        .iter()
+        .filter(|ch| ch.affiliation == Affiliation::Vivarium)
+        .map(|ch| {
+            (
+                ch.species,
+                ch.pet_name.as_deref().unwrap_or(ch.species),
+                ch.vivi_x,
+            )
+        });
+    if let Some((active, changed)) = app.sync.tick(
+        &app.lang,
+        app.vivarium.as_ref().map(|_|&app.vivi_layout.parts),
+        app.editor.as_ref().is_some_and(|e| e.session.modified())
+            || app
+                .vivarium
+                .as_ref()
+                .is_some_and(|v| v.interact.is_some() || v.transfer.is_some()),
+        residents,
+    ) {
+        if let Some(id) = active {
+            if let Err(e) = switch_library_cage(app, id) {
+                app.sync.error(&e)
+            }
+        }
+        if changed {
+            app.library.reply(Ok(()));
+        }
+    }
+    if let Some(id) = app.library.requested() {
+        let result = switch_library_cage(app, id);
+        app.library.reply(result);
+    }
+    editor::poll(app);
+    if app.vivi_look.reload_if_changed() {
+        if let Some(v) = app.vivarium.as_mut() {
+            if !v.layers_look.as_ref().is_some_and(|old| old.raster_eq(&app.vivi_look.current)) {
+                v.dirty = true;
+            }
+        }
+    }
+    if app.editor.is_none() && app.vivi_layout.reload_if_changed() {
+        clamp_all_vivi_mates(app);
+        if let Some(v) = app.vivarium.as_mut() {
+            v.dirty = true;
+            v.layer_back = None;
+        }
+    }
+    if app.vivarium.as_ref().is_some_and(|v| {
+        v.cfg.enabled
+            && v.transfer.is_some()
+            && (v.cfg.backing_scale - unsafe { v.panel.backingScaleFactor() }.max(1.)).abs() > 0.01
+    }) {
+        cancel_transfer(app);
+    }
+    if let Some(v) = app.vivarium.as_mut() {
+        if v.interact.is_none() && v.transfer.is_none() && app.editor.is_none()
+            && let Some(zoom) = crate::user_config::take_zoom()
+        {
+            // Keep the saved bottom-left corner fixed as the glass grows.
+            let origin = unsafe { v.panel.frame() }.origin;
+            v.cfg.display_scale = zoom;
+            set_preview_frame(v, (v.cfg.logical_w, v.cfg.logical_h), (origin.x, origin.y));
+            v.residents.cancel();
+            v.dirty = true;
+            v.layer_back = None;
+        }
+        let backing = unsafe { v.panel.backingScaleFactor() }.max(1.0);
+        if (v.cfg.backing_scale - backing).abs() > 0.01 {
+            v.residents.cancel();
+            v.cfg.backing_scale = backing;
+            v.dirty = true;
+            v.layer_back = None;
+        }
+    }
+    let Some(mut cfg) = app.vivarium.as_ref().map(|v| v.cfg.clone()) else {
+        return;
+    };
+    if !cfg.enabled {
+        if let Some(v) = app.vivarium.as_mut() {
+            unsafe { v.panel.orderOut(None) };
+        }
+        return;
+    }
+    let (pw, ph) = cfg.pixel_size();
+    let (ptw, pth) = cfg.point_size();
+    let sx = pw as f64 / cfg.logical_w.max(1) as f64;
+    let sy = ph as f64 / cfg.logical_h.max(1) as f64;
+    if let Some(v) = &mut app.vivarium {
+        let lit = v.cycle.lamps_on();
+        let controls = v.resident_pointer.is_some() && app.editor.is_none();
+        v.resident_dirty |= v.cycle.update(&cfg, controls, app.lang == "ja");
+        if lit != v.cycle.lamps_on() {
+            v.layer_back = None;
+            v.resident_dirty = true;
+        }
+    }
+    let has_mates = app.chars.iter().any(|c| c.affiliation == Affiliation::Vivarium);
+    if !has_mates {
+        if let Some(vivi) = app.vivarium.as_ref() {
+            if !vivi.dirty && !vivi.resident_dirty && vivi.drawn_light == vivi.light {
+                return;
+            }
+        }
+    }
+    let look = app.vivi_look.current.clone();
+    let layout = app
+        .editor
+        .as_ref()
+        .map_or(&app.vivi_layout.current, |e| &e.session.draft)
+        .clone();
+    vivarium::library::apply_background(&mut cfg, &layout);
+    let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
+    let cage = if let Some(e) = &mut app.editor {
+        e.session.refresh(&app.vivi_layout.parts);
+        e.session.scene()
+    } else {
+        app.vivi_layout.cage(inner)
+    };
+    if let Some(v) = app.vivarium.as_mut() {
+        apply_vivarium_backdrop_blur(v, look.blur);
+    }
+    let t_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let mut blit_key = Vec::new();
+    for ch in &app.chars {
+        if ch.affiliation != Affiliation::Vivarium {
+            continue;
+        }
+        let sr = ch.resident.sprite(ch.facing);
+        let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
+        if nsh < 1.0 {
+            continue;
+        }
+        let (dw, dh) = vivarium::mate_dest_size(
+            nsw,
+            nsh,
+            habitat::body_size(ch.species),
+            ch.assets.canonical_width,
+            cfg.display_scale,
+            cfg.backing_scale,
+        );
+        let foot_y = ch.resident.drawing_foot(&cage, ch.vivi_x, ch.vivi_y, ch.facing, t_sec);
+        let angle = ch.resident.walking_angle(&cage, ch.vivi_x);
+        let px = (ch.vivi_x * sx - dw as f64 / 2.0).round() as i32;
+        let py = (foot_y * sy - dh as f64).round() as i32;
+        blit_key.push((px, py, dw, dh, sr.name.to_string(), sr.mirror, angle.deg(), ch.resident.behind_shelter()));
+    }
+    let layers_ok = app.vivarium.as_ref().is_some_and(|v| {
+        v.layer_back.is_some()
+            && v.cage_size == (pw, ph)
+            && v.layers_look.as_ref().is_some_and(|old| old.glass_eq(&look))
+            && v.layers_layout.as_ref().is_some_and(|old| old == &layout)
+    });
+    let water_frame = if layout.water.alpha > 0 { (t_sec * 8.0) as u64 } else { 0 };
+    let skip = app.vivarium.as_ref().is_some_and(|v| !v.resident_dirty && v.last_water_frame == water_frame && v.light == v.drawn_light)
+        && !app.vivarium.as_ref().map(|v| v.dirty).unwrap_or(true)
+        && layers_ok
+        && app.vivarium.as_ref().map(|v| v.last_blit == blit_key).unwrap_or(false);
+    if skip {
+        return;
+    }
+
+    let mut mate_pix = Vec::new();
+    for ch in &app.chars {
+        if ch.affiliation != Affiliation::Vivarium {
+            continue;
+        }
+        let sr = ch.resident.sprite(ch.facing);
+        let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
+        if nsh < 1.0 {
+            continue;
+        }
+        let (dw, dh) = vivarium::mate_dest_size(
+            nsw,
+            nsh,
+            habitat::body_size(ch.species),
+            ch.assets.canonical_width,
+            cfg.display_scale,
+            cfg.backing_scale,
+        );
+        let foot_y = ch.resident.drawing_foot(&cage, ch.vivi_x, ch.vivi_y, ch.facing, t_sec);
+        let angle = ch.resident.walking_angle(&cage, ch.vivi_x);
+        let Some((sw, sh, rgba, fx, fy)) =
+            ch.assets.cage.cage_rgba(&sr.name, sr.mirror, dw, dh, angle)
+        else {
+            continue;
+        };
+        let px = (ch.vivi_x * sx - fx).round() as i32;
+        let py = (foot_y * sy - fy).round() as i32;
+        mate_pix.push(ResidentPose {
+            id: ch.resident_id(),
+            x: px,
+            y: py,
+            w: sw,
+            h: sh,
+            rgba,
+            behind: ch.resident.behind_shelter(),
+            pivot: (fx, fy),
+            foot_x: ch.vivi_x,
+        });
+    }
+    let parts = &app.vivi_layout.parts;
+    if let Some(vivi) = app.vivarium.as_mut() {
+        let rebuild = vivi.layer_back.is_none()
+            || vivi.cage_size != (pw, ph)
+            || !vivi.layers_look.as_ref().is_some_and(|old| old.glass_eq(&look))
+            || !vivi.layers_layout.as_ref().is_some_and(|old| old == &layout);
+        if rebuild {
+            let (mut back, glass) = match &mut app.editor {
+                Some(e) => e.session.layers(&cfg, &look),
+                None => vivarium::static_layers(&cfg, &look),
+            };
+            let lit = app.editor.as_ref().map_or_else(|| vivi.cycle.lamps_on(), |e| !e.session.night);
+            let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts, lit);
+            vivarium::over_layer(&mut back, &prop_back);
+            if let Some(e) = &app.editor {
+                e.session.paint_thermal(&mut back, &cfg, parts);
+            }
+            vivi.layer_back = Some(back);
+            vivi.layer_glass = Some(glass);
+            vivi.layer_shelter = shelter;
+            vivi.layer_prop_front = Some(prop_front);
+            vivi.layers_look = Some(look.clone());
+            vivi.layers_layout = Some(layout.clone());
+        }
+        let mut poses = vivi.residents.frame(
+            mate_pix,
+            vivi.resident_pointer.filter(|&p| !vivarium::cycle::Cycle::on_switch(&cfg, p)),
+            vivi.layer_prop_front.as_ref(),
+            vivi.layer_shelter.as_ref(),
+        );
+        if vivi.resident_pointer.is_some() {
+            if vivi.residents.hover.is_some() {
+                vivi.light = DragLight::Off;
+            } else if !matches!(vivi.light, DragLight::Resize(..)) {
+                vivi.light = DragLight::Hover;
+            }
+        }
+        if let Some(t) = vivi.transfer.filter(|t| t.moved) {
+            if !t.inside() {
+                poses.retain(|p| p.id != t.id);
+            }
+            if let Some(ch) = app
+                .chars
+                .iter()
+                .find(|c| c.resident_id() == t.id)
+            {
+                let sr = sprite_for_state(&State::Grabbed, ch.facing, &ch.assets.animations);
+                if let Some(mut p) = t.incoming(
+                    &cfg,
+                    ch.species,
+                    &ch.assets.cage,
+                    ch.assets.canonical_width,
+                    &sr.name,
+                    sr.mirror,
+                ) {
+                    vivi.residents.light_pose(&mut p, DragLight::Held);
+                    poses.push(p);
+                }
+            }
+        }
+        let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
+        vivi.resident_dirty = false;
+        let mut fb = vivarium::composite_layers(
+            &cfg,
+            &look,
+            vivi.layer_back.as_ref().unwrap(),
+            vivi.layer_glass.as_ref().unwrap(),
+            vivi.layer_shelter.as_ref(),
+            vivi.layer_prop_front.as_ref().unwrap(),
+            &cage,
+            &mates,
+            t_sec,
+            vivi.light,
+        );
+        // The inspector previews its own lighting without changing the live cycle.
+        if app.editor.is_none() {
+            vivi.cycle.finish(&mut fb);
+        }
+        if let Some(t) = vivi.transfer {
+            t.mark_foothold(&mut fb, &cfg);
+        }
+        vivi.drawn_light = vivi.light;
+        if let Some(e) = &app.editor {
+            e.session.outline(&mut fb, &cfg, parts);
+        }
+        let reused = vivi
+            .cage_img
+            .as_ref()
+            .filter(|_| vivi.cage_size == (fb.w, fb.h))
+            .is_some_and(|img| update_nsimage_pixels(img, &fb.rgba, fb.w, fb.h));
+        unsafe {
+            if !reused {
+                let img = rgba_to_nsimage(&fb.rgba, fb.w, fb.h, ptw, pth);
+                vivi.image_view.setImage(Some(&img));
+                vivi.cage_img = Some(img);
+                vivi.cage_size = (fb.w, fb.h);
+            } else {
+                let _: () = msg_send![&*vivi.image_view, setNeedsDisplay: true];
+            }
+            let sz = NSSize::new(ptw, pth);
+            let cur = vivi.panel.frame().size;
+            if vivi.preview_size.is_none()
+                && ((cur.width - sz.width).abs() > 0.5 || (cur.height - sz.height).abs() > 0.5)
+            {
+                vivi.panel.setContentSize(sz);
+                let _: () = msg_send![&*vivi.image_view, setFrameSize: sz];
+            }
+            if vivi.dirty && app.editor.is_none() && !vivi.temporary_normal {
+                apply_vivarium_z(&vivi.panel, cfg.z_order);
+            }
+        }
+        vivi.last_water_frame = water_frame;
+        vivi.last_blit = blit_key;
+        vivi.dirty = false;
+    }
+}
+
+fn put_in_cage(app: &mut AppState, history: Option<&vivarium::startup::History>) {
+    cancel_transfer(app);
+    let Some(v) = &app.vivarium else { return };
+    let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
+    let cage = app.vivi_layout.cage(inner);
+    let mut entered = false;
+    for ch in &mut app.chars {
+        if ch.affiliation == Affiliation::Vivarium {
+            continue;
+        }
+        let bank = app.vivi_layout.current.bank.as_ref();
+        let foot = match history {
+            Some(history) => history.startup_foot(ch.startup_key.as_deref(), ch.species, &v.cfg, &cage, bank),
+            None => vivarium::startup::foothold(ch.species, &v.cfg, &cage, bank),
+        };
+        if let Some(foot) = foot {
+            entered = true;
+            house_pet(ch, foot);
+        }
+    }
+    if entered && history.is_none() { pet_menu::show_cage(app); }
+    if let Some(v) = app.vivarium.as_mut() {
+        v.dirty = true;
+    }
+}
+
+fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
+    ch.drag_origin = None;
+    ch.pending_drop = false;
+    ch.drag_moved = false;
+    ch.landing = false;
+    ch.last_rendered = None;
+    ch.light = DragLight::Off;
+    (ch.vivi_x, ch.vivi_y) = (x, y);
+    ch.resident = Resident::default();
+    if ch.affiliation != Affiliation::Vivarium {
+        vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Vivarium);
+    }
+    ch.affiliation = Affiliation::Vivarium;
+    ch.drag_offset = None;
+    ch.aquatic = None;
+    unsafe {
+        ch.panel.orderOut(None);
+        ch.panel.setAlphaValue(1.);
+        if let Some(bp) = &ch.bubble_panel {
+            bp.orderOut(None);
+        }
+    }
+    ch.bubble_state = None;
+}
+
+fn return_to_desktop(ch: &mut CharState) {
+    vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
+    ch.affiliation = Affiliation::Desktop;
+    ch.aquatic = None;
+    ch.surface = Surface::Airborne;
+    ch.anim_state = State::Falling {
+        vx: 0.0,
+        vy: 0.0,
+        shocked: 0.0,
+    };
+    unsafe { ch.panel.orderFront(None) };
+}
+
+fn let_all_out(app: &mut AppState, si: &ScreenInfo) {
+    cancel_transfer(app);
+    if let Some(v) = &mut app.vivarium { v.residents.cancel(); }
+    if let Some(v) = &app.vivarium {
+        for ch in &mut app.chars {
+            if ch.affiliation == Affiliation::Vivarium {
+                pet_menu::release_at(ch, v, si);
+            }
+        }
+    }
+    if let Some(v) = app.vivarium.as_mut() {
+        v.dirty = true;
+    }
+}
+
+fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
+    let Some(v) = app.vivarium.as_ref().filter(|v| v.cfg.enabled) else { return };
+    let inner = vivarium::inner_rect(v.cfg.logical_w, v.cfg.logical_h);
+    let cage = app.vivi_layout.cage(inner);
+    let daylight = v.cycle.daylight();
+    let mut rng = rand::rng();
+    for ch in &mut app.chars {
+        if ch.affiliation == Affiliation::Vivarium
+            && v.residents.captured() != Some(ch.resident_id())
+        {
+            ch.resident.tick(
+                ch.species,
+                &cage,
+                &mut ch.vivi_x,
+                &mut ch.vivi_y,
+                &mut ch.facing,
+                dt,
+                daylight,
+                &mut rng,
+            );
+        }
+    }
+}
+
+/// The panel may include transparent padding. Keep all placement and hit
+/// testing in the original sprite frame.
+impl CharState {
+    fn sprite_frame(&self) -> NSRect {
+        let mut r = unsafe { self.panel.frame() };
+        r.origin.x += self.inset;
+        r.origin.y += self.inset;
+        r.size.width -= 2. * self.inset;
+        r.size.height -= 2. * self.inset;
+        r
+    }
+
+    fn set_sprite_origin(&self, x: f64, y: f64) {
+        unsafe {
+            self.panel
+                .setFrameOrigin(NSPoint::new(x - self.inset, y - self.inset))
+        }
+    }
+
+    fn show_pose(&mut self, name: &str, mirror: bool) {
+        let density = unsafe { self.panel.backingScaleFactor() }.max(1.);
+        if self
+            .display_pose
+            .as_ref()
+            .is_some_and(|(n, m, l, d)| n == name && *m == mirror && *l == self.light && *d == density)
+        {
+            return;
+        }
+        let Some(base) = self.assets.image(name, mirror) else {
+            return;
+        };
+        let origin = self.sprite_frame().origin;
+        let mut size = unsafe { base.size() };
+        let mut pad = 0.;
+        let mut lit = None;
+        if self.light != DragLight::Off {
+            if let Some((sw, sh, src)) = self.assets.cage.native.get(name) {
+                let (w, h) = (
+                    (size.width * density).round() as u32,
+                    (size.height * density).round() as u32,
+                );
+                let mut rgba = vivarium::scale_rgba_triangle(src, *sw, *sh, w, h);
+                if mirror {
+                    rgba = vivarium::mirror_rgba(&rgba, w, h);
+                }
+                let border = crate::drag_light::padding(w, h);
+                pad = border as f64 / density;
+                size.width += 2. * pad;
+                size.height += 2. * pad;
+                let foot = crate::drag_light::carried_foot(w, h);
+                let pixels = crate::drag_light::decorate(&rgba, w, h, self.light, foot);
+                lit = Some(rgba_to_nsimage(
+                    &pixels,
+                    w + 2 * border,
+                    h + 2 * border,
+                    size.width,
+                    size.height,
+                ));
+            }
+        }
+        unsafe {
+            self.image_view.setImage(Some(lit.as_ref().unwrap_or(base)));
+            if self.panel.frame().size != size || self.inset != pad {
+                self.inset = pad;
+                self.panel.setFrame_display(
+                    NSRect::new(NSPoint::new(origin.x - pad, origin.y - pad), size),
+                    false,
+                );
+                let _: () = msg_send![&*self.image_view, setFrameSize: size];
+            }
+        }
+        self.display_pose = Some((name.to_owned(), mirror, self.light, density));
     }
 }
 
@@ -731,47 +2163,18 @@ fn make_status_item(
         // Disable auto-enable so menuWillOpen: has full manual control.
         let (): () = unsafe { objc2::msg_send![&*menu, setAutoenablesItems: false] };
 
-        // Character management items.
-        let add_bd = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "フトアゴを追加" } else { "Add Bearded Dragon" }),
-            Some(objc2::sel!(addBeardedDragon:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*add_bd, setTarget: handler] };
-        menu.addItem(&add_bd);
-
-        let add_pt = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "クサガメを追加" } else { "Add Pond Turtle" }),
-            Some(objc2::sel!(addPondTurtle:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*add_pt, setTarget: handler] };
-        menu.addItem(&add_pt);
-
-        let add_lg = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "レオパを追加" } else { "Add Leopard Gecko" }),
-            Some(objc2::sel!(addLeopardGecko:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*add_lg, setTarget: handler] };
-        menu.addItem(&add_lg);
-
-        let remove_item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mt),
-            &NSString::from_str(if ja { "最後のキャラクターを削除" } else { "Remove Last" }),
-            Some(objc2::sel!(removeCharacter:)),
-            &NSString::from_str(""),
-        );
-        let (): () = unsafe { objc2::msg_send![&*remove_item, setTarget: handler] };
-        let (): () = unsafe { objc2::msg_send![&*remove_item, setTag: 1_isize] };
-        menu.addItem(&remove_item);
-        let (): () = unsafe { objc2::msg_send![&*menu, setDelegate: handler] };
-
+        let submenu = |parent: &NSMenu, title: &str| {
+            let sub = NSMenu::new(mt);
+            sub.setAutoenablesItems(false);
+            let entry = NSMenuItem::new(mt);
+            entry.setTitle(&NSString::from_str(title));
+            entry.setSubmenu(Some(&sub));
+            parent.addItem(&entry);
+            sub
+        };
+        pet_menu::sections(&menu, handler, ja, false, [true; 3]);
+        let _: () = msg_send![&*menu, setDelegate: handler];
         menu.addItem(&NSMenuItem::separatorItem(mt));
-
         let settings = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mt),
             &NSString::from_str(if ja { "設定…" } else { "Settings…" }),
@@ -781,12 +2184,39 @@ fn make_status_item(
         let (): () = unsafe { objc2::msg_send![&*settings, setTarget: handler] };
         let (): () = unsafe { objc2::msg_send![&*settings, setTag: 2_isize] };
         menu.addItem(&settings);
+        let sync = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mt),
+            &NSString::from_str(if ja {
+                "同期状況…"
+            } else {
+                "Sync Status…"
+            }),
+            Some(objc2::sel!(openSyncStatus:)),
+            &NSString::from_str(""),
+        );
+        sync.setTarget(Some(handler));
+        menu.addItem(&sync);
+        if crate::update::enabled() {
+            for (tag, label, action) in [
+                (701, crate::update::title(ja), objc2::sel!(checkUpdate:)),
+                (702, crate::update::auto_title(ja).into(), objc2::sel!(toggleUpdate:)),
+            ] {
+                let entry = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mt), &NSString::from_str(&label), Some(action), &NSString::from_str(""),
+                );
+                entry.setTarget(Some(handler));
+                entry.setTag(tag);
+                menu.addItem(&entry);
+            }
+        }
 
         menu.addItem(&NSMenuItem::separatorItem(mt));
 
         // Non-interactive info items: location and weather (shown only when
         // weather fetching is enabled). Titles are refreshed in menuWillOpen:.
         if weather_cfg.enabled {
+            let weather_menu = submenu(&menu, if ja { "天気" } else { "Weather" });
+            let _: () = msg_send![&*weather_menu, setDelegate: handler];
             let initial_geo = if weather_cfg.latitude.is_some() && weather_cfg.longitude.is_some() {
                 crate::weather::GeoStatus::Ok
             } else {
@@ -801,7 +2231,7 @@ fn make_status_item(
             );
             let (): () = unsafe { objc2::msg_send![&*location_item, setEnabled: false] };
             let (): () = unsafe { objc2::msg_send![&*location_item, setTag: 10_isize] };
-            menu.addItem(&location_item);
+            weather_menu.addItem(&location_item);
 
             let weather_item = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mt),
@@ -811,7 +2241,7 @@ fn make_status_item(
             );
             let (): () = unsafe { objc2::msg_send![&*weather_item, setEnabled: false] };
             let (): () = unsafe { objc2::msg_send![&*weather_item, setTag: 11_isize] };
-            menu.addItem(&weather_item);
+            weather_menu.addItem(&weather_item);
 
             menu.addItem(&NSMenuItem::separatorItem(mt));
         }
@@ -901,8 +2331,8 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
     let (panel, image_view) = make_char_panel(init_img, mt);
     let init_sz = unsafe { init_img.size() };
     unsafe {
+        // The first desktop render orders the panel after affiliation is resolved.
         panel.setFrameOrigin(NSPoint::new(start_cx, si.height - start_cy - init_sz.height));
-        panel.orderFront(None);
     }
     let behavior_engine = {
         let behavior_data = crate::anim_trigger::load(char_name);
@@ -928,6 +2358,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         surface: Surface::Airborne,
         char_pos: (start_cx, start_cy),
         last_tick: Instant::now(),
+        drag_origin: None,
         drag_offset: None,
         debug_trigger: None,
         speech_engine,
@@ -935,12 +2366,28 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         bubble_state: None,
         bubble_panel: None,
         last_sprite_w: 150.0,
-        last_panel_sz: (init_sz.width, init_sz.height),
+        display_pose: None,
+        inset: 0.,
         last_screen_pos: (start_cx, start_cy),
         last_rendered: None,
+        light: DragLight::Off,
+        drag_moved: false,
+        pending_drop: false,
+        landing: false,
         aquatic: None,
+        menu_id: crate::vivarium::pet_menu::new_id(),
         pet_name: None,
+        startup_key: None,
         pet_profile: None,
+        species: match char_name {
+            "pond_turtle" => "pond_turtle",
+            "leopard_gecko" => "leopard_gecko",
+            _ => "bearded_dragon",
+        },
+        resident: Resident::default(),
+        affiliation: Affiliation::Desktop,
+        vivi_x: 0.0,
+        vivi_y: 0.0,
     }
 }
 
@@ -960,22 +2407,24 @@ define_class!(
     unsafe impl NSMenuDelegate for MenuDelegate {}
 
     impl MenuDelegate {
-        /// Gray out "Remove" when only one character remains, and refresh
-        /// the location / weather info items with the latest data.
+        /// Refresh cage visibility, preferences, and weather when the menu opens.
         #[unsafe(method(menuWillOpen:))]
         fn menu_will_open(&self, menu: &NSMenu) {
             APP.with(|cell| {
                 let b = cell.borrow();
                 let Some(app) = b.as_ref() else { return };
-                let enabled = app.chars.len() > 1;
                 let ja = app.lang == "ja";
                 unsafe {
-                    // Tag 1 is set on the Remove item in make_status_item.
-                    let item: Option<&NSMenuItem> = msg_send![menu, itemWithTag: 1_isize];
-                    if let Some(item) = item {
-                        let (): () = msg_send![item, setEnabled: enabled];
+                    let visible = app.vivarium.as_ref().is_some_and(|v| v.cfg.enabled);
+                    if let Some(item) = menu.itemWithTag(20) { item.setState(visible as isize); }
+                    if let Some(item) = menu.itemWithTag(22) { item.setEnabled(visible); }
+                    if let Some(item) = menu.itemWithTag(701) {
+                        item.setTitle(&NSString::from_str(&crate::update::title(ja)));
+                        item.setEnabled(crate::update::idle());
                     }
-
+                    if let Some(item) = menu.itemWithTag(702) {
+                        item.setState(crate::update::automatic() as isize);
+                    }
                     // Tags 10 (location) and 11 (weather) are the info items.
                     let loc_item: Option<&NSMenuItem> = msg_send![menu, itemWithTag: 10_isize];
                     if let Some(item) = loc_item {
@@ -1023,63 +2472,12 @@ define_class!(
             });
         }
 
-        /// Spawn one additional bearded dragon.
-        #[unsafe(method(addBeardedDragon:))]
-        fn add_bearded_dragon(&self, _sender: &AnyObject) {
-            let mt = self.mtm();
+        #[unsafe(method(addMenuPet:))]
+        fn add_menu_pet(&self, sender: &NSMenuItem) {
             APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
-                    width: 1280.0, height: 800.0, dock_height: 0.0, menu_bar_height: 24.0,
-                });
-                let spawn = next_pet(app, "bearded_dragon");
-                let assets = assets_for_species("bearded_dragon", &app.bd_assets, app.sprite_size, spawn.coat);
-                let config = app.bd_config.clone();
-                let mut ch = spawn_char(assets, config, &si, mt, false, "bearded_dragon");
-                ch.pet_name = spawn.name;
-                ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                app.chars.push(ch);
-            });
-        }
-
-        /// Spawn one additional pond turtle.
-        #[unsafe(method(addPondTurtle:))]
-        fn add_pond_turtle(&self, _sender: &AnyObject) {
-            let mt = self.mtm();
-            APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
-                    width: 1280.0, height: 800.0, dock_height: 0.0, menu_bar_height: 24.0,
-                });
-                let spawn = next_pet(app, "pond_turtle");
-                let assets = assets_for_species("pond_turtle", &app.pt_assets, app.sprite_size, spawn.coat);
-                let config = app.pt_config.clone();
-                let mut ch = spawn_char(assets, config, &si, mt, false, "pond_turtle");
-                ch.pet_name = spawn.name;
-                ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                app.chars.push(ch);
-            });
-        }
-
-        /// Spawn one additional leopard gecko.
-        #[unsafe(method(addLeopardGecko:))]
-        fn add_leopard_gecko(&self, _sender: &AnyObject) {
-            let mt = self.mtm();
-            APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
-                    width: 1280.0, height: 800.0, dock_height: 0.0, menu_bar_height: 24.0,
-                });
-                let assets = Rc::clone(&app.lg_assets);
-                let config = app.lg_config.clone();
-                let spawn = next_pet(app, "leopard_gecko");
-                let mut ch = spawn_char(assets, config, &si, mt, false, spawn.species);
-                ch.pet_name = spawn.name;
-                ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
-                app.chars.push(ch);
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    pet_menu::add(app, sender.tag(), self.mtm());
+                }
             });
         }
 
@@ -1091,58 +2489,117 @@ define_class!(
             if flags.contains(NSEventModifierFlags::Option) {
                 crate::user_config::open_in_editor();
             } else {
-                crate::user_config::launch_settings_ui();
+                APP.with(|cell| {
+                    if let Some(app) = cell.borrow_mut().as_mut() {
+                        app.sync.open_settings(&app.lang);
+                    }
+                });
             }
         }
 
-        /// Remove the most recently added character (minimum 1 remains).
-        #[unsafe(method(removeCharacter:))]
-        fn remove_character(&self, _sender: &AnyObject) {
+        #[unsafe(method(editVivarium:))]
+        fn edit_vivarium(&self, _sender: &AnyObject) {
             APP.with(|cell| {
-                let mut b = cell.borrow_mut();
-                let Some(app) = b.as_mut() else { return };
-                if app.chars.len() > 1 {
-                    unsafe { app.chars.last().unwrap().panel.orderOut(None) };
-                    app.chars.pop();
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    editor::open(app, self.mtm());
                 }
             });
         }
 
-        /// Called by "Remove This Character…" debug menu item.
-        /// Shows an NSAlert for confirmation before removing the specific character.
-        #[unsafe(method(debugRemoveSelect:))]
-        fn debug_remove_select(&self, _sender: &NSMenuItem) {
-            let char_idx = APP.with(|cell| {
-                cell.borrow().as_ref().map(|a| a.debug_menu_char)
-            });
-            let Some(idx) = char_idx else { return };
+        #[unsafe(method(checkUpdate:))]
+        fn check_update(&self, _sender: &AnyObject) {
+            crate::update::action(false, update_ja());
+        }
 
-            let mt = unsafe { MainThreadMarker::new_unchecked() };
-            let confirmed = unsafe {
-                let alert = NSAlert::init(NSAlert::alloc(mt));
-                let ja = APP.with(|cell| cell.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                let (): () = msg_send![&*alert, setMessageText:
-                    &*NSString::from_str(if ja { "このキャラクターを削除しますか？" } else { "Remove this character?" })];
-                let (): () = msg_send![&*alert, setInformativeText:
-                    &*NSString::from_str(if ja { "デスクトップから削除されます。" } else { "The character will be removed from the desktop." })];
-                let (): () = msg_send![&*alert,
-                    addButtonWithTitle: &*NSString::from_str(if ja { "削除" } else { "Remove" })];
-                let (): () = msg_send![&*alert,
-                    addButtonWithTitle: &*NSString::from_str(if ja { "キャンセル" } else { "Cancel" })];
-                let response: isize = msg_send![&*alert, runModal];
-                response == 1000 // NSAlertFirstButtonReturn
-            };
+        #[unsafe(method(toggleUpdate:))]
+        fn toggle_update(&self, _sender: &AnyObject) {
+            crate::update::action(true, update_ja());
+        }
 
-            if confirmed {
-                APP.with(|cell| {
-                    let mut b = cell.borrow_mut();
-                    let Some(app) = b.as_mut() else { return };
-                    if app.chars.len() > 1 && idx < app.chars.len() {
-                        unsafe { app.chars[idx].panel.orderOut(None) };
-                        app.chars.remove(idx);
+        #[unsafe(method(openSyncStatus:))]
+        fn open_sync_status(&self, _sender: &AnyObject) {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    if let Err(e) = app.sync.open(&app.lang) {
+                        eprintln!("Cannot open Sync Status: {e}");
                     }
+                }
+            });
+        }
+
+        #[unsafe(method(openCageLibrary:))]
+        fn open_library(&self, _sender: &AnyObject) {
+            APP.with(|cell| {
+                let mut state = cell.borrow_mut();
+                if let Some(app) = state.as_mut() {
+                    if let Err(e) = app.library.open(&app.lang) {
+                        eprintln!("Cannot open cage library: {e}");
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(toggleCage:))]
+        fn toggle_cage(&self, _sender: &AnyObject) {
+            APP.with(|cell| {
+                let mut state = cell.borrow_mut();
+                let Some(app) = state.as_mut() else { return };
+                end_vivi_interact(app, true);
+                cancel_transfer(app);
+                if let Some(v) = app.vivarium.as_mut() {
+                    v.cfg.enabled = !v.cfg.enabled;
+                    unsafe {
+                        if v.cfg.enabled { v.panel.orderFront(None); }
+                        else { v.panel.orderOut(None); }
+                    }
+                    v.dirty = true;
+                }
+            });
+        }
+
+        #[unsafe(method(putInVivarium:))]
+        fn put_in_vivarium(&self, _sender: &AnyObject) {
+            APP.with(|cell| {
+                let mut b = cell.borrow_mut();
+                let Some(app) = b.as_mut() else { return };
+                put_in_cage(app, None);
+            });
+        }
+
+        #[unsafe(method(letOutVivarium:))]
+        fn let_out_vivarium(&self, _sender: &AnyObject) {
+            let mt = self.mtm();
+            APP.with(|cell| {
+                let mut b = cell.borrow_mut();
+                let Some(app) = b.as_mut() else { return };
+                let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
+                    width: 1280.0, height: 800.0, dock_height: 0.0, menu_bar_height: 24.0,
                 });
-            }
+                let_all_out(app, &si);
+            });
+        }
+
+        #[unsafe(method(enterMenuPet:))]
+        fn enter_menu_pet(&self, sender: &NSMenuItem) {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    pet_menu::move_one(app, sender.tag() as usize, false, self.mtm());
+                }
+            });
+        }
+
+        #[unsafe(method(releaseMenuPet:))]
+        fn release_menu_pet(&self, sender: &NSMenuItem) {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    pet_menu::move_one(app, sender.tag() as usize, true, self.mtm());
+                }
+            });
+        }
+
+        #[unsafe(method(removeMenuPet:))]
+        fn remove_menu_pet(&self, sender: &NSMenuItem) {
+            pet_menu::remove(sender.tag() as usize, self.mtm());
         }
 
         /// Called by debug context-menu items; `sender.tag()` indexes into
@@ -1154,9 +2611,9 @@ define_class!(
                 let Some(app) = b.as_mut() else { return };
                 let tag: isize = unsafe { msg_send![sender, tag] };
                 let idx = tag as usize;
-                let char_idx = app.debug_menu_char;
+                let id = app.debug_menu_char;
                 if let Some(target) = app.debug_menu_targets.get(idx) {
-                    if let Some(ch) = app.chars.get_mut(char_idx) {
+                    if let Some(ch) = app.chars.iter_mut().find(|ch| ch.menu_id == id) {
                         ch.debug_trigger =
                             Some((target.clone(), crate::debug_menu::COUNTDOWN_SECS));
                     }
@@ -1196,43 +2653,48 @@ fn update_hover_alpha(panel: &NSPanel, config: &crate::config::Config, dragging:
     }
 }
 
-/// Apply or clear a snap-zone highlight on the character's image view.
-///
-/// Uses `CIColorControls` (brightness boost) via `NSView.contentFilters`
-/// so the effect respects the sprite's alpha channel and follows the
-/// sprite shape rather than the rectangular bounding box.
-fn set_snap_highlight(image_view: &NSImageView, active: bool) {
-    unsafe {
-        if active {
-            // Layer-backing is required for contentFilters to take effect.
-            let _: () = msg_send![image_view, setWantsLayer: true];
-
-            let Some(ci_class) = objc2::runtime::AnyClass::get(c"CIFilter") else { return };
-            let filter_name = NSString::from_str("CIColorControls");
-            let filter: *mut AnyObject = msg_send![ci_class, filterWithName: &*filter_name];
-            if filter.is_null() { return; }
-            let _: () = msg_send![filter, setDefaults];
-            let key = NSString::from_str("inputBrightness");
-            let val = objc2_foundation::NSNumber::new_f64(0.4);
-            let _: () = msg_send![filter, setValue: &*val forKey: &*key];
-
-            let Some(arr_class) = objc2::runtime::AnyClass::get(c"NSArray") else { return };
-            let arr: *mut AnyObject = msg_send![arr_class, arrayWithObject: filter];
-            let _: () = msg_send![image_view, setContentFilters: arr];
-        } else {
-            let Some(arr_class) = objc2::runtime::AnyClass::get(c"NSArray") else { return };
-            let empty: *mut AnyObject = msg_send![arr_class, array];
-            let _: () = msg_send![image_view, setContentFilters: empty];
-        }
-    }
-}
-
 // ---- ⌘+drag event monitors ----
 
 /// Register global + local monitors for ⌘-drag and hit-testing.
 /// Returns the monitor handles that must be kept alive.
 fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     let mut monitors = Vec::new();
+    let delete = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        if unsafe { event.as_ref().keyCode() } == 53
+            && APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut a| {
+                        a.as_mut().map(|app| {
+                            if app.vivarium.as_ref().is_some_and(|v| v.interact.is_some()) {
+                                end_vivi_interact(app, true);
+                                true
+                            } else {
+                                cancel_transfer(app)
+                            }
+                        })
+                    })
+                    .unwrap_or(false)
+            })
+        {
+            return std::ptr::null_mut();
+        }
+        if matches!(unsafe { event.as_ref().keyCode() }, 51 | 117)
+            && APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .is_some_and(|mut a| a.as_mut().is_some_and(editor::delete_focused))
+            })
+        {
+            return std::ptr::null_mut();
+        }
+        event.as_ptr()
+    });
+    if let Some(m) = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &*delete)
+    } {
+        monitors.push(m);
+    }
 
     // Global monitors still run when the panel is click-through (⌘ not yet
     // applied, or the pointer raced ahead of FlagsChanged). Once a panel
@@ -1244,12 +2706,11 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
         if !flags.contains(NSEventModifierFlags::Command) {
             return;
         }
-        let option = flags.contains(NSEventModifierFlags::Option);
         let mouse_ns = unsafe { NSEvent::mouseLocation() };
         APP.with(|cell| {
             let mut b = cell.borrow_mut();
             let Some(app) = b.as_mut() else { return };
-            handle_cmd_left_down(app, mouse_ns, option);
+            handle_cmd_left_down(app, mouse_ns);
         });
     });
     if let Some(m) = unsafe {
@@ -1288,16 +2749,24 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     }
 
     let blk_local_down = block2::RcBlock::new(move |ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let click=unsafe{ev.as_ref().windowNumber()};
+        if APP.with(|cell|cell.try_borrow_mut().ok().and_then(|mut b|{
+            let app=b.as_mut()?;
+            if click!=app.vivarium.as_ref()?.panel.windowNumber(){return Some(false)}
+            let event=unsafe{ev.as_ref()};
+            let frame=app.vivarium.as_ref()?.panel.frame();
+            let local=event.locationInWindow();
+            Some(editor::down(app,NSPoint::new(frame.origin.x+local.x,frame.origin.y+local.y)))
+        }).unwrap_or(false)){return ev.as_ptr()}
         let flags = unsafe { ev.as_ref().modifierFlags() };
         if !flags.contains(NSEventModifierFlags::Command) {
             return ev.as_ptr();
         }
-        let option = flags.contains(NSEventModifierFlags::Option);
         let mouse_ns = unsafe { NSEvent::mouseLocation() };
         APP.with(|cell| {
             let mut b = cell.borrow_mut();
             if let Some(app) = b.as_mut() {
-                handle_cmd_left_down(app, mouse_ns, option);
+                handle_cmd_left_down(app, mouse_ns);
             }
         });
         // Do not consume mouse-down: the panel must become the tracking window
@@ -1312,7 +2781,10 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     }
 
     let blk_local_drag = block2::RcBlock::new(move |ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
-        let mouse_ns = unsafe { NSEvent::mouseLocation() };
+        let event=unsafe{ev.as_ref()};
+        let local=event.locationInWindow();
+        let mouse_ns=event.window(MainThreadMarker::new().unwrap()).map_or_else(
+            || unsafe{NSEvent::mouseLocation()},|w|w.convertPointToScreen(local));
         let handled = APP.with(|cell| {
             let Ok(mut b) = cell.try_borrow_mut() else { return false };
             b.as_mut().is_some_and(|app| handle_left_dragged(app, mouse_ns))
@@ -1338,7 +2810,7 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
         monitors.push(m);
     }
 
-    // RightMouseDown (local monitor) — captures right-clicks on our panels when ⌥⌘ is held.
+    // Command opens the pet or glass menu. Option+Command opens the debugger.
     //
     // Using a LOCAL monitor (not global) is essential: local monitors can return nil to
     // consume the event, preventing it from reaching the underlying app (Finder/Desktop).
@@ -1347,6 +2819,19 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
     let mask_rdown = NSEventMask::RightMouseDown;
     let blk_rdown = block2::RcBlock::new(move |_ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let flags = unsafe { _ev.as_ref().modifierFlags() };
+        if flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Option) {
+            let event = unsafe { _ev.as_ref() };
+            let menu = APP.with(|cell| {
+                let mut state = cell.try_borrow_mut().ok()?;
+                let app = state.as_mut()?;
+                update_cmd_hit_participation(app);
+                pet_menu::context(app, event.windowNumber())
+            });
+            if let Some((menu, view)) = menu {
+                unsafe { NSMenu::popUpContextMenu_withEvent_forView(&menu, event, &view); }
+                return std::ptr::null_mut();
+            }
+        }
         if !flags.contains(NSEventModifierFlags::Option)
             || !flags.contains(NSEventModifierFlags::Command)
         {
@@ -1359,22 +2844,15 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
             header: String,
             outing_str: String,
             target_labels: Vec<String>,
-            can_remove: bool,
         }
-        let result = APP.with(|cell| -> Option<(usize, MenuInfo)> {
+        let result = APP.with(|cell| -> Option<MenuInfo> {
             let mut b = cell.borrow_mut();
             let app = b.as_mut()?;
 
-            // Hit-test all character panels.
-            let idx = app.chars.iter().position(|ch| {
-                let frame = unsafe { ch.panel.frame() };
-                mouse_ns.x >= frame.origin.x
-                    && mouse_ns.x < frame.origin.x + frame.size.width
-                    && mouse_ns.y >= frame.origin.y
-                    && mouse_ns.y < frame.origin.y + frame.size.height
+            let window = unsafe { _ev.as_ref().windowNumber() };
+            let ch = app.chars.iter().find(|ch| {
+                ch.panel.windowNumber() == window && pet_pixel_at(ch, mouse_ns)
             })?;
-
-            let ch = &app.chars[idx];
             let cfg = ch.config.lock().unwrap().current.clone();
 
             let surface_str = crate::debug_menu::surface_name(&ch.surface);
@@ -1400,13 +2878,13 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
 
             let labels: Vec<String> = targets.iter().map(|t| t.label.clone()).collect();
             // Store target states for dispatching via debugTriggerSelect:.
-            app.debug_menu_char    = idx;
+            app.debug_menu_char = ch.menu_id;
             app.debug_menu_targets = targets.into_iter().map(|t| t.state).collect();
 
-            Some((idx, MenuInfo { header, outing_str, target_labels: labels, can_remove: app.chars.len() > 1 }))
+            Some(MenuInfo { header, outing_str, target_labels: labels })
         });
 
-        let Some((_idx, info)) = result else {
+        let Some(info) = result else {
             return _ev.as_ptr(); // no matching panel — pass through
         };
 
@@ -1458,22 +2936,6 @@ fn setup_drag_monitors() -> Vec<Retained<AnyObject>> {
                 let (): () = msg_send![&*item, setTag: i as isize];
                 let (): () = msg_send![&*item, setTarget: handler];
                 menu.addItem(&item);
-            }
-
-            // Separator + destructive Remove item (only when more than one character).
-            if info.can_remove {
-                menu.addItem(&NSMenuItem::separatorItem(mt));
-                let rm = NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mt),
-                    &NSString::from_str({
-                        let ja = APP.with(|c| c.borrow().as_ref().map(|a| a.lang == "ja").unwrap_or(false));
-                        if ja { "このキャラクターを削除…" } else { "Remove This Character\u{2026}" }
-                    }),
-                    Some(objc2::sel!(debugRemoveSelect:)),
-                    &NSString::from_str(""),
-                );
-                let (): () = msg_send![&*rm, setTarget: handler];
-                menu.addItem(&rm);
             }
 
             // Show at NS screen coordinates (nil inView → screen coords).
@@ -1763,10 +3225,10 @@ fn tick_char(
                 let was_resting = aq.resting;
                 if aq.resting {
                     let wake_p = (cfg.water.wake_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(wake_p) { aq.resting = false; }
+                    if rng.random_bool(wake_p) { aq.resting = false; }
                 } else if *y_local > win.h - cfg.water.thigmotaxis_margin {
                     let rest_p = (cfg.water.rest_prob_per_sec * dt).clamp(0.0, 1.0);
-                    if rng.gen_bool(rest_p) { aq.resting = true; }
+                    if rng.random_bool(rest_p) { aq.resting = true; }
                 }
                 // Flip animation state when rest/swim mode changes.
                 if was_resting != aq.resting {
@@ -1786,7 +3248,7 @@ fn tick_char(
                         let exit_prob = (cfg.water.exit_prob_per_sec * (1.0 - wa) * dt).clamp(0.0, 1.0);
                         let side = if xl < win.w / 2.0 { Side::Left } else { Side::Right };
                         let corner_x = match side { Side::Left => 0.0, Side::Right => win.w };
-                        if (xl - corner_x).abs() < sprite_size && rng.gen_bool(exit_prob) {
+                        if (xl - corner_x).abs() < sprite_size && rng.random_bool(exit_prob) {
                             ch.surface = Surface::WindowUpperCorner { win_id: eid, side };
                             ch.aquatic = None;
                             ch.anim_state = State::CornerTransitionFront {
@@ -1849,7 +3311,11 @@ fn tick_char(
         let stand_anchor = ch.assets.anchor("s-stand").unwrap_or(Anchor { x: 0.0, y: 0.0 });
         ch.char_pos    = (li.foot_x - jump_size.0 / 2.0, li.surface_y - stand_size.1 + stand_anchor.y);
         ch.surface     = li.new_surface;
-        ch.anim_state  = new_anim;
+        ch.anim_state = if std::mem::take(&mut ch.pending_drop) {
+            ch.behavior_engine.state_after_drop(new_anim)
+        } else {
+            new_anim
+        };
     }
 
     // Compute surface_progress, at_edge, jump_target.
@@ -1956,16 +3422,11 @@ fn tick_char(
         }
     });
 
+    ch.show_pose(&sr.name, sr.mirror);
     let prev = ch.last_rendered.as_ref();
-
-    // Sprite: only swap when name or mirror changed.
-    if prev.map_or(true, |p| p.sprite_name != sr.name || p.mirror != sr.mirror) {
-        swap_sprite(&ch.image_view, &ch.panel, &ch.assets, &sr.name, sr.mirror, &mut ch.last_panel_sz);
-    }
-
     // Position: only move when origin or vertical-offset changed.
     if prev.map_or(true, |p| p.origin != (origin.x, origin.y) || p.y_offset != y_offset) {
-        unsafe { ch.panel.setFrameOrigin(NSPoint::new(origin.x, origin.y + y_offset)) };
+        ch.set_sprite_origin(origin.x, origin.y + y_offset);
     }
 
     // Record the rendered position so surface-lost and jump-launch code can
@@ -2023,7 +3484,7 @@ fn tick_char(
     });
 
     // Hover alpha.
-    update_hover_alpha(&ch.panel, cfg, false);
+    update_hover_alpha(&ch.panel, cfg, ch.light != DragLight::Off);
 }
 
 // ---- Debug countdown status item ----
@@ -2031,6 +3492,27 @@ fn tick_char(
 /// Update the status-item icon to reflect an active debug countdown.
 /// Shows numbered SF Symbols (3.circle.fill / 2 / 1) while counting down,
 /// then restores the default lizard icon when done.
+#[allow(deprecated)]
+fn update_badge(img: &NSImage) -> Retained<NSImage> {
+    unsafe {
+        let out = NSImage::initWithSize(NSImage::alloc(), NSSize::new(21., 19.));
+        out.lockFocus();
+        let draw = |part: &NSImage, x, y, w, h| {
+            part.drawInRect_fromRect_operation_fraction(
+                NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
+                NSRect::new(NSPoint::ZERO, part.size()),
+                objc2_app_kit::NSCompositingOperation::SourceOver, 1.,
+            );
+        };
+        draw(img, 0., 1., 16., 12.);
+        if let Some(arrow) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str("arrow.up.circle.fill"), None,
+        ) { draw(&arrow, 12., 10., 9., 9.); }
+        out.unlockFocus();
+        out
+    }
+}
+
 fn update_status_countdown(
     item: &objc2_app_kit::NSStatusItem,
     remaining: Option<f64>,
@@ -2042,14 +3524,21 @@ fn update_status_countdown(
         Some(n) if n > 2 => "3.circle.fill",
         _                => "lizard.fill",
     };
+    let badge = crate::update::enabled() && crate::update::available();
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(&'static str, bool)>> = const { std::cell::Cell::new(None) };
+    }
+    if LAST.get() == Some((sym, badge)) { return; }
     unsafe {
         let Some(btn) = item.button(mt) else { return };
         if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str(sym),
             None,
         ) {
-            img.setTemplate(true);
-            btn.setImage(Some(&img));
+            let icon = if badge { update_badge(&img) } else { img };
+            icon.setTemplate(true);
+            btn.setImage(Some(&icon));
+            LAST.set(Some((sym, badge)));
         }
     }
 }
@@ -2079,7 +3568,16 @@ fn perform_settings_restart(mt: MainThreadMarker) {
     }
 }
 
+fn update_ja() -> bool {
+    APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"))
+}
+
 fn tick() {
+    if crate::update::enabled() {
+        crate::update::tick(update_ja(), || APP.with_borrow_mut(|s| {
+            s.as_mut().is_none_or(|a| a.editor.is_some() || a.library.running() || a.sync.update_blocked())
+        }));
+    }
     let mt = unsafe { MainThreadMarker::new_unchecked() };
     if crate::user_config::take_restart_request() {
         perform_settings_restart(mt);
@@ -2113,13 +3611,22 @@ fn tick() {
                 .map(|ch| ch.config.lock().unwrap().current.jump.climb_attract_dist)
                 .unwrap_or(600.0);
             app.win_cache.ticks_until_refresh =
-                next_refresh_interval(&app.chars, &app.win_cache.wins, attract_dist);
+                next_refresh_interval(
+                    app.chars.iter().filter(|ch| ch.affiliation == Affiliation::Desktop)
+                        .map(|ch| (&ch.anim_state, &ch.surface)),
+                    &app.win_cache.wins,
+                    attract_dist,
+                    5,
+                );
         } else {
             app.win_cache.ticks_until_refresh -= 1;
             // Per-tick host-window update: refresh the cached entry for each
             // character's host window so rendering tracks window movement within
             // the high-frequency interval.
             for i in 0..app.chars.len() {
+                if app.chars[i].affiliation == Affiliation::Vivarium {
+                    continue;
+                }
                 if let Some(host_id) = surface_host_win_id(&app.chars[i].surface) {
                     match macos_wm::host_win_info(host_id) {
                         Some(fresh) => {
@@ -2154,6 +3661,15 @@ fn tick() {
                 }
             }
             let cfg = ch.effective_config.clone();
+            if ch.affiliation == Affiliation::Vivarium
+                || app
+                    .vivarium
+                    .as_ref()
+                    .and_then(|v| v.transfer)
+                    .is_some_and(|t| t.moved && t.id == ch.resident_id())
+            {
+                continue;
+            }
             tick_char(ch, &cfg, &si, wins, mt, app.sprite_size);
         }
 
@@ -2252,13 +3768,16 @@ fn tick() {
             // Check for new speech lines.
             let weather_info = app.weather.get();
             for i in 0..app.chars.len() {
+                if app.chars[i].affiliation == Affiliation::Vivarium {
+                    continue;
+                }
                 let state = app.chars[i].anim_state.clone();
                 if let Some(line) = app.chars[i].speech_engine.tick(&state, lock, weather_info.as_ref()) {
                     app.speech_lock_remaining = lock_sec;
 
                     // Show bubble.
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
-                        let char_frame = unsafe { app.chars[i].panel.frame() };
+                        let char_frame = app.chars[i].sprite_frame();
                         let existing   = app.chars[i].bubble_panel.as_ref();
                         let panel = show_bubble(existing, &bs.text, font_sz, char_frame, &si, mt);
                         app.chars[i].bubble_panel = Some(panel);
@@ -2314,7 +3833,7 @@ fn tick() {
         for ch in &app.chars {
             if ch.bubble_state.is_none() { continue; }
             if let Some(bp) = &ch.bubble_panel {
-                let char_frame = unsafe { ch.panel.frame() };
+                let char_frame = ch.sprite_frame();
                 let est_h = 60.0 + BUBBLE_TAIL_H;
                 let tail_at_bottom = char_frame.origin.y + char_frame.size.height
                     + est_h + BUBBLE_MARGIN < si.height;
@@ -2339,9 +3858,34 @@ fn tick() {
             }
         }
 
-        // ⌘ over a mate (or an in-progress ⌘-drag) makes that panel
+        // A release may be delivered to another app after a tracking session
+        // is interrupted. Finish the captured gesture on the next normal tick.
+        let captured = app.chars.iter().any(|ch| ch.drag_offset.is_some())
+            || app
+                .vivarium
+                .as_ref()
+                .is_some_and(|v| v.interact.is_some() || v.residents.captured().is_some());
+        if captured
+            && macos_wm::escape_pressed()
+            && app
+                .vivarium
+                .as_ref()
+                .is_some_and(|v| v.transfer.is_some() || v.interact.is_some())
+        {
+            end_vivi_interact(app, true);
+            cancel_transfer(app);
+        } else if captured && unsafe { NSEvent::pressedMouseButtons() } & 1 == 0 {
+            handle_left_up(app);
+        }
+        // ⌘ over a mate / cage (or an in-progress ⌘-drag) makes that panel
         // accept events so Finder never sees the click. Without ⌘, click-through.
         update_cmd_hit_participation(app);
+
+        let dt = 1.0 / app.tick_rate.max(1) as f64;
+        if app.editor.is_none() {
+            tick_vivarium_chars(app, dt);
+        }
+        present_vivarium(app);
     });
 }
 
@@ -2386,7 +3930,7 @@ pub fn run() {
         // Demo mode: one bearded dragon with deterministic scripted behavior.
         vec![spawn_char(Rc::clone(&bd_assets), bd_config.clone(), &si, mt, true, "bearded_dragon")]
     } else {
-        user_cfg.startup_spawns().into_iter().map(|spawn| {
+        user_cfg.keyed_startup_spawns().into_iter().map(|(key, spawn)| {
             let (assets, config) = match spawn.species {
                 "pond_turtle" => (
                     assets_for_species("pond_turtle", &pt_assets, pt_display_w, spawn.coat),
@@ -2399,6 +3943,7 @@ pub fn run() {
                 ),
             };
             let mut ch = spawn_char(assets, config, &si, mt, false, spawn.species);
+            ch.startup_key = Some(key);
             ch.pet_name = spawn.name;
             ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
             ch
@@ -2406,6 +3951,53 @@ pub fn run() {
     };
 
     let weather_handle = crate::weather::spawn(&user_cfg.weather);
+
+    let mut vivi_cfg = user_cfg.vivarium.clone();
+    vivi_cfg.clamp();
+    if let Some(screen) = NSScreen::mainScreen(mt) {
+        vivi_cfg.backing_scale = screen.backingScaleFactor().max(1.0);
+    }
+    let vivi_layout = vivarium::library::Library::load_active(&mut vivi_cfg).unwrap_or_else(|e| {
+        eprintln!("Cannot load saved cage: {e}");
+        vivarium::LayoutLoader::load(vivi_cfg.habitat)
+    });
+    let vivarium = {
+        let (panel, image_view) = make_vivarium_panel(mt, &vivi_cfg, &si);
+        if vivi_cfg.enabled {
+            unsafe { panel.orderFront(None) };
+        }
+        Some(VivariumWindow {
+            temporary_normal: false,
+            shell_hit: Default::default(),
+            transfer: None,
+            drag_start: NSPoint::new(0., 0.),
+            residents: ResidentDrag::default(),
+            resident_dirty: false,
+            resident_pointer: None,
+            panel,
+            image_view,
+            cfg: vivi_cfg,
+            dirty: true,
+            cage_img: None,
+            cage_size: (0, 0),
+            layer_back: None,
+            layer_glass: None,
+            layer_shelter: None,
+            layer_prop_front: None,
+            layers_look: None,
+            layers_layout: None,
+            last_water_frame: 0,
+            hover: Default::default(),
+            last_blit: Vec::new(),
+            backdrop_blur: None,
+            cycle: Default::default(),
+            interact: None,
+            preview_size: None,
+            light: DragLight::Off,
+            drawn_light: DragLight::Off,
+            drag_moved: false,
+        })
+    };
 
     // Register ⌘+drag event monitors.
     let event_monitors = setup_drag_monitors();
@@ -2447,7 +4039,7 @@ pub fn run() {
             lang: lang,
             weather: weather_handle,
             weather_cfg: user_cfg.weather,
-            win_cache: WinListCache::new(),
+            win_cache: WinListCache::default(),
             tick_rate_ac: user_cfg.display.tick_rate_ac.max(1),
             tick_rate_battery: user_cfg.display.tick_rate_battery.max(1),
             tick_rate: if crate::power::on_ac_power() {
@@ -2456,7 +4048,38 @@ pub fn run() {
                 user_cfg.display.tick_rate_battery
             }.max(1),
             last_full_tick: Instant::now(),
+            vivarium,
+            vivi_look: vivarium::LookLoader::load(),
+            editor: None,
+            vivi_layout,
+            library: Default::default(),
+            sync: Default::default(),
         });
+    });
+
+    APP.with(|cell| {
+        if let Some(app) = cell.borrow_mut().as_mut() {
+            if user_cfg.vivarium.enabled {
+                put_in_cage(app, Some(&vivarium::startup::History::load()));
+            } else {
+                for ch in &app.chars {
+                    vivarium::startup::fallback(ch.startup_key.as_deref());
+                }
+            }
+            if std::env::args().any(|arg| arg == "--open-sync-status") {
+                if let Err(e) = app.sync.open(&app.lang) {
+                    eprintln!("Cannot open Sync Status: {e}");
+                }
+            }
+            if std::env::args().any(|arg| arg == "--open-cage-library") {
+                if let Err(e) = app.library.open(&app.lang) {
+                    eprintln!("Cannot open cage library: {e}");
+                }
+            }
+            if std::env::args().any(|arg| arg == "--edit-vivarium") {
+                editor::open(app, mt);
+            }
+        }
     });
 
     // IOKit notification: update tick_rate immediately when AC/battery changes.

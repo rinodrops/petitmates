@@ -85,7 +85,7 @@ Characters occasionally say something. A small speech bubble appears above them 
 | Platform | Requirement                                                 |
 | -------- | ----------------------------------------------------------- |
 | macOS    | macOS 13 Ventura or later (Apple Silicon or Intel)          |
-| Windows  | Windows 11, x86-64                                          |
+| Windows  | Windows 11, x86-64 / Arm64                                  |
 
 Screen Recording permission is **not** required. Characters navigate using public window geometry APIs only.
 
@@ -101,34 +101,32 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 ### Windows
 
-1. Download **`Petit-Mates-vX.X.X-windows-x86_64.zip`** from [Releases](https://github.com/rinodrops/petitmates/releases/latest).
-2. Extract the ZIP and keep **`Settings.exe`** next to **`Petit Mates.exe`**.
+1. Download the ZIP for your PC from [Releases](https://github.com/rinodrops/petitmates/releases/latest).
+   - **`Petit-Mates-vX.X.X-windows-x86_64.zip`** for Intel or AMD
+   - **`Petit-Mates-vX.X.X-windows-arm64.zip`** for Arm processors such as Snapdragon
+2. Extract the complete ZIP into a writable folder. Keep the launcher, **`Update.exe`**, **`.portable`**, and the **`current`** folder together. Settings is inside **`current`**.
 3. Run **`Petit Mates.exe`**. A system tray icon appears.
+
+## Software updates
+
+Release builds check for updates once a day. An arrow on the menu bar or tray icon means a newer version is available. Choose the version in the menu to review the changes. Only after you confirm will Petit Mates download, verify, replace the app and Settings, and restart. Close Settings and vivarium windows first. Profiles and saved vivariums stay in your application data folder.
+
+Use **Check for Updates…** to check manually. **Automatically Check for Updates** applies to this device only. Install the first version with this feature manually.
+
+[Release signing instructions for maintainers](docs/desktop-updates.md)
 
 ## Usage
 
 ### Menu Bar / System Tray
 
-<table>
-<tr>
-<td align="center">
-  <img src="docs/screenshots/menubar-macos.png" alt="macOS menu bar" width="260"><br>
-  <em>macOS menu bar</em>
-</td>
-<td align="center">
-  <img src="docs/screenshots/tray-windows.png" alt="Windows tray" width="260"><br>
-  <em>Windows system tray (right-click)</em>
-</td>
-</tr>
-</table>
-
-- **Settings…** — Edit display, characters, individual pets, speech, and weather. When Settings closes after saving changes, Petit Mates restarts to apply them. On Windows, choose **OK** to save and close.
+- **Settings…** — Edit display, characters, individual pets, speech, and weather. Most saved changes restart Petit Mates when Settings closes. Changing only Vivarium Zoom keeps all current pets in place. On Windows, choose **OK** to save and close.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
-- **Add / Remove character** — Spawn or dismiss each of the three characters independently.
+- **Pets** — Add a pet to Free Roam or move pets together.
+- **Vivarium** — Show or hide the vivarium for this session and open the Vivarium Library.
 - **About** — Version info.
 - **Quit** — Exit the app.
 
-### Moving Characters
+### Free Roam and Vivarium
 
 | Action           | macOS    | Windows     |
 | ---------------- | -------- | ----------- |
@@ -136,13 +134,89 @@ Screen Recording permission is **not** required. Characters navigate using publi
 
 Drop anywhere — onto a window edge, a wall, or the desktop floor — and the character will land and continue from there. The left and right edges of a window accept a drop with the same ⌘ + drag (Ctrl + drag on Windows).
 
-### Mouse Hover
+### Pet and glass controls
 
 Move your cursor over a character and it fades to 25% opacity, letting you interact with whatever is behind it.
+
+Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the vivarium. A white outline identifies the pet. As you drag, the outline turns cyan and a ring appears under the pet’s feet. On macOS, the pointer may stay an arrow while another app is active. Drag through the glass to move that pet between Free Roam and the vivarium. A marker inside the vivarium shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The vivarium stays open when its last pet leaves.
+
+Hold **⌘** or **Ctrl** over the glass to see the local date and time and choose **Auto**, **Day**, or **Night**. Auto turns the lamps on at 07:00 local time and off at 18:00. Choosing Day or Night overrides the light cycle until you select Auto, switch vivariums, or restart. The clock always shows local time. To show only the controls, enable **Settings → Display → Hide the date and time on the glass**.
+
+At night, bearded dragons and pond turtles mostly sleep, occasionally shifting position. A submerged turtle still comes up for air. Leopard geckos explore longer at night. Even during the day, they leave the shelter through its entrance and spend time outside between naps.
+
+At the normal window level, **⌘ + click** or **Ctrl + click** exposed glass to bring the vivarium forward without moving it. Select another window to bring that window back to the front.
+
+On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level vivarium to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse.
+
+**⌘ + right-click** the outlined pet (**Ctrl + right-click** on Windows). Check the name or species at the top, then choose **Move to Vivarium** or **Return to Free Roam**. **Remove This Character…** asks for confirmation and removes that pet for this session. It keeps the profile and startup settings. You cannot remove the last pet.
+
+<table>
+<tr>
+<td align="center">
+  <img src="docs/screenshots/pet-menu-macos.png" alt="macOS pet menu" height="90"><br>
+  <em>macOS pet menu</em>
+</td>
+<td align="center">
+  <img src="docs/screenshots/pet-menu-windows.png" alt="Windows pet menu" height="90"><br>
+  <em>Windows pet menu</em>
+</td>
+</tr>
+</table>
+
+Use the same shortcut on exposed glass to open the **Pets** and **Vivarium** menus. Adding a pet from the glass places it inside. Adding one from the menu bar or system tray starts it in Free Roam.
+
+**Pets → Move All to Vivarium** moves each pet that has a suitable foothold. Even a leopard gecko can join the pond habitat if it has dry land. A hidden vivarium appears for this session when a pet moves in. **Return All to Free Roam** leaves the empty vivarium open.
+
+### Vivarium Library
+
+Open **Vivarium → Vivarium Library…** from the menu bar or tray. Choose **New Vivarium**, select a starting layout, and enter a name, width and height. To save a variation, select an existing vivarium and choose **Copy selected layout** in the creation window. Use the width segments to filter the gallery. **Reorder** lets you drag cards or use Earlier and Later. Other sizes keep their places.
+
+Select a card and choose **Switch to This Vivarium**. Each resident is placed on a usable foothold in the new layout. Pets in Free Roam stay on the desktop. **Vivarium → Show Vivarium** controls visibility for this session. **Settings → Display → Show Vivarium at startup** sets the next launch preference.
+
+Enable **Settings → Display → Startup pet placement → Restore last placement** to remember whether each startup pet was in the vivarium or in Free Roam. Named pets keep their placement when renamed or reordered. Unnamed pets use numbered slots within their species. With this setting off, or for a new pet, placement follows the active habitat. A returning resident starts on a suitable foothold in the current layout. If the vivarium starts hidden or has no suitable foothold, the pet starts in Free Roam for that launch and keeps its remembered placement.
+
+### Editing a vivarium on macOS and Windows 11
+
+Choose **Vivarium → Edit Vivarium…** from the menu bar or system tray to pause the residents. Click a prop in the vivarium or choose it from **List** in the inspector. The selected prop gets a white outline. Use the list to select overlapping props. Drag the prop to move it, or use the inspector to flip it horizontally, rotate it, scale it (50–150%), or remove it.
+
+- **Add prop** opens the full catalog. Choose a prop from **All** or a category, then click inside the vivarium to place it. **Back** returns to your selection without losing edits.
+- In the pond, **Ground** lets you put the pool on the left or right and adjust the water level, sand thickness, and bank profile in centimeters. Props keep their horizontal positions when you switch sides.
+- Choose **Ground → Sand + ramp** in a 90 or 120 cm pond to join a sandy bank to a stone platform. Adjust both banks, the platform, and the water depth. The ramp keeps a horizontal run of 19.4 cm and leaves at least 12 cm of flat pool floor inside the glass. Choose **One bank** to return to the original shoreline.
+- **Environment** previews day or night lighting for this editing session only. **Backdrop** previews clear glass and five landscapes, including Australian open woodland, a Hubei rice-field pond, and Pakistani rocky scrub.
+
+Each drag or slider adjustment counts as one undo or redo step. **Apply** checks the routes for the current residents, saves the layout, and resumes the animals. If a turtle cannot surface and reach land or a bearded dragon lacks a connected dry path, the editor stays open so you can adjust the layout. **Cancel** or closing the panel restores the previous layout.
+
+In **Settings → Display → Vivarium Zoom**, drag the value or type a multiplier from 0.25× to 2× (25–200%). The default is 0.5× (50%). Zoom scales the glass, props, and residents together on this device. It preserves the saved dimensions, walking surfaces, and Free Roam pet size. Hiding the vivarium pauses its residents until you show it again.
+
+When the pointer rests over the vivarium in **normal** or **front**, the entire cage fades to 10% opacity. Clicks still reach the window behind it. Move the pointer away to restore the view, or hold **⌘** on macOS or **Ctrl** on Windows to restore it immediately. Editing and **desktop** keep full opacity. To turn off fading, enable **Settings → Display → Keep the vivarium fully visible on hover**.
+
+The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. White lines indicate which edges will move. Release to save or press Esc to cancel the resize.
+
+Place up to two basking lamps from **Add prop → Lighting**. Select a lamp and choose **Light** to adjust its horizontal position, suspension (0–9 cm), power (0–100 W), and beam angle (10–90°). Drag a ceiling lamp vertically to change its suspension. Set power to 0 W to turn it off. **Placement** contains the scale, rotation, flip, and removal controls. **Apply** saves each lamp separately.
+
+Turn on **Thermography** in **Light** or **Environment** to preview the combined effect on surfaces. The two readings follow the lamps from left to right. Click a reading to select its lamp. Night preview turns both lamps off. These illustrative temperatures are only for the editor and cannot predict real enclosure temperatures or safe equipment settings.
+
+A ceiling-mounted basking lamp lights the warm end. A linear UVB fixture mounts on the left wall. Bearded dragons warm up under the lamp and cool down in the stone hide. The 90 and 120 cm sand habitats also include driftwood and a basking slate. Pond turtles lift their nose to breathe in the shallows and climb the ramp for a short bask.
+
+In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount = "ceiling"` or `mount = "wall"` for a fixture. For a wall mount, `h_anchor` selects the side. Both mounts measure `y` down from the ceiling.
+
+### Sync vivariums and pet profiles between devices
+
+In **Settings → Sync**, enable sync and choose a dedicated local folder on each device. Use a file synchronization service such as Syncthing to replicate those folders. The first device starts with an empty folder. Select **Open Sync Status** in the Sync tab (also available from the menu bar or tray), review the preview, and confirm. Once the library reaches the second device, connect it the same way. You can match existing pets individually or keep same-name pets separate.
+
+**Settings → Sync** shows the connection, last successful sync, pending items, and conflicts. **Sync now** uses the saved connection. Incoming changes to pet profiles wait until Settings closes so your edits are preserved.
+
+Saved vivariums, layouts, named profiles, colors, and list order travel between devices. Each device keeps its selected vivarium, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current vivarium after its residents’ footholds have been checked. Switch to another vivarium before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
+
+### Moving pets on Windows 11
+
+Choose the pond in **Vivarium Library**, then use **Pets → Move All to Vivarium** to bring the turtle and dragon inside. **Pets → Return All to Free Roam** releases its residents.
 
 ### Individual Pets
 
 Open **Settings → Pets** to save named profiles and reorder them for each species. At startup and when you add a character, Petit Mates uses the first profile of that species that is available. Dismissing a pet makes its profile available again. When every named profile is already out, a bearded dragon or pond turtle uses a randomly chosen preset from the same palette.
+
+For a bearded dragon, choose **White Sand** for an ivory coat with sand markings and a hint of orange below the ear. This color is available by selection only.
 
 Choose **Original** to restore the artwork, or open **Custom…** to edit hue, saturation, and value and watch the preview. Pond turtles have separate shell and skin colors.
 
@@ -157,7 +231,7 @@ Open **Settings…** from the menu bar / system tray. The settings window edits 
 
 You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. **Close the settings window to restart Petit Mates** — settings load on the next launch.
 
-The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Menu **Add / Remove character** is runtime-only and does not change these startup counts (restart restores the saved values).
+The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Adding a pet from **Pets** or choosing **Remove This Character…** leaves startup counts unchanged.
 
 If you edit `user.toml` in a text editor (Option/Alt + menu), restart the app yourself to apply changes. Counts above 5 are clamped to 5 on load.
 
@@ -190,8 +264,21 @@ If no override file is present, built-in defaults derived from personality are u
 
 ## Release Notes
 
+### v2.0.0
+
+**Vivarium** brings a glass habitat to macOS and Windows 11 alongside Free Roam. Open **Vivarium → Vivarium Library…** and try **Pond and basking bank** to see a turtle surface for air while a bearded dragon explores the dry bank.
+
+- **Move pets.** Hold ⌘ on macOS or Ctrl on Windows and drag a pet through the glass. Right-click with the same key for that pet’s menu.
+- **Edit the habitat.** Place, turn, flip and scale props directly in the vivarium. Shape the banks, set the water level and pick a backdrop. Adjust two basking lamps and preview simulated surface temperatures.
+- **Watch the daily routine.** Hold ⌘ or Ctrl over the glass to see the clock and choose Auto, Day or Night. Leopard geckos explore longer after dark.
+- **Save layouts.** Create or copy vivariums, filter by width and reorder them. Switching layouts keeps pets inside or outside. Turn on **Restore last placement** to restore each startup pet’s location next time.
+- **Sync devices.** Share saved vivariums and named profiles through a synced folder. Each device keeps its own active vivarium and zoom (25–200%).
+- **Meet White Sand.** Choose this new coat for your bearded dragon in Settings.
+- **Desktop updates.** Windows 11 now has native Arm64 and x64 packages. Pets and speech bubbles follow the display scale across monitors. On both platforms, review available updates in the menu and confirm before downloading.
+
 ### v1.2.0
 
+- Windows speech bubbles follow the speaking pet's display scale. The text uses the font size set in Settings, and the bubble fits above or below the pet.
 - On Windows, placing a pet on a window edge or the desktop floor with Ctrl-drag now plays its configured `dropped` animation once before it settles, just as on macOS.
 
 ### v1.1.0

@@ -1,0 +1,6 @@
+name = "Mopani Stump"
+dest_w = 267
+dest_h = 132
+allow_back = true
+allow_front = false
+solid = true

@@ -5,15 +5,28 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: Build both Windows packages without signing macOS apps
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  PM_UPDATE_PUBLIC_KEY: ${{ vars.PM_UPDATE_PUBLIC_KEY }}
 
 jobs:
   macos:
+    if: ${{ !inputs.windows_only }}
     runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
         arch: [arm64, x86_64]
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       APPLE_DEVELOPER_CERTIFICATE_NAME: ${{ secrets.APPLE_DEVELOPER_CERTIFICATE_NAME }}
       APPLE_DEVELOPER_TEAM_ID: ${{ secrets.APPLE_DEVELOPER_TEAM_ID }}
       APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -27,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: rinodrops/settings
-          ref: c836b380533ef969306156a344cb7b869a26a6cb
+          ref: 00db3d539dff76664fa3110e1e4d73c702262a5f
           path: settings
 
       - uses: extractions/setup-just@v2
@@ -40,6 +53,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/dmgbuild-venv"
           "$RUNNER_TEMP/dmgbuild-venv/bin/python" -m pip install dmgbuild
+          "$RUNNER_TEMP/dmgbuild-venv/bin/python" -m pip install "cryptography>=42"
           echo "$RUNNER_TEMP/dmgbuild-venv/bin" >> "$GITHUB_PATH"
 
       - name: Import code signing certificate
@@ -72,9 +86,11 @@ jobs:
         # which makes notarytool return HTTP 401 (Invalid credentials).
         run: |
           trim() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
-          echo "APPLE_ID=$(trim "$APPLE_ID")" >> "$GITHUB_ENV"
-          echo "APPLE_DEVELOPER_TEAM_ID=$(trim "$APPLE_DEVELOPER_TEAM_ID")" >> "$GITHUB_ENV"
-          echo "APPLE_DEVELOPER_APP_PASSWORD=$(trim "$APPLE_DEVELOPER_APP_PASSWORD")" >> "$GITHUB_ENV"
+          {
+            echo "APPLE_ID=$(trim "$APPLE_ID")"
+            echo "APPLE_DEVELOPER_TEAM_ID=$(trim "$APPLE_DEVELOPER_TEAM_ID")"
+            echo "APPLE_DEVELOPER_APP_PASSWORD=$(trim "$APPLE_DEVELOPER_APP_PASSWORD")"
+          } >> "$GITHUB_ENV"
 
       - name: Validate notarization credentials
         run: |
@@ -84,18 +100,44 @@ jobs:
           test "${#APPLE_DEVELOPER_APP_PASSWORD}" -eq 19 || \
             { echo "APPLE_DEVELOPER_APP_PASSWORD must be 19 characters (got ${#APPLE_DEVELOPER_APP_PASSWORD}); use an app-specific password from appleid.apple.com" >&2; exit 1; }
 
+      - name: Use an isolated update key for manual macOS runs
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: petitmates
+        run: python3 scripts/desktop_update.py test-key
+
       - name: Build and notarize (${{ matrix.arch }})
         working-directory: petitmates
         run: just darwin-notarize-${{ matrix.arch }}
+
+      - name: Sign macOS update
+        working-directory: petitmates
+        run: just _darwin-update-${{ matrix.arch }}
+        env:
+          PM_UPDATE_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.PM_UPDATE_PRIVATE_KEY || env.PM_UPDATE_TEST_KEY }}
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
-          path: petitmates/dist/Petit-Mates-v*-darwin-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          path: |
+            petitmates/dist/Petit-Mates-v*-darwin-${{ matrix.arch }}.dmg
+            petitmates/dist/Petit-Mates-v*-darwin-${{ matrix.arch }}.zip
+            petitmates/dist/update-darwin-${{ matrix.arch }}.json
+            petitmates/dist/appcast-darwin-${{ matrix.arch }}.xml
 
   windows:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            target: x86_64-pc-windows-gnu
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,44 +147,80 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: rinodrops/settings
-          ref: c836b380533ef969306156a344cb7b869a26a6cb
+          ref: 00db3d539dff76664fa3110e1e4d73c702262a5f
           path: settings
 
-      - uses: extractions/setup-just@v2
+      - uses: extractions/setup-just@v4
+
+      - name: Expose Git Bash utilities to just
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source)
+          "$gitRoot\usr\bin" >> $env:GITHUB_PATH
 
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y mingw-w64 imagemagick
-
-      - name: Ensure magick command
-        run: |
-          if ! command -v magick >/dev/null; then
-            sudo ln -sf "$(command -v convert)" /usr/local/bin/magick
-          fi
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-gnu
+          targets: ${{ matrix.target }}
 
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-windows-${{ hashFiles('petitmates/Cargo.lock') }}
-          restore-keys: cargo-windows-
+          key: cargo-windows-${{ matrix.arch }}-${{ hashFiles('petitmates/Cargo.lock') }}
+          restore-keys: cargo-windows-${{ matrix.arch }}-
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install update tools
+        run: |
+          python -m pip install "cryptography>=42"
+          dotnet tool install --global vpk --version 1.3.39-g8d2844f
+
+      - name: Use an isolated test key for manual Windows runs
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: petitmates
+        run: python scripts/desktop_update.py test-key
 
       - name: Build Windows package
         working-directory: petitmates
-        run: just win-zip
+        run: just win-build-${{ matrix.arch }}
+
+      - name: Package and sign Windows update
+        working-directory: petitmates
+        run: just _win-publish ${{ matrix.arch }}
+        env:
+          PM_UPDATE_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.PM_UPDATE_PRIVATE_KEY || env.PM_UPDATE_TEST_KEY }}
+
+      - name: Test native Windows build
+        if: matrix.arch == 'arm64'
+        working-directory: petitmates
+        run: just win-test-arm64
 
       - name: Upload Windows zip
         uses: actions/upload-artifact@v4
         with:
-          name: windows
-          path: petitmates/dist/Petit-Mates-v*-windows-x86_64.zip
+          name: windows-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            petitmates/dist/Petit-Mates-v*-windows-${{ matrix.arch }}.zip
+            petitmates/dist/*-full.nupkg
+            petitmates/dist/update-windows-${{ matrix.arch }}.json
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    # A manual run can target a tag, but its packages use disposable update keys.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [macos, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -174,8 +252,8 @@ jobs:
             echo "3. Launch — a menu bar icon appears."
             echo ""
             echo "### Windows Installation"
-            echo "1. Download the zip and extract it."
-            echo "2. Keep **Settings.exe** next to **Petit Mates.exe** and run **Petit Mates.exe**. A system tray icon appears."
+            echo "1. Download the Windows ZIP for your processor (x86_64 for Intel or AMD, arm64 for Arm)."
+            echo "2. Extract all files into the same folder and run **Petit Mates.exe**. A system tray icon appears."
           } > release-body.md
 
       - name: Create draft release

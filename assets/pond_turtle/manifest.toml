@@ -89,6 +89,10 @@ y = 254
 attachment = "line_y"
 y = 257
 
+[sprites."s-breathe"]
+attachment = "line_y"
+y = 302
+
 [sprites."s-stand-up"]
 attachment = "line_y"
 y = 283

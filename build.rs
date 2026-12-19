@@ -19,7 +19,7 @@ fn main() {
     let chars = ["bearded_dragon", "pond_turtle", "leopard_gecko"];
 
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={}", base.join("appicon.ico").display());
+    println!("cargo:rerun-if-changed={}", base.join("appicon.png").display());
 
     for char_name in &chars {
         let char_base  = base.join(char_name);
@@ -79,12 +79,21 @@ fn main() {
         code.push_str("}\n\n");
     }
 
+    let prop_root = base.join("vivarium/prop");
+    println!("cargo:rerun-if-changed={}", prop_root.display());
+    let mut dirs: Vec<_> = std::fs::read_dir(prop_root).unwrap().map(|e| e.unwrap().path())
+        .filter(|p| p.join("part.toml").is_file()).collect();
+    dirs.sort();
+    code.push_str("pub const VIVARIUM_PARTS: &[(&str, &str, &[u8])] = &[\n");
+    for dir in dirs {
+        code.push_str(&format!("({:?}, include_str!({:?}), include_bytes!({:?})),\n",
+            dir.file_name().unwrap().to_str().unwrap(), dir.join("part.toml"), dir.join("sprite.png")));
+    }
+    code.push_str("];\n");
     std::fs::write(out_path, code).unwrap();
 
     // ----------------------------------------------------------------
-    // Windows resources (.ico files embedded via windres)
-    // appicon.ico already contains 16 – 256 px layers, so it works as
-    // the exe/Explorer icon AND as the system-tray icon at all sizes.
+    // Windows resources (icons and compatibility manifest)
     //
     // Temp artifacts are written under OUT_DIR (a per-build, per-crate
     // private directory) rather than predictable, world-writable paths in
@@ -94,34 +103,61 @@ fn main() {
     // ----------------------------------------------------------------
     let ico_path = out.join("pm_appicon.ico");
     let rc_path  = out.join("pm_resource.rc");
-    let o_path   = out.join("pm_resource.o");
 
-    std::fs::copy(base.join("appicon.ico"), &ico_path).unwrap();
+    let badge = out.join("pm_update.ico");
+    write_icon(&base.join("appicon.png"), &badge, true).expect("Failed to generate update icon");
+    write_icon(&base.join("appicon.png"), &ico_path, false).expect("Failed to generate Windows icon");
 
     // All three resource IDs point to the same appicon so that the
     // application icon is consistent at every size.
     //   1 = window-class / Explorer icon
     //   2 = tray icon (taskbar dark mode – white/light icon)
     //   3 = tray icon (taskbar light mode – coloured icon)
+    let manifest = base.join("windows/app.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
     let rc_src = format!(
         "#pragma code_page(65001)\n\
          1 ICON {0:?}\n\
          2 ICON {0:?}\n\
-         3 ICON {0:?}\n",
+         4 ICON {2:?}\n\
+         3 ICON {0:?}\n\
+         1 24 {1:?}\n",
         ico_path.display().to_string(),
+        manifest.display().to_string(),
+        badge.display().to_string(),
     );
     std::fs::write(&rc_path, rc_src).unwrap();
 
-    let windres = if cfg!(target_os = "windows") { "windres" } else { "x86_64-w64-mingw32-windres" };
-    let status  = std::process::Command::new(windres)
-        .arg("-i").arg(&rc_path)
-        .arg("-o").arg(&o_path)
-        .arg("--output-format=coff")
-        .status()
-        .expect("windres not found — install mingw-w64 (brew install mingw-w64)");
-    assert!(status.success(), "windres failed");
+    // Use the target toolchain's resource format, including MSVC on Arm64.
+    winresource::WindowsResource::new()
+        .set_resource_file(rc_path.to_str().expect("Invalid resource file path"))
+        .compile()
+        .expect("Failed to compile Windows icons and manifest");
+}
 
-    println!("cargo:rustc-link-arg={}", o_path.display());
+/// Generate matching Explorer and tray sizes directly from the original artwork.
+fn write_icon(source: &Path, dest: &Path, badge: bool) -> image::ImageResult<()> {
+    use image::codecs::ico::{IcoEncoder, IcoFrame};
+    use image::imageops::FilterType;
+
+    let icon = image::open(source)?;
+    let mut frames = Vec::new();
+    for size in [256, 128, 64, 48, 32, 16] {
+        let mut pixels = icon.resize_exact(size, size, FilterType::Lanczos3).into_rgba8();
+        if badge {
+            for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+                let dx = ((x as f32 + 0.5) / size as f32 - 0.75).abs();
+                let dy = (y as f32 + 0.5) / size as f32 - 0.25;
+                if dx * dx + dy * dy <= 0.25 * 0.25 {
+                    let arrow = (dx < 0.052 && (-0.12..0.16).contains(&dy))
+                        || (dx < 0.17 && (dy + 0.13 - dx).abs() < 0.06);
+                    *pixel = image::Rgba(if arrow { [255; 4] } else { [20, 99, 203, 255] });
+                }
+            }
+        }
+        frames.push(IcoFrame::as_png(&pixels, size, size, image::ExtendedColorType::Rgba8)?);
+    }
+    IcoEncoder::new(std::fs::File::create(dest)?).encode_images(&frames)
 }
 
 /// Store runs of up to 64 pixels in one byte (two region bits and six length bits).

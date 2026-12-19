@@ -33,7 +33,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread, MainThreadOnly};
 use objc2_app_kit::{NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSImage, NSImageView};
-use objc2_foundation::{MainThreadMarker, NSData, NSPoint, NSRect, NSSize};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 
 use crate::manifest::{Attachment, AnimationDef, Manifest, SurfaceConfig};
 
@@ -59,6 +59,8 @@ pub struct SpriteAssets {
     images: HashMap<String, Retained<NSImage>>,
     mirrored: HashMap<String, Retained<NSImage>>,
     anchors: HashMap<String, Anchor>,
+    pub cage: crate::vivarium::sprites::CageSprites,
+    pub canonical_width: f64,
     pub animations: HashMap<String, AnimationDef>,
     pub surfaces: SurfaceConfig,
 }
@@ -87,6 +89,7 @@ impl SpriteAssets {
         let mut images = HashMap::new();
         let mut mirrored = HashMap::new();
         let mut anchors = HashMap::new();
+        let mut native = HashMap::new();
 
         for (name, info) in &manifest.sprites {
             // Reject names that could escape the sprite directory (groundwork
@@ -97,17 +100,20 @@ impl SpriteAssets {
             }
             let path = sprite_dir.join(format!("{name}.png"));
             let bytes = std::fs::read(&path).ok()?;
-            let orig = coat.filter(|coat| !coat.is_original())
-                .and_then(|coat| tinted_image(&bytes, name, coat))
-                .or_else(|| {
-                    let data = NSData::with_bytes(&bytes);
-                    unsafe { NSImage::initWithData(NSImage::alloc(), &data) }
-                })?;
-            let orig_h = unsafe { orig.size() }.height;
+            let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            if let Some(coat) = coat.filter(|coat| !coat.is_original()) {
+                crate::coat_mask::tint_builtin(&mut rgba, &bytes, name, coat);
+            }
+            let (nw, nh) = rgba.dimensions();
+            let orig = bitmap_image(&rgba)?;
+            let orig_h = nh as f64;
+            let native_rgba = rgba.into_raw();
+
             let scaled = scale_image(&orig, scale);
             let anchor = compute_anchor(info.x, info.y, orig_h, scale, &info.attachment);
             let mirror = unsafe { make_mirrored_image(&scaled) };
 
+            native.insert(name.clone(), (nw, nh, native_rgba));
             mirrored.insert(name.clone(), mirror);
             images.insert(name.clone(), scaled);
             anchors.insert(name.clone(), anchor);
@@ -117,6 +123,8 @@ impl SpriteAssets {
             images,
             mirrored,
             anchors,
+            cage: crate::vivarium::sprites::CageSprites::new(native),
+            canonical_width: manifest.canonical_width,
             animations: manifest.animations.clone(),
             surfaces: manifest.surfaces.clone(),
         })
@@ -147,9 +155,7 @@ impl SpriteAssets {
 // ---- Image helpers ----
 
 /// Recolor decoded pixels and give AppKit a bitmap without another PNG round trip.
-fn tinted_image(bytes: &[u8], name: &str, coat: crate::coat::Coat) -> Option<Retained<NSImage>> {
-    let mut rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
-    crate::coat_mask::tint_builtin(&mut rgba, bytes, name, coat);
+fn bitmap_image(rgba: &image::RgbaImage) -> Option<Retained<NSImage>> {
     let (width, height) = (rgba.width() as isize, rgba.height() as isize);
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(

@@ -1,0 +1,6 @@
+name = "Fork Support"
+dest_w = 181
+dest_h = 96
+allow_back = true
+allow_front = false
+solid = true

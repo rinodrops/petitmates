@@ -1,0 +1,6 @@
+name = "Dinosaur Hide"
+dest_w = 245
+dest_h = 118
+allow_back = true
+allow_front = true
+solid = false

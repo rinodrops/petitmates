@@ -1,0 +1,6 @@
+name = "Pebble Cluster"
+dest_w = 160
+dest_h = 33
+allow_back = true
+allow_front = false
+solid = true

@@ -1,0 +1,5 @@
+name = "Basking Slate"
+dest_w = 300
+dest_h = 35
+allow_back = true
+allow_front = false

@@ -1,0 +1,6 @@
+name = "Stone Hide Interior"
+dest_w = 330
+dest_h = 168
+allow_front = false
+allow_back = true
+solid = false

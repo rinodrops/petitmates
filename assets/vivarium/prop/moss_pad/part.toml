@@ -1,0 +1,6 @@
+name = "Moss Pad"
+dest_w = 128
+dest_h = 27
+allow_back = true
+allow_front = true
+solid = false

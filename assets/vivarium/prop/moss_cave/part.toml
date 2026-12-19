@@ -1,0 +1,6 @@
+name = "Moss Cave"
+dest_w = 224
+dest_h = 91
+allow_back = true
+allow_front = true
+solid = false

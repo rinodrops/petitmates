@@ -1,0 +1,6 @@
+name = "Fern"
+dest_w = 171
+dest_h = 76
+allow_back = true
+allow_front = true
+solid = false

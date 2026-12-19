@@ -52,13 +52,76 @@ impl WaterBounds {
 /// Each platform derives this from its own `ScreenInfo`.
 #[derive(Debug, Clone, Copy)]
 pub struct PhysicsScreen {
+    pub left: f64,
+    pub top: f64,
     pub width: f64,
     pub height: f64,
     /// Y coordinate of the desktop floor (top of Dock / taskbar).
     pub floor_y: f64,
 }
 
+impl PhysicsScreen {
+    pub fn clamp_center(&self, x: f64, radius: f64) -> f64 {
+        let inset = radius.min(self.width / 2.);
+        x.clamp(self.left + inset, self.left + self.width - inset)
+    }
+}
+
 // ---- Window queries ----
+
+/// Preview and release use the same foot point. Geometry stays in native
+/// screen units. Only the two reach distances are specified in points/DIPs.
+pub fn drop_surface<'a>(
+    x: f64,
+    y: f64,
+    windows: impl IntoIterator<Item = &'a WinInfo>,
+    floor_y: f64,
+    scale: f64,
+) -> Option<Surface> {
+    let snap = 8. * scale;
+    let mut reach = 60. * scale;
+    let mut nearest = None;
+    for win in windows {
+        let win_id = win.id;
+        let on_top = (y - win.y).abs() < snap;
+        let edges = [(Side::Right, win.right()), (Side::Left, win.x)];
+        if on_top && x > win.x - snap && x < win.right() + snap {
+            for (side, edge) in edges {
+                if (x - edge).abs() < snap {
+                    return Some(Surface::WindowUpperCorner { win_id, side });
+                }
+            }
+            return Some(Surface::WindowTop {
+                win_id,
+                x_local: x - win.x,
+            });
+        }
+        if y <= win.y - snap || y >= win.bottom() + snap {
+            continue;
+        }
+        for (side, edge) in edges {
+            let distance = (x - edge).abs();
+            let wall = Surface::WindowWall {
+                win_id,
+                side,
+                y_local: y - win.y,
+            };
+            if distance < snap {
+                return Some(wall);
+            }
+            // A wider side grab never overrides an exact edge or the floor.
+            if distance < reach && (win.y..=win.bottom()).contains(&y) {
+                nearest = Some(wall);
+                reach = distance;
+            }
+        }
+    }
+    if (y - floor_y).abs() < snap {
+        Some(Surface::Desktop { x })
+    } else {
+        nearest
+    }
+}
 
 pub fn find_win(id: u32, wins: &[WinInfo]) -> Option<&WinInfo> {
     wins.iter().find(|w| w.id == id)
@@ -137,7 +200,7 @@ pub fn surface_context(
             (progress, false, None, attract_target)
         }
         Surface::Desktop { x } => {
-            let progress = (x / si.width).clamp(0.0, 1.0);
+            let progress = ((x - si.left) / si.width).clamp(0.0, 1.0);
             let cx      = *x;
             let floor_y = si.floor_y;
             let jump_target = wins.iter().find_map(|win| {
@@ -170,8 +233,8 @@ pub fn surface_context(
                 })
                 .min_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
                 .map(|(id, side, _)| (id, side, LandingMode::ClimbFromBottom));
-            let at_edge = *x <= edge_margin + sprite_w / 2.0
-                || *x >= si.width - edge_margin - sprite_w / 2.0;
+            let at_edge = *x <= si.left + edge_margin + sprite_w / 2.0
+                || *x >= si.left + si.width - edge_margin - sprite_w / 2.0;
             (progress, at_edge, jump_target, attract_target)
         }
         Surface::WindowWall { win_id, y_local, .. } => {
@@ -206,7 +269,7 @@ pub fn startup_drop(si: &PhysicsScreen, stand_w: f64, start_y: f64) -> (f64, f64
     let margin = si.width * 0.10;
     let usable = (si.width - margin * 2.0 - stand_w).max(0.0);
     let offset = rand::rngs::SmallRng::from_os_rng().random::<f64>() * usable;
-    (margin + offset, start_y)
+    (si.left + margin + offset, start_y)
 }
 
 /// Precompute the horizontal snap X and approximate target Y for an
@@ -281,7 +344,7 @@ pub fn integrate_velocity(
                 Surface::Desktop { x } => {
                     *x += match dir { Dir::Left => -delta, Dir::Right => delta };
                     let half_w = sprite_size / 2.0;
-                    *x = x.clamp(half_w, si.width - half_w);
+                    *x = si.clamp_center(*x, half_w);
                     pos.0 = *x;
                 }
                 Surface::WindowTop { x_local, .. }
@@ -383,7 +446,7 @@ pub fn check_off_screen(
 ) -> bool {
     let (fw, fh) = stand_size;
     let (cx, cy) = *pos;
-    if cy > si.height + fh || cx < -(fw * 3.0) || cx > si.width + fw * 3.0 {
+    if cy > si.top + si.height + fh || cx < si.left - fw * 3.0 || cx > si.left + si.width + fw * 3.0 {
         *pos        = startup_drop(si, fw, start_y);
         *surface    = Surface::Airborne;
         *anim_state = State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 };
@@ -427,7 +490,7 @@ pub fn check_landing(
             win.y < floor_y
                 && foot_x >= win.x
                 && foot_x <= win.right()
-                && prev_cy < win.y
+                && prev_cy + fh <= win.y
                 && cy_now + fh >= win.y
         })
         .min_by(|a, b| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal));
@@ -440,7 +503,7 @@ pub fn check_landing(
         })
         .or_else(|| landed_floor.then(|| {
             let half_w = sprite_size / 2.0;
-            Surface::Desktop { x: foot_x.clamp(half_w, si.width - half_w) }
+            Surface::Desktop { x: si.clamp_center(foot_x, half_w) }
         }))?;
 
     let surface_y = match &new_surface {
@@ -781,5 +844,90 @@ mod water_tests {
         let m = 8.0;
         assert!(x >= bounds.x + m - 0.01 && x <= bounds.right() - m + 0.01);
         assert!(y >= bounds.y + m - 0.01 && y <= bounds.bottom() - m + 0.01);
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn preview_and_release_use_logical_edge_distances() {
+        for scale in [1., 1.5, 2.] {
+            let win = WinInfo {
+                id: 1,
+                x: 100. * scale,
+                y: 400. * scale,
+                w: 400. * scale,
+                h: 400. * scale,
+            };
+            let target = |x, y| drop_surface(x * scale, y * scale, [&win], 800. * scale, scale);
+            assert_eq!(target(300., 200.), None);
+            assert_eq!(target(300., 415.), None);
+            assert_eq!(target(300., 392.), None);
+            assert_eq!(
+                target(300., 393.),
+                Some(Surface::WindowTop {
+                    win_id: 1,
+                    x_local: 200. * scale
+                })
+            );
+            assert_eq!(
+                target(106., 395.),
+                Some(Surface::WindowUpperCorner {
+                    win_id: 1,
+                    side: Side::Left
+                })
+            );
+            assert_eq!(
+                target(559., 500.),
+                Some(Surface::WindowWall {
+                    win_id: 1,
+                    side: Side::Right,
+                    y_local: 100. * scale,
+                })
+            );
+            assert_eq!(target(560., 500.), None);
+            assert_eq!(target(545., 794.), Some(Surface::Desktop { x: 545. * scale }));
+            assert_eq!(target(545., 390.), None);
+            assert_eq!(target(300., 780.), None);
+        }
+    }
+
+    #[test]
+    fn airborne_release_lands_only_when_the_feet_cross_a_surface() {
+        let screen = PhysicsScreen {
+            left: 0.,
+            top: 0.,
+            width: 1200.,
+            height: 900.,
+            floor_y: 850.,
+        };
+        let win = WinInfo {
+            id: 7,
+            x: 100.,
+            y: 420.,
+            w: 700.,
+            h: 300.,
+        };
+        let fall = State::Falling {
+            vx: 0.,
+            vy: 30.,
+            shocked: 0.,
+        };
+        let landing = |from, to| check_landing(&fall, from, (300., to), &screen, &[win], 120., (120., 90.));
+        assert!(landing(210., 260.).is_none());
+        assert_eq!(
+            landing(325., 334.).unwrap().new_surface,
+            Surface::WindowTop {
+                win_id: 7,
+                x_local: 260.
+            }
+        );
+        assert!(landing(365., 370.).is_none());
+        assert_eq!(
+            landing(750., 765.).unwrap().new_surface,
+            Surface::Desktop { x: 360. }
+        );
     }
 }

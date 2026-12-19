@@ -1,0 +1,5 @@
+name = "Level Sand"
+dest_w = 256
+dest_h = 23
+allow_back = true
+allow_front = false

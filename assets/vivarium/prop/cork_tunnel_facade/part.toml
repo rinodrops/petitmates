@@ -1,0 +1,7 @@
+name = "Cork Tunnel"
+dest_w = 256
+dest_h = 139
+allow_back = false
+allow_front = true
+solid = false
+entrance_x = 0.765

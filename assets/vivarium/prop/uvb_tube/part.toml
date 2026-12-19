@@ -1,0 +1,6 @@
+name = "UVB Tube"
+dest_w = 245
+dest_h = 34
+allow_front = false
+allow_back = true
+solid = false

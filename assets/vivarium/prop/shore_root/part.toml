@@ -1,0 +1,6 @@
+name = "Shore Root"
+dest_w = 352
+dest_h = 87
+allow_back = true
+allow_front = false
+solid = true

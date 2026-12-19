@@ -1,0 +1,6 @@
+name = "Bark Slab"
+dest_w = 288
+dest_h = 38
+allow_back = true
+allow_front = true
+solid = false

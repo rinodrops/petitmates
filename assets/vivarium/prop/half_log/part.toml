@@ -1,0 +1,6 @@
+name = "Half Log"
+dest_w = 235
+dest_h = 107
+allow_back = true
+allow_front = true
+solid = false

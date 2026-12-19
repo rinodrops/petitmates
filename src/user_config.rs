@@ -6,7 +6,7 @@
 ///
 /// The file is auto-generated with defaults on first launch.
 /// Users can edit it manually, or via the settings window (**Settings…** in the menu).
-/// Saved Settings changes take effect when the settings window closes and the app restarts.
+/// Saved Settings changes take effect when the settings window closes and most require a restart.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -20,6 +20,13 @@ use serde::Deserialize;
 pub const RESTART_ENV: &str = "PETITMATES_RESTARTING";
 
 static SETTINGS_WATCHER_ACTIVE: Mutex<bool> = Mutex::new(false);
+// The watcher runs off the UI thread. Coalesce saves until the next idle cage frame.
+static PENDING_ZOOM: Mutex<Option<f64>> = Mutex::new(None);
+
+pub(crate) fn take_zoom() -> Option<f64> {
+    PENDING_ZOOM.lock().unwrap().take()
+}
+
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// `true` when this process was spawned to replace a settings-session exit (Windows).
@@ -188,6 +195,16 @@ impl CharactersConfig {
     }
 }
 
+/// Deprecated global mode (`mode = "vivarium"` in old `user.toml`).
+/// Kept so existing files still parse. Water-in-foreign-windows is no longer used.
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Free,
+    Vivarium,
+}
+
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct PetProfile {
@@ -222,13 +239,43 @@ pub struct Spawn {
 #[serde(default)]
 pub struct UserConfig {
     pub display: DisplayConfig,
+    pub sync: crate::device_sync::Config,
     pub speech: SpeechConfig,
     pub weather: WeatherConfig,
     pub characters: CharactersConfig,
     pub pets: PetsConfig,
+    pub vivarium: crate::vivarium::VivariumConfig,
+    /// Ignored at runtime except as a one-shot enable hint when `[vivarium]` is absent.
+    #[serde(default)]
+    pub mode: Mode,
 }
 
 impl PetsConfig {
+    /// Use the same legacy IDs as Settings and reserve every explicit ID before allocating one.
+    fn repair_ids(&mut self) -> Vec<(&'static str, usize, String)> {
+        let mut repairs = Vec::new();
+        for (species, profiles) in [
+            ("bearded_dragon", &mut self.bearded_dragon),
+            ("pond_turtle", &mut self.pond_turtle),
+            ("leopard_gecko", &mut self.leopard_gecko),
+        ] {
+            let mut reserved: std::collections::HashSet<_> = profiles.iter().map(|p| p.id.clone()).collect();
+            let mut seen = std::collections::HashSet::new();
+            for (index, profile) in profiles.iter_mut().enumerate() {
+                if !profile.id.trim().is_empty() && seen.insert(profile.id.clone()) {
+                    continue;
+                }
+                let mut id = format!("legacy-{index}");
+                while !reserved.insert(id.clone()) {
+                    id.push('-');
+                }
+                profile.id = id.clone();
+                repairs.push((species, index, id));
+            }
+        }
+        repairs
+    }
+
     fn profiles(&self, species: &str) -> &[PetProfile] {
         match species {
             "bearded_dragon" => &self.bearded_dragon,
@@ -251,6 +298,21 @@ impl UserConfig {
             }));
         }
         spawns
+    }
+
+    pub fn keyed_startup_spawns(&self) -> Vec<(String, Spawn)> {
+        let mut anonymous = std::collections::HashMap::new();
+        self.startup_spawns().into_iter().map(|spawn| {
+            let key = match &spawn.profile_id {
+                Some(id) => format!("{}/profile/{id}", spawn.species),
+                None => {
+                    let ordinal = anonymous.entry(spawn.species).or_insert(0);
+                    *ordinal += 1;
+                    format!("{}/anonymous/{ordinal}", spawn.species)
+                }
+            };
+            (key, spawn)
+        }).collect()
     }
 
     /// The next available profile for this species, or a random built-in color.
@@ -322,6 +384,42 @@ pub fn app_support_dir() -> Option<PathBuf> {
 /// Returns the path to `user.toml`.
 pub fn user_config_path() -> Option<PathBuf> {
     Some(app_support_dir()?.join("user.toml"))
+}
+
+fn ensure_config(path: &Path) -> std::io::Result<()> {
+    if path.try_exists()? {
+        return Ok(());
+    }
+    match crate::storage::create(path, DEFAULT_TOML.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
+}
+
+/// Engine-written Vivarium geometry. Preserve comments and unrelated keys.
+pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
+    let Some(path) = user_config_path() else {
+        return;
+    };
+    if let Err(e) = patch_vivarium(&path, |table| {
+        table["origin_x"] = toml_edit::value(origin_x);
+        table["origin_y"] = toml_edit::value(origin_y);
+    }) {
+        eprintln!("[user_config] Cannot save cage position: {e}");
+    }
+}
+
+fn patch_vivarium(path: &Path, edit: impl FnOnce(&mut toml_edit::Table)) -> std::io::Result<()> {
+    ensure_config(path)?;
+    let src = std::fs::read_to_string(path)?;
+    let mut doc: toml_edit::DocumentMut = src.parse().map_err(std::io::Error::other)?;
+    if !doc.as_table().contains_key("vivarium") {
+        doc["vivarium"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let table = doc["vivarium"].as_table_mut()
+        .ok_or_else(|| std::io::Error::other("[vivarium] is not a table"))?;
+    edit(table);
+    crate::storage::replace(path, src.as_bytes(), doc.to_string().as_bytes())
 }
 
 // ---- Language resolution ----
@@ -417,6 +515,23 @@ enabled = true
 bearded_dragon = 1   # startup count per species (0–5); all zero → 1 bearded dragon
 pond_turtle    = 1
 leopard_gecko  = 1
+
+[vivarium]
+enabled         = true    # show the glass-cage home window
+keep_opaque_on_hover = false
+z_order         = "normal"  # "desktop" (behind windows), "normal", or "front"
+display_scale   = 0.5
+hide_clock      = false
+habitat         = "dry"   # "dry" or "pond"
+logical_w       = 1280     # snapped to 16 px
+logical_h       = 640
+# origin_x / origin_y are written by dragging the cage (native screen points)
+
+[vivarium.back]
+kind    = "gradient"   # "solid" or "gradient"
+color   = "#000000"    # default black: opacity darkens, it does not wash white
+color2  = "#000000"
+opacity = 0.0          # 0 = glass-only ND; raise to dim the back further
 "##;
 
 /// Loads `user.toml` from the application support directory.
@@ -432,10 +547,9 @@ pub fn load() -> UserConfig {
         }
     };
 
-    if !path.exists() {
-        if let Err(e) = std::fs::write(&path, DEFAULT_TOML) {
-            eprintln!("[user_config] failed to write default user.toml: {e}");
-        }
+    if let Err(e) = ensure_config(&path) {
+        eprintln!("[user_config] Cannot initialize user.toml: {e}");
+        warn_config_load_failed(&path, &e.to_string());
         return UserConfig::default();
     }
 
@@ -449,12 +563,38 @@ pub fn load() -> UserConfig {
     };
 
     match toml::from_str::<UserConfig>(&text) {
-        Ok(cfg) => cfg,
+        Ok(mut cfg) => {
+            let repairs = cfg.pets.repair_ids();
+            if !repairs.is_empty() {
+                let result = persist_profile_ids(&path, &text, repairs);
+                if let Err(e) = result {
+                    eprintln!("Cannot save repaired pet profile IDs: {e}");
+                }
+            }
+            apply_legacy_mode(&mut cfg, &text);
+            cfg.vivarium.clamp();
+            cfg
+        }
         Err(e) => {
             eprintln!("[user_config] failed to parse user.toml: {e}");
             warn_config_load_failed(&path, &format!("{e}"));
             UserConfig::default()
         }
+    }
+}
+
+fn persist_profile_ids(path: &std::path::Path, text: &str, repairs: Vec<(&str, usize, String)>) -> std::io::Result<()> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(std::io::Error::other)?;
+    for (species, index, id) in repairs {
+        doc["pets"][species][index]["id"] = toml_edit::value(id);
+    }
+    // Settings may have already migrated or edited the file since this read.
+    crate::storage::replace(path, text.as_bytes(), doc.to_string().as_bytes())
+}
+
+fn apply_legacy_mode(cfg: &mut UserConfig, text: &str) {
+    if !text.contains("[vivarium]") && cfg.mode == Mode::Vivarium {
+        cfg.vivarium.enabled = true;
     }
 }
 
@@ -500,7 +640,7 @@ pub fn settings_exe_path() -> Option<PathBuf> {
 }
 
 /// Launches the settings window for `user.toml`.
-pub fn launch_settings_ui() {
+pub fn launch_settings_ui(host_dir: Option<&std::path::Path>) {
     let Some(settings) = settings_exe_path() else {
         show_settings_error(
             "Settings Unavailable",
@@ -521,14 +661,9 @@ pub fn launch_settings_ui() {
         }
     };
 
-    if !path.exists() {
-        if let Err(e) = std::fs::write(&path, DEFAULT_TOML) {
-            show_settings_error(
-                "Settings Unavailable",
-                &format!("Could not create user.toml:\n{e}"),
-            );
-            return;
-        }
+    if let Err(e) = ensure_config(&path) {
+        show_settings_error("Settings Unavailable", &format!("Could not open user.toml:\n{e}"));
+        return;
     }
 
     let start_watcher = {
@@ -542,7 +677,12 @@ pub fn launch_settings_ui() {
     };
 
     let before = std::fs::read(&path).ok();
-    let mut child = match Command::new(&settings).arg(&path).spawn() {
+    let mut command = Command::new(&settings);
+    command.arg(&path);
+    if let Some(dir) = host_dir {
+        command.arg("--host-dir").arg(dir);
+    }
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
             if start_watcher {
@@ -559,22 +699,49 @@ pub fn launch_settings_ui() {
     if start_watcher {
         std::thread::spawn(move || {
             let _ = child.wait();
+            let change = settings_change(before.as_deref(), std::fs::read(&path).ok().as_deref());
             *SETTINGS_WATCHER_ACTIVE.lock().unwrap() = false;
-            if settings_require_restart(before.as_deref(), std::fs::read(&path).ok().as_deref()) {
-                restart_after_settings_closed();
+            match change {
+                SettingsChange::None => {}
+                SettingsChange::Zoom(scale) => *PENDING_ZOOM.lock().unwrap() = Some(scale),
+                SettingsChange::Restart => restart_after_settings_closed(),
             }
         });
     }
 }
 
-// A saved change needs a restart so active characters pick up the new settings.
-fn settings_require_restart(before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+pub(crate) fn settings_open() -> bool {
+    *SETTINGS_WATCHER_ACTIVE.lock().unwrap()
+}
+
+#[derive(Debug, PartialEq)]
+enum SettingsChange {
+    None,
+    Zoom(f64),
+    Restart,
+}
+
+fn settings_change(before: Option<&[u8]>, after: Option<&[u8]>) -> SettingsChange {
     if before == after {
-        return false;
+        return SettingsChange::None;
     }
-    fn settings(bytes: Option<&[u8]>) -> Option<toml::Table> {
+    fn settings(bytes: Option<&[u8]>) -> Option<(toml::Table, f64)> {
         let mut table: toml::Table = toml::from_str(std::str::from_utf8(bytes?).ok()?).ok()?;
         table.remove("schema_version");
+        table.remove("sync");
+        let mut zoom = crate::vivarium::DEFAULT_ZOOM;
+        if let Some(v) = table.get_mut("vivarium").and_then(toml::Value::as_table_mut) {
+            if let Some(value) = v.remove("display_scale") {
+                zoom = value.try_into::<f64>().ok()?;
+                if !zoom.is_finite() {
+                    return None;
+                }
+                zoom = zoom.clamp(crate::vivarium::MIN_ZOOM, crate::vivarium::MAX_ZOOM);
+            }
+            if v.is_empty() {
+                table.remove("vivarium");
+            }
+        }
         if let Some(pets) = table.get_mut("pets").and_then(toml::Value::as_table_mut) {
             for profiles in pets.iter_mut().filter_map(|(_, value)| value.as_array_mut()) {
                 for profile in profiles.iter_mut().filter_map(toml::Value::as_table_mut) {
@@ -582,11 +749,13 @@ fn settings_require_restart(before: Option<&[u8]>, after: Option<&[u8]>) -> bool
                 }
             }
         }
-        Some(table)
+        Some((table, zoom))
     }
     match (settings(before), settings(after)) {
-        (Some(before), Some(after)) => before != after,
-        _ => true,
+        (Some((a, old)), Some((b, new))) if a == b => {
+            if old == new { SettingsChange::None } else { SettingsChange::Zoom(new) }
+        }
+        _ => SettingsChange::Restart,
     }
 }
 
@@ -627,26 +796,37 @@ pub fn open_in_editor() {
     let Some(path) = user_config_path() else {
         return;
     };
-    if !path.exists() {
-        let _ = std::fs::write(&path, DEFAULT_TOML);
+    if let Err(e) = ensure_config(&path) {
+        show_settings_error("Settings Unavailable", &e.to_string());
+        return;
     }
     open_path_in_editor(&path);
 }
 
 fn open_path_in_editor(path: &Path) {
-    let path_str = path.to_string_lossy();
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(path_str.as_ref()).spawn();
+        let _ = Command::new("open").arg(path).spawn();
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", path_str.as_ref()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        use std::{os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // The path is absolute and NUL-terminated. No shell command is constructed.
+        let result = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                windows_sys::w!("open"),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            eprintln!("[user_config] Cannot open the default editor: {}", result as isize);
+        }
     }
 }
 
@@ -702,6 +882,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn origin_patch_preserves_comments_and_rejects_stale_or_unreadable_input() {
+        let path = std::env::temp_dir().join(format!("{}.toml", uuid::Uuid::new_v4()));
+        let set = |table: &mut toml_edit::Table| table["origin_x"] = toml_edit::value(20.0);
+        for bad in [b"\xff".as_slice(), b"[unfinished", b"vivarium = 1"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(patch_vivarium(&path, set).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+        }
+        let src = "# Keep\n[display]\nscale = 2\n[vivarium]\norigin_y = 42.0\n";
+        std::fs::write(&path, src).unwrap();
+        patch_vivarium(&path, set).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with(src));
+        assert!(patch_vivarium(&path, |_| std::fs::write(&path, "# New").unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# New");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn startup_keys_survive_profile_edits_and_keep_anonymous_slots_separate() {
+        let text = r#"
+[characters]
+pond_turtle = 0
+leopard_gecko = 0
+bearded_dragon = 5
+[pets]
+bearded_dragon = [{name="A"}, {name="B", id="legacy-0"}, {name="C", id="legacy-0"}]
+"#;
+        let mut cfg: UserConfig = toml::from_str(text).unwrap();
+        let repairs = cfg.pets.repair_ids();
+        assert_eq!(repairs.len(), 2);
+        let path = std::env::temp_dir().join(format!("pm-profile-{}.toml", rand::random::<u64>()));
+        std::fs::write(&path, text).unwrap();
+        persist_profile_ids(&path, text, repairs).unwrap();
+        let mut cfg: UserConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(cfg.pets.repair_ids().is_empty());
+        let keys = |cfg: &UserConfig| cfg.keyed_startup_spawns().into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+        let original = keys(&cfg);
+        assert_eq!(original.iter().collect::<std::collections::HashSet<_>>().len(), 5);
+        cfg.pets.bearded_dragon[0].name = "Renamed".into();
+        cfg.pets.bearded_dragon.swap(0, 1);
+        let next = keys(&cfg);
+        assert_eq!(next[0], original[1]);
+        assert_eq!(next[1], original[0]);
+        assert_eq!(next[2..], original[2..]);
+        assert!(next[3].ends_with("/anonymous/1"));
+        assert!(next[4].ends_with("/anonymous/2"));
+    }
+
+    #[test]
     fn named_profiles_follow_list_order_per_species_and_reuse_available_slots() {
         let mut cfg: UserConfig = toml::from_str(r#"
             [characters]
@@ -735,6 +965,61 @@ mod tests {
     }
 
     #[test]
+    fn zoom_control_matches_the_runtime_and_default_file() {
+        use crate::vivarium::{DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM};
+        let schema: toml::Value = toml::from_str(include_str!("../schema.toml")).unwrap();
+        let mut controls = Vec::new();
+        for tab in schema["tabs"].as_array().unwrap() {
+            if let Some(fields) = tab.get("fields").and_then(toml::Value::as_array) {
+                for field in fields {
+                    if field.get("key").and_then(toml::Value::as_str)
+                        == Some("vivarium.display_scale")
+                    {
+                        assert_eq!(tab["id"].as_str(), Some("display"));
+                        controls.push(field);
+                    }
+                }
+            }
+        }
+        assert_eq!(controls.len(), 1, "Zoom must have exactly one control");
+        let zoom = controls[0];
+        assert_eq!(zoom["widget"].as_str(), Some("drag_value"));
+        assert_eq!(zoom["step"].as_float(), Some(0.005));
+        assert_eq!(zoom["min"].as_float(), Some(MIN_ZOOM));
+        assert_eq!(zoom["max"].as_float(), Some(MAX_ZOOM));
+        assert_eq!(zoom["initial"].as_float(), Some(DEFAULT_ZOOM));
+        let defaults: UserConfig = toml::from_str(DEFAULT_TOML).unwrap();
+        assert_eq!(defaults.vivarium.display_scale, DEFAULT_ZOOM);
+    }
+
+    // Run against the actual Settings executable after packaging. A platform
+    // recipe used to append a second tab that rounded zoom on a read-only visit.
+    #[test]
+    #[ignore = "Set SETTINGS_BINARY to the packaged Settings executable"]
+    fn packaged_settings_uses_one_zoom_control() {
+        let path = std::env::var_os("SETTINGS_BINARY").expect("Missing SETTINGS_BINARY");
+        let binary = std::fs::read(path).unwrap();
+        let schema = include_bytes!("../schema.toml");
+        // The palette and Settings can each embed the same schema. Every zoom
+        // key must belong to a complete copy of the shared schema.
+        let count = |bytes: &[u8]| binary.windows(bytes.len()).filter(|w| *w == bytes).count();
+        let copies = count(schema);
+        assert!(copies > 0, "Packaged schema missing");
+        assert_eq!(count(b"vivarium.display_scale"), copies);
+    }
+
+    #[test]
+    fn zoom_only_changes_keep_the_live_pets() {
+        let original = Some(b"[vivarium]\ndisplay_scale = 0.625".as_slice());
+        let zoom = Some(b"[vivarium]\ndisplay_scale = 1.25".as_slice());
+        let mixed = Some(b"[vivarium]\ndisplay_scale = 1.25\nenabled = false".as_slice());
+        assert_eq!(settings_change(original, original), SettingsChange::None);
+        assert_eq!(settings_change(original, zoom), SettingsChange::Zoom(1.25));
+        assert_eq!(settings_change(original, Some(b"")), SettingsChange::Zoom(0.5));
+        assert_eq!(settings_change(original, mixed), SettingsChange::Restart);
+    }
+
+    #[test]
     fn saved_profile_edits_restart_running_pets() {
         let before = Some(br#"[pets]
 bearded_dragon = [{name = "A", body_color = "original"}]
@@ -747,11 +1032,17 @@ bearded_dragon = [{name = "A", body_color = "original", id = "legacy-0"}]
 [pets]
 bearded_dragon = [{name = "A", body_color = "custom:230:80:90", id = "legacy-0"}]
 "#.as_slice());
-        assert!(!settings_require_restart(before, before));
-        assert!(!settings_require_restart(before, migrated));
-        assert!(settings_require_restart(migrated, edited));
+        assert_eq!(settings_change(before, before), SettingsChange::None);
+        assert_eq!(settings_change(before, migrated), SettingsChange::None);
+        assert_eq!(settings_change(migrated, edited), SettingsChange::Restart);
         let display = Some(b"[display]\nsprite_size = 200\n".as_slice());
-        assert!(settings_require_restart(before, display));
+        assert_eq!(settings_change(before, display), SettingsChange::Restart);
+        let with_sync = [
+            before.unwrap(),
+            b"[sync]\nenabled=true\nfolder='/test/library'\n",
+        ]
+        .concat();
+        assert_eq!(settings_change(before, Some(&with_sync)), SettingsChange::None);
     }
 
     #[test]
