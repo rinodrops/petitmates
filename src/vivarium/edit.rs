@@ -75,7 +75,8 @@ pub fn hit(
 ) -> Option<usize> {
     for layer in [Layer::Front, Layer::Back] {
         for (i, inst) in cfg.instances.iter().enumerate().rev() {
-            if inst.layer != layer
+            if cfg.bank.as_ref().is_some_and(|b| b.linked(inst))
+                || inst.layer != layer
                 || inner.w + 2 * WALL_GLASS_W < habitat::logical_width(inst.min_width_cm)
             {
                 continue;
@@ -97,9 +98,40 @@ pub fn hit(
     None
 }
 
+pub fn lamps_full(cfg: &AssemblyConfig) -> bool {
+    cfg.instances
+        .iter()
+        .filter(|v| v.part == "basking_lamp")
+        .count()
+        >= super::layout::MAX_LAMPS
+}
+
+// The existing ceiling offset is the stored suspension. Discount the clearance
+// already needed to rotate the fixture without cutting through the glass.
+pub fn suspension(pose: Pose, inner: InnerRect) -> f64 {
+    let highest = corners(pose).iter().map(|p| p.1).fold(pose.top, f64::min);
+    ((highest - inner.y as f64) / PX_PER_CM).clamp(0., 9.)
+}
+
+pub fn suspend(inst: &mut Instance, pose: Pose, inner: InnerRect, cm: f64) {
+    let highest = corners(pose).iter().map(|p| p.1).fold(pose.top, f64::min);
+    let lowest = corners(pose)
+        .iter()
+        .map(|p| p.1)
+        .fold(pose.top + pose.sh, f64::max);
+    let available = (inner.h as f64 - (lowest - highest)).max(0.);
+    let length = (cm.clamp(0., 9.) * 2.).round() * PX_PER_CM / 2.;
+    inst.y = canonical_offset(pose.top - highest + length.min(available));
+}
+
+// Keep subpixel round-off from creating different synced layouts on the two CPUs.
+fn canonical_offset(px: f64) -> f64 {
+    (px * 1_000_000.).round() / 1_000_000.
+}
+
 pub fn add(cfg: &mut AssemblyConfig, id: &str, parts: &PartCatalog) -> Option<usize> {
     let p = parts.get(id)?;
-    if !catalog_id(id) || (id == "basking_lamp" && cfg.instances.iter().any(|v| v.part == id)) {
+    if !catalog_id(id) || (id == "basking_lamp" && lamps_full(cfg)) {
         return None;
     }
     let group = Some(
@@ -117,6 +149,7 @@ pub fn add(cfg: &mut AssemblyConfig, id: &str, parts: &PartCatalog) -> Option<us
     };
     let index = cfg.instances.len();
     let inst = Instance {
+        watts: super::layout::DEFAULT_WATTS,
         beam_deg: super::layout::BEAM_DEFAULT,
         group,
         part: id.into(),
@@ -206,7 +239,9 @@ pub fn transform(
     } else {
         x.clamp(l, r)
     };
-    let y = if n.mount == Mount::Ceiling {
+    let y = if n.mount == Mount::Ceiling && n.part == "basking_lamp" {
+        (t + suspension(old, inner) * PX_PER_CM).min(b)
+    } else if n.mount == Mount::Ceiling {
         t
     } else {
         y.clamp(t, b)
@@ -223,6 +258,9 @@ pub fn transform(
     } else {
         y - pose.sh - inner.y as f64
     };
+    if n.mount == Mount::Ceiling && n.part == "basking_lamp" {
+        n.y = canonical_offset(n.y);
+    }
     for inst in cfg.instances.iter_mut().filter(|i| i.group == n.group) {
         inst.scale = n.scale;
         inst.angle_deg = n.angle_deg;
@@ -269,10 +307,7 @@ pub fn ground(cfg: &AssemblyConfig, inner: InnerRect, parts: &PartCatalog, x: f6
     let Some(bank) = &cfg.bank else {
         return sand as f64;
     };
-    let t = ((bank.from_pool_side(x / inner.w as f64) - bank.start_fraction)
-        / (bank.crest_fraction - bank.start_fraction).max(0.001))
-    .clamp(0., 1.);
-    bank.sand_px.unwrap_or(sand) as f64 + bank.rise_px as f64 * t * t * (3. - 2. * t)
+    bank.sand_px.unwrap_or(sand) as f64 + bank.height_at(x, inner.w as f64)
 }
 
 pub fn terrain(
@@ -316,7 +351,7 @@ pub fn set_pool_side(cfg: &mut AssemblyConfig, inner: InnerRect, parts: &PartCat
     follow_ground(cfg, &old, inner, parts);
 }
 
-fn follow_ground(
+pub(super) fn follow_ground(
     cfg: &mut AssemblyConfig,
     old: &AssemblyConfig,
     inner: InnerRect,
@@ -328,6 +363,11 @@ fn follow_ground(
         .enumerate()
         .filter(|(_, i)| i.mount == Mount::Floor)
     {
+        if old.bank.as_ref().is_some_and(|b| b.linked(inst))
+            || cfg.bank.as_ref().is_some_and(|b| b.linked(inst))
+        {
+            continue;
+        }
         let Some(p) = parts.get(&inst.part) else {
             continue;
         };

@@ -363,6 +363,24 @@ fn synced_beams_accept_old_layouts_and_reject_invalid_angles() {
         back: BackConfig::default(), layout,
     });
     assert!(v["layout"]["instances"][index].get("beam_deg").is_none());
+    assert!(v["layout"]["instances"][index].get("watts").is_none());
+    assert_eq!(SavedCage::parse(&v, &ids).unwrap().layout.instances[index].watts, 50);
+    let mut two = v.clone();
+    let mut second = two["layout"]["instances"][index].clone();
+    second["watts"] = json!(35);
+    second["y"] = json!(80.);
+    second["beam_deg"] = json!(68);
+    two["layout"]["instances"].as_array_mut().unwrap().push(second.clone());
+    let saved = SavedCage::parse(&two, &ids).unwrap();
+    let lamp = saved.layout.instances.last().unwrap();
+    assert_eq!((lamp.watts, lamp.y, lamp.beam_deg), (35, 80., 68));
+    two["layout"]["instances"].as_array_mut().unwrap().push(second);
+    assert!(SavedCage::parse(&two, &ids).is_err());
+    for invalid in [101, 255] {
+        let mut invalid_lamp = v.clone();
+        invalid_lamp["layout"]["instances"][index]["watts"] = json!(invalid);
+        assert!(SavedCage::parse(&invalid_lamp, &ids).is_err());
+    }
     let parse = |v: &Value| SavedCage::parse(v, &ids).map(|c| c.layout.instances[index].beam_deg);
     assert_eq!(parse(&v).unwrap(), 50);
     for degrees in [10, 24, 68, 90] {

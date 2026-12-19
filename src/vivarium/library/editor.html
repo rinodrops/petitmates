@@ -8,589 +8,1097 @@
       content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
     />
     <style>
-      :root {
+      body {
         color-scheme: light dark;
-        --bg: light-dark(white, #272727);
-        --ink: light-dark(#191b19, #f6f6f6);
-        --tile: light-dark(#ededed, #404040);
-        --green: #405f4c;
-        --accent: light-dark(var(--green), #9fcbb1);
-        --muted: light-dark(#717171, #cecece);
+        --ink: #202a25;
+        --quiet: #57635c;
+        --paper: #f8f9f7;
+        --cardbg: #fff;
+        --rim: #d9dfda;
+        --well: #e7eae7;
+        --tint: #286649;
+        --select: #e4f1e8;
+        --soft: #f0f4f1;
+        font:
+          13px/1.4 -apple-system,
+          BlinkMacSystemFont,
+          "Hiragino Sans",
+          "Yu Gothic UI",
+          sans-serif;
+        color: var(--ink);
+        font-variant-numeric: tabular-nums;
+        margin: 0;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          color-scheme: light dark;
+          --ink: #f1f4f1;
+          --quiet: #bbc6c0;
+          --paper: #272a29;
+          --cardbg: #353936;
+          --rim: #484e4b;
+          --well: #1b1f1d;
+          --tint: #9fdbb7;
+          --select: #314c3f;
+          --soft: #303530;
+          font:
+            13px/1.4 -apple-system,
+            BlinkMacSystemFont,
+            "Hiragino Sans",
+            "Yu Gothic UI",
+            sans-serif;
+          color: var(--ink);
+          font-variant-numeric: tabular-nums;
+          margin: 0;
+        }
       }
       * {
         box-sizing: border-box;
       }
-      body {
-        margin: 0;
-        background: var(--bg);
-        color: var(--ink);
-        font:
-          500 13px/1.45 "Segoe UI",
-          "Yu Gothic UI",
-          sans-serif;
-        user-select: none;
-      }
-      main {
-        position: relative;
-        max-width: 480px;
-        margin: auto;
-        height: 565px;
-        padding: 18px 16px 10px;
+      [hidden] {
+        display: none !important;
       }
       button,
-      select,
-      input {
+      select {
         font: inherit;
         color: inherit;
-        accent-color: var(--accent);
-        cursor: pointer;
-      }
-      button,
-      select {
         border: 0;
-        background: var(--tile);
-        border-radius: 6px;
-        height: 25px;
-        padding: 0 8px;
-      }
-      button:focus-visible,
-      input:focus-visible,
-      select:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
+        border-radius: 7px;
+        background: transparent;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-width: 0;
       }
       button:disabled {
-        opacity: 0.44;
+        opacity: 0.36;
         cursor: default;
       }
-      button:not(:disabled):hover,
-      select:hover {
-        filter: brightness(0.94);
+      button:not(:disabled):hover {
+        background: var(--select);
       }
-      button:active {
-        filter: brightness(0.87);
-      }
-      .primary,
-      [aria-pressed="true"] {
-        color: white;
-        background: var(--green);
-      }
-      .segment {
-        display: flex;
-        align-items: stretch;
-        background: var(--tile);
-        border-radius: 6px;
-        height: 25px;
-      }
-      .segment button {
-        flex: 1;
-        white-space: nowrap;
-        font-weight: 600;
-        position: relative;
-      }
-      .segment
-        button[aria-pressed="false"]
-        + button[aria-pressed="false"]:before {
-        content: "";
-        position: absolute;
-        left: 0;
-        top: 5px;
-        height: 15px;
-        border-left: 1px solid #9996;
-      }
-      #tabs {
-        margin: 0 8px;
-      }
-      .toolbar {
-        margin: 14px 2px 10px;
-        height: 25px;
+      .row,
+      .seg,
+      .caption,
+      .foot,
+      .head,
+      .tools,
+      .aux {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 7px;
       }
-      .toolbar > label {
-        min-width: 115px;
+      .row,
+      .foot,
+      .head,
+      .caption {
+        justify-content: space-between;
+      }
+      .wrap {
+        flex-wrap: wrap;
+      }
+      .pad {
+        padding: 13px 16px;
+        display: grid;
+        gap: 12px;
+        min-width: 0;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .seg {
+        gap: 2px;
+        padding: 3px;
+        background: var(--well);
+        border-radius: 9px;
+      }
+      .seg button {
+        flex: 1 1 0;
+        padding: 5px 4px;
+        min-height: 27px;
+        white-space: nowrap;
+      }
+      .seg button[aria-pressed="true"] {
+        color: var(--ink);
+        background: var(--cardbg);
+        box-shadow: 0 1px 3px #00140c21;
         font-weight: 500;
       }
+      .pill,
       select {
-        width: 177px;
-        height: 25px;
+        border: 1px solid var(--rim);
+        background: var(--cardbg);
+        padding: 5px 10px;
+        min-height: 29px;
+        box-shadow: 0 1px 1px #00130b08;
       }
-      .pager {
-        margin-left: auto;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        width: 119px;
-        font-variant-numeric: tabular-nums;
+      .tool {
+        width: 28px;
+        height: 27px;
       }
-      .pager button {
-        width: 35px;
-        font-size: 19px;
-        line-height: 20px;
+      .go {
+        background: #28694c !important;
+        color: #fff;
+        padding: 5px 20px;
+        border: 1px solid #174f38;
       }
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 8px;
+      .go:hover {
+        background: #22563f !important;
       }
-      .grid:not(.background) {
-        grid-template-rows: 123px 123px;
-      }
-      .card {
-        height: 123px;
-        padding: 3px 8px 4px;
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        font-size: 11.5px;
-        line-height: 15px;
-        text-align: left;
-        align-items: stretch;
-      }
-      .card span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .card img,
-      .checker {
-        display: block;
-        height: 84px;
-        width: 100%;
-        object-fit: contain;
-        margin-bottom: 2px;
-        flex: none;
-      }
-      .background {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      .background .card {
-        height: 168px;
-      }
-      .background img,
-      .checker {
-        height: auto;
-        aspect-ratio: 3/2;
-        margin-bottom: 5px;
-      }
-      .checker {
-        background: repeating-conic-gradient(#ddd 0 25%, #f0f0f0 0 50%) 0 0/16px
-          16px;
-      }
-      .size {
-        height: 25px;
-        margin: 4px 2px 0;
-        font-weight: 600;
-      }
-      .row {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        align-items: center;
-        grid-template-rows: 20px 23px;
-        height: 46px;
-        margin: 0 2px;
-      }
-      .paired {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 20px;
-      }
-      .beam {
-        position: relative;
-      }
-      .beam-presets {
-        position: absolute;
-        display: flex;
+      .foot {
+        border-top: 1px solid var(--rim);
+        padding: 9px 13px;
+        background: var(--soft);
         gap: 4px;
-        left: 117px;
-        top: -2px;
+        flex-wrap: wrap;
       }
-      .beam-presets button {
-        width: 78px;
-        height: 24px;
+      .caption,
+      .muted {
+        font-size: 12px;
+        color: var(--quiet);
       }
-      output {
-        font-variant-numeric: tabular-nums;
-        width: 70px;
-        text-align: left;
+      .field {
+        display: grid;
+        grid-template-columns: 87px minmax(48px, 1fr) 60px;
+        align-items: center;
+        gap: 8px;
+        min-height: 26px;
+      }
+      .field output {
+        text-align: right;
+        font-weight: 500;
+        color: var(--tint);
+      }
+      input[type="range"] {
+        margin: 0;
+        width: 100%;
+        min-width: 0;
+        appearance: none;
+        height: 22px;
+        background: transparent;
+        accent-color: var(--tint);
       }
       input[type="range"]::-webkit-slider-runnable-track {
-        height: 6px;
-        border-radius: 4px;
+        height: 5px;
+        border-radius: 5px;
         background: linear-gradient(
           to right,
-          var(--accent) var(--fill),
-          var(--tile) var(--fill)
+          var(--tint) var(--p),
+          var(--rim) var(--p)
         );
       }
       input[type="range"]::-webkit-slider-thumb {
         appearance: none;
-        width: 20px;
-        height: 15px;
+        background: #fff;
+        box-shadow: 0 1px 4px #0004;
+        border: 1px solid #0002;
+        border-radius: 50%;
+        width: 16px;
+        height: 16px;
+        margin-top: -5.5px;
+      }
+      .fields {
+        display: grid;
+        gap: 4px;
+      }
+      .head {
+        gap: 10px;
+      }
+      .head img {
+        width: 62px;
+        height: 44px;
+        object-fit: contain;
+      }
+      .title {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
+      .stack {
+        flex: 1;
+        display: grid;
+        gap: 2px;
+      }
+      .inset {
+        padding: 9px 10px;
+        border-radius: 9px;
+        background: var(--select);
+        color: var(--tint);
+        font-weight: 500;
+        font-size: 12px;
+        flex-wrap: wrap;
+      }
+      .switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+      }
+      input[type="checkbox"] {
+        margin: 0;
+        appearance: none;
+        background: #959d99;
+        width: 30px;
+        height: 18px;
         border-radius: 12px;
-        background: white;
-        box-shadow: 0 1px 5px #0003;
-        margin-top: -5px;
-      }
-      input[type="range"] {
-        appearance: none;
-        background: transparent;
-        margin: 0;
-        width: 100%;
-        height: 20px;
-        grid-column: 1/-1;
-      }
-      .actions,
-      .pool {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        margin: 2px;
-      }
-      .actions label {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-width: 136px;
-        justify-content: space-between;
-      }
-      input[role="switch"] {
-        appearance: none;
         position: relative;
-        width: 46px;
-        height: 22px;
-        border-radius: 20px;
-        background: #9999;
-        margin: 0;
+        flex-shrink: 0;
       }
-      input[role="switch"]:checked {
-        background: #007aff;
-      }
-      input[role="switch"]:after {
+      input[type="checkbox"]:after {
         content: "";
         position: absolute;
-        background: white;
-        box-shadow: 0 1px 2px #0003;
-        border-radius: 12px;
-        width: 24px;
-        height: 18px;
+        background: #fff;
+        border-radius: 50%;
+        box-shadow: 0 1px 3px #0003;
+        width: 14px;
+        height: 14px;
         top: 2px;
         left: 2px;
       }
-      input[role="switch"]:checked:after {
-        left: 20px;
+      input[type="checkbox"]:checked {
+        background: #38845f;
       }
-      .actions {
-        margin-top: -3px;
+      input[type="checkbox"]:checked:after {
+        left: 14px;
       }
-      .actions button {
-        min-width: 152px;
+      .gallery {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
       }
-      .water {
-        padding-top: 24px;
-      }
-      .water .row {
-        margin-bottom: 26px;
-      }
-      .pool {
-        margin-top: 19px;
-        gap: 32px;
-      }
-      .pool > span {
-        width: 115px;
-      }
-      .pool .segment {
-        width: 156px;
-      }
-      #status {
-        position: absolute;
-        bottom: 40px;
-        left: 17px;
-        right: 17px;
-        font-size: 12.5px;
-        line-height: 16px;
-        overflow-wrap: anywhere;
-        max-height: 40px;
-        overflow: auto;
-      }
-      .error {
-        color: light-dark(#9d2725, #ffb1a9);
-      }
-      footer {
-        position: absolute;
-        bottom: 10px;
-        right: 16px;
+      .tile {
+        border: 1px solid var(--rim);
+        background: var(--cardbg);
         display: flex;
-        gap: 8px;
+        flex-direction: column;
+        gap: 4px;
+        padding: 7px 3px;
+        font-size: 12px;
+        min-width: 0;
       }
-      footer button {
-        min-width: 96px;
+      .tile img {
+        width: 100%;
+        height: 44px;
+        object-fit: contain;
+      }
+      .tile[aria-pressed="true"],
+      .entry[aria-pressed="true"] {
+        background: var(--select);
+        border-color: var(--tint);
+        color: var(--tint);
+      }
+      .entry {
+        display: flex;
+        justify-content: flex-start;
+        align-items: center;
+        border: 1px solid var(--rim);
+        background: var(--cardbg);
+        gap: 9px;
+        text-align: left;
+        padding: 7px 10px;
+        flex: 1;
+      }
+      .entry img {
+        width: 44px;
+        height: 37px;
+        object-fit: contain;
+      }
+      .entry span {
+        display: block;
+        font-weight: 500;
+      }
+      .entry small {
+        font-size: 12px;
+        display: block;
+        color: var(--quiet);
+      }
+      .widepick {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 9px;
+      }
+      .landscape img {
+        object-fit: cover;
+        height: 76px;
+        border-radius: 4px;
+      }
+      .landscape {
+        padding: 6px;
+      }
+      .link {
+        font-size: 12px;
+        color: var(--tint);
+        padding: 4px;
+      }
+      .toolbar {
+        padding: 0 13px 8px;
+        gap: 4px;
+      }
+      .title {
+        font-size: 16px;
+      }
+      .head {
+        border-bottom: 1px solid var(--rim);
+        padding: 3px 0 10px;
+      }
+      html,
+      body {
+        height: 100%;
+        overflow: hidden;
+      }
+      body {
+        background: var(--paper);
+        display: flex;
+        flex-direction: column;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      button,
+      select,
+      input {
+        cursor: pointer;
+      }
+      button,
+      select {
+        white-space: nowrap;
+      }
+      .toolbar {
+        padding-top: 12px;
+        flex: none;
+      }
+      .toolbar .tools {
+        gap: 4px;
+      }
+      .toolbar button[aria-pressed="true"] {
+        background: var(--select);
+      }
+      :lang(en) .toolbar .tools {
+        gap: 1px;
+      }
+      :lang(en) .toolbar .link {
+        font-size: 11px;
+        gap: 3px;
+      }
+      :lang(en) .toolbar .pill {
+        padding-inline: 6px;
+      }
+      main {
+        flex: 1;
+        overflow: auto;
+        min-height: 0;
+      }
+      .pad {
+        padding-top: 6px;
+        align-content: start;
+      }
+      .foot {
+        flex: none;
+        flex-wrap: nowrap;
+      }
+      .status {
+        color: var(--tint);
+        font-size: 11px;
+        text-align: center;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+      }
+      .status.error {
+        color: light-dark(#a33315, #ffb6a0);
+      }
+      svg {
+        flex: none;
+        display: block;
+      }
+      .title {
+        line-height: 1.3;
+      }
+      .head {
+        min-height: 58px;
+      }
+      .head .stack {
+        min-width: 0;
+      }
+      .tile {
+        white-space: normal;
+        line-height: 1.25;
+      }
+      .tile span {
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      .tile img,
+      .head img {
+        display: block;
+      }
+      img:not([src]) {
+        visibility: hidden;
+      }
+      .tile .clear {
+        height: 76px;
+        width: 100%;
+        border-radius: 4px;
+        background: repeating-conic-gradient(
+            var(--rim) 0 25%,
+            var(--paper) 0 50%
+          )
+          0 0/16px 16px;
+      }
+      .tool svg,
+      .link svg {
+        width: 16px;
+        height: 16px;
+      }
+      .field {
+        min-height: 28px;
+      }
+      .field output {
+        white-space: nowrap;
+      }
+      .fields .seg {
+        margin: 4px 0;
+      }
+      .field input:focus-visible,
+      button:focus-visible {
+        outline: 2px solid var(--tint);
+        outline-offset: 1px;
+      }
+      .gallery button {
+        position: relative;
+      }
+      .number {
+        position: absolute;
+        top: 4px;
+        left: 5px;
+        color: var(--tint);
+        font-size: 11px;
+      }
+      .empty {
+        padding: 58px 6px;
+        text-align: center;
+        display: grid;
+        gap: 12px;
+        justify-items: center;
+      }
+      .switch input {
+        margin: 0;
+      }
+      .toolbar .link {
+        gap: 4px;
+      }
+      .bar {
+        text-align: center;
+        flex: 0 0 36px;
+        line-height: 36px;
         font-weight: 600;
       }
-      footer .primary {
-        min-width: 82px;
+      .bar + .toolbar {
+        padding-top: 0;
+      }
+      .pad.dense {
+        gap: 8px;
+        padding-block: 4px 8px;
+      }
+      .dense .fields {
+        gap: 2px;
+      }
+      .dense .field {
+        min-height: 25px;
+      }
+      .dense .fields .seg {
+        margin: 0;
+      }
+      .dense .head {
+        padding: 2px 0 8px;
+        min-height: 54px;
+      }
+      .dense .inset {
+        padding: 7px 10px;
+      }
+      .shore .field {
+        grid-template-columns: 111px minmax(40px, 1fr) 60px;
+      }
+      .shore .subject {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        min-height: 33px;
+      }
+      .shore .subject img {
+        width: 53px;
+        height: 29px;
+        object-fit: contain;
+      }
+      .shore .subject .title {
+        flex: 1;
+      }
+      .number {
+        background: var(--cardbg);
+        border-radius: 5px;
+        min-width: 15px;
+      }
+      .lamp.pad { gap: 6px; }
+      .lamp .field { grid-template-columns: 96px minmax(45px, 1fr) 59px; }
+      .lamp .fields { gap: 1px; }
+      .lamp .head { min-height: 45px; padding-bottom: 4px; }
+      .lamp .head img { max-height: 42px; }
+      .heat-row, .temperatures, .legend {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .heat-row { min-height: 26px; }
+      .temperatures { font-weight: 600; color: var(--tint); }
+      .temperatures button { font-size: 12px; padding: 4px 6px; border-radius: 6px; color: inherit; }
+      .temperatures button[aria-pressed=true] { background: var(--select); }
+      .legend { font-size: 11px; }
+      .heat-scale {
+        flex: 1;
+        display: flex;
+        justify-content: space-between;
+        border-radius: 4px;
+        background: linear-gradient(90deg,#313180,#1a74ba,#1ac6b2,#ffda55,#fc642b,#c0204c) top / 100% 7px no-repeat;
+        padding-top: 9px;
       }
     </style>
   </head>
   <body>
-    <main>
-      <nav id="tabs" class="segment"></nav>
-      <section></section>
-      <div id="status" role="status"></div>
-      <footer></footer>
-    </main>
+    <header class="row toolbar"></header>
+    <main><section class="pad"></section></main>
+    <footer class="foot">
+      <div class="tools"></div>
+      <div role="status" class="status"></div>
+      <div class="tools"></div>
+    </footer>
     <script>
       "use strict";
-      const ja = window.japanese,
-        t = (a, b) => (ja ? a : b),
-        q = (s) => document.querySelector(s);
-      document.documentElement.lang = ja ? "ja" : "en";
+      const t = (ja, en) => (window.japanese ? ja : en);
+      document.documentElement.lang = t("ja", "en");
+      const q = (s) => document.querySelector(s);
+      if (navigator.platform.includes("Mac")) {
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        bar.textContent = t("インスペクター", "Inspector");
+        document.body.prepend(bar);
+      }
       const send = (tag, value = 0) =>
         window.ipc.postMessage(JSON.stringify({ tag, value: Number(value) }));
+      const tab = (n) => send(1, n);
       const images = new Map();
-      function node(parent, tag, text = "", cls = "") {
+      const icons = {
+        plus: "M12 5v14M5 12h14",
+        left: "M15 5l-7 7 7 7",
+        right: "M9 5l7 7-7 7",
+        layers: "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5M2 17l10 5 10-5",
+        water: "M2 6q3-3 6 0t6 0t7 0M2 12q3-3 6 0t6 0t7 0M2 18q3-3 6 0t6 0t7 0",
+        sun: "M16 7a7 7 0 1 0 1 10A8 8 0 0 1 16 7M12 1v2M2 12H1M4 4l1 1M12 21v2M4 20l1-1M20 3v4M18 5h4",
+        photo:
+          "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2zM3 17l5-5 4 4 5-6 4 4M8 7a1 1 0 1 0 .01 0",
+        undo: "M9 4L3 10l6 6M3 10h11a6 6 0 0 1 6 6v3",
+        redo: "M15 4l6 6-6 6M21 10H10a6 6 0 0 0-6 6v3",
+        trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7",
+      };
+      function node(parent, tag, cls, text) {
         const el = document.createElement(tag);
-        el.className = cls;
-        el.textContent = text;
+        if (cls) el.className = cls;
+        if (text) el.textContent = text;
         parent.append(el);
         return el;
       }
-      function button(parent, title, action, active) {
-        const b = node(parent, "button", title);
-        b.onclick = action;
-        if (active !== undefined)
-          b.setAttribute("aria-pressed", String(active));
+      function div(p, cls, text) {
+        return node(p, "div", cls, text);
+      }
+      function button(p, title, cls, fn, icon, alt) {
+        const b = node(p, "button", cls);
+        if (icon) {
+          const svg = document.createElementNS(
+            "http://www.w3.org/2000/svg",
+            "svg",
+          );
+          for (const [k, v] of Object.entries({
+            viewBox: "0 0 24 24",
+            width: 16,
+            height: 16,
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+            "stroke-width": 1.85,
+            "aria-hidden": true,
+          }))
+            svg.setAttribute(k, v);
+          const path = document.createElementNS(svg.namespaceURI, "path");
+          path.setAttribute("d", icons[icon]);
+          svg.append(path);
+          b.append(svg);
+        }
+        if (title) node(b, "span", "", title);
+        if (alt) {
+          b.title = alt;
+          b.setAttribute("aria-label", alt);
+        }
+        b.onclick = fn;
         return b;
       }
-      function segment(parent, items, current, tag) {
-        parent.replaceChildren();
-        items.forEach((title, n) =>
-          button(parent, title, () => send(tag, n), current === n),
+      function image(p, card) {
+        if (!card.id) {
+          div(p, "clear");
+          return;
+        }
+        const im = node(p, "img");
+        im.alt = "";
+        im.draggable = false;
+        im.dataset.id = card.id;
+        if (images.has(card.id)) im.src = images.get(card.id);
+        if (card.flip) im.style.transform = "scaleX(-1)";
+      }
+      function pressed(b, on) {
+        b.setAttribute("aria-pressed", String(Boolean(on)));
+      }
+      function segment(p, names, active, fn) {
+        const bar = div(p, "seg");
+        names.forEach((name, i) =>
+          pressed(
+            button(bar, name, "", () => fn(i)),
+            active === i,
+          ),
         );
       }
-      function page(bar, v, bg) {
-        if (v.pages <= 1) return;
-        const p = node(bar, "div", "", "pager");
-        const left = button(p, "‹", () => send(bg ? 13 : 11));
-        left.disabled = v.page === 0;
-        left.setAttribute("aria-label", t("前のページ", "Previous page"));
-        node(p, "span", v.page + 1 + "/" + v.pages);
-        const right = button(p, "›", () => send(bg ? 14 : 12));
-        right.disabled = v.page + 1 >= v.pages;
-        right.setAttribute("aria-label", t("次のページ", "Next page"));
+      function toggle(p, label, on, tag) {
+        const row = node(p, "label", "switch");
+        const box = node(row, "input");
+        box.type = "checkbox";
+        box.checked = on;
+        box.onchange = () => send(tag, box.checked);
+        node(row, "span", "", label);
       }
-      let sliding = false,
-        lastView;
-      function range(parent, title, tag, val, min, max, unit) {
-        const row = node(parent, "label", "", "row");
-        node(row, "span", title);
-        const out = node(row, "output");
-        const input = node(row, "input");
+      let last,
+        sliding = null;
+      function finish() {
+        if (sliding) {
+          sliding = null;
+          send(19);
+        }
+      }
+      function range(p, label, tag, min, max, value, unit) {
+        const row = node(p, "label", "field");
+        node(row, "span", "", label);
+        const input = node(row, "input"),
+          out = node(row, "output");
         input.type = "range";
         input.min = min;
         input.max = max;
-        input.step = unit === "cm" ? 0.1 : 1;
-        input.value = val;
-        const read = () => {
+        input.disabled = min >= max;
+        input.step = tag === 39 ? 0.5 : tag === 38 ? 5 : unit === " cm" ? 0.1 : 1;
+        input.value = value;
+        input.setAttribute("aria-label", label);
+        function draw() {
+          out.textContent =
+            Number(input.value).toFixed(unit === " cm" ? 1 : 0) + unit;
           input.style.setProperty(
-            "--fill",
-            ((Number(input.value) - min) / (max - min)) * 100 + "%",
+            "--p",
+            (100 * (input.value - min)) / (max - min || 1) + "%",
           );
-          out.value =
-            Number(input.value).toFixed(unit === "cm" ? 1 : 0) +
-            (unit === "cm" ? " " : "") +
-            unit;
+        }
+        function begin() {
+          if (!sliding) {
+            sliding = input;
+            send(18);
+          }
+        }
+        input.onpointerdown = begin;
+        input.onkeydown = (e) => {
+          if (/^(Arrow|Page|Home|End)/.test(e.key)) begin();
         };
-        read();
-        input.onpointerdown = () => (sliding = true);
         input.oninput = () => {
-          read();
+          draw();
           send(tag, input.value);
         };
-        input.setAttribute("aria-label", title);
+        input.onkeyup = finish;
+        input.onblur = finish;
+        draw();
       }
-      window.addEventListener("pointerup", () => {
-        if (sliding) {
-          sliding = false;
-          send(0);
-        }
-      });
-      window.addEventListener("pointercancel", () => {
-        sliding = false;
-        send(0);
-      });
-      function picker(body, v) {
-        const bg = v.tab === 2,
-          bar = node(body, "div", "", "toolbar");
-        const title = node(
-          bar,
-          "label",
-          bg
-            ? t("背景を選ぶ", "Choose a background")
-            : t("素材を選ぶ", "Choose a prop"),
-        );
-        if (!bg) {
-          const sel = node(bar, "select");
-          title.htmlFor = sel.id = "category";
-          v.categories.forEach((name) => node(sel, "option", name));
-          sel.selectedIndex = v.category;
-          sel.onchange = () => send(10, sel.selectedIndex);
-        }
-        page(bar, v, bg);
-        const grid = node(body, "div", "", bg ? "grid background" : "grid");
-        for (const c of v.cards) {
-          const b = button(grid, "", () => send(c.tag), c.active);
-          b.className = "card";
-          b.title = c.name;
-          if (c.id) {
-            const img = node(b, "img");
-            img.alt = "";
-            img.dataset.id = c.id;
-            if (images.has(c.id)) img.src = images.get(c.id);
-          } else node(b, "div", "", "checker");
-          node(b, "span", c.name);
-          if (c.width) node(b, "span", c.width);
-        }
-        if (!bg && v.selection) {
-          const s = v.selection;
-          node(body, "div", s.size, "size");
-          const transforms =
-            s.beam == null ? body : node(body, "div", "", "paired");
-          range(transforms, t("倍率", "Scale"), 30, s.scale, 50, 150, "%");
-          range(transforms, t("角度", "Angle"), 31, s.angle, -180, 180, "°");
-          if (s.beam != null) {
-            const beam = node(body, "div", "", "beam");
-            range(
-              beam,
-              t("光の広がり", "Beam spread"),
-              34,
-              s.beam,
-              10,
-              90,
-              "°",
-            );
-            const presets = node(beam, "div", "", "beam-presets");
-            [
-              t("集光", "Spot"),
-              t("標準", "Standard"),
-              t("拡散", "Flood"),
-            ].forEach((name, i) => button(presets, name, () => send(35 + i)));
-          }
-          const a = node(body, "div", "", "actions"),
-            label = node(a, "label", t("左右反転", "Flip horizontally"));
-          const flip = node(label, "input");
-          flip.type = "checkbox";
-          flip.setAttribute("role", "switch");
-          flip.checked = s.flip;
-          flip.onchange = () => send(33, flip.checked);
-          button(a, t("選択した素材を削除", "Remove selected prop"), () =>
-            send(32),
-          );
-        }
+      for (const event of ["pointerup", "pointercancel", "blur"])
+        window.addEventListener(event, finish);
+      function head(p, card, subtitle) {
+        const row = div(p, "head");
+        image(row, card);
+        const stack = div(row, "stack");
+        div(stack, "title", card.name);
+        div(stack, "muted", subtitle);
+        button(row, t("一覧", "List"), "pill", () => tab(4), "layers");
       }
-      function terrain(body, v) {
-        const w = node(body, "div", "", "water"),
-          s = v.terrain;
+      let placement = false;
+      function readings(p, v) {
+        p.replaceChildren();
+        (v.readings || []).forEach(({ index, temp }, i) => {
+          const side = v.readings.length === 2
+            ? (i ? t("右 ", "R ") : t("左 ", "L ")) : "";
+          const b = button(p, side + temp.toFixed(1) + "°C", "", () => send(15, index));
+          pressed(b, index === v.selection?.index);
+        });
+      }
+      function heatPanel(p, v) {
+        const tools = div(p, "heat-row");
+        toggle(tools, t("サーモグラフィー", "Thermography"), v.thermal, 49);
+        if (!v.thermal) return;
+        readings(div(tools, "temperatures"), v);
+        const row = div(p, "legend");
+        div(row, "muted", t("仮想表面温度 °C", "Simulated °C"));
+        const scale = div(row, "heat-scale");
+        for (const tick of ["20", "25", "30", "35", "40", "45+"])
+          node(scale, "span", "", tick);
+      }
+      function selection(p, v) {
+        const s = v.selection;
         if (!s) {
-          node(
-            w,
-            "p",
+          const box = div(p, "empty");
+          div(box, "title", t("素材を選択", "Choose a prop"));
+          div(
+            box,
+            "muted",
             t(
-              "水域と岸は「浅瀬・陸場」で編集できます。",
-              "Water and terrain are available in the pond habitat.",
+              "ケージ上の素材をクリックするか、一覧から選べます。",
+              "Click a prop in the vivarium or select it from the list.",
+            ),
+          );
+          button(
+            box,
+            t("配置済みの一覧", "Placed props"),
+            "pill",
+            () => tab(4),
+            "layers",
+          );
+          return;
+        }
+        head(p, s, s.category);
+        if (s.beam != null) {
+          segment(p, [t("照明", "Light"), t("配置", "Placement")], Number(placement), (i) => {
+            placement = Boolean(i);
+            window.updateLibrary(last);
+          });
+          if (!placement) {
+            const fields = div(p, "fields");
+            if (!s.wall) range(fields, t("水平位置", "Horizontal"), 26, 0, v.width, s.x, " cm");
+            if (s.drop != null) range(fields, t("吊り下げ長", "Suspension"), 39, 0, 9, s.drop, " cm");
+            range(fields, t("出力", "Power"), 38, 0, 100, s.watts, " W");
+            range(fields, t("光の広がり", "Beam angle"), 34, 10, 90, s.beam, "°");
+            segment(
+              fields,
+              [t("集光", "Focused"), t("標準", "Normal"), t("拡散", "Wide")],
+              [10, 50, 90].indexOf(s.beam),
+              (i) => send(35 + i),
+            );
+            heatPanel(p, v);
+            return;
+          }
+        }
+        const fields = div(p, "fields");
+        range(fields, t("倍率", "Scale"), 30, 50, 150, s.scale, "%");
+        range(fields, t("角度", "Angle"), 31, -180, 180, s.angle, "°");
+        if (!s.wall)
+          range(
+            fields,
+            t("水平位置", "Horizontal"),
+            26,
+            0,
+            v.width,
+            s.x,
+            " cm",
+          );
+        const strip = div(p, "inset row");
+        div(strip, "", t("寸法", "Dimensions"));
+        div(strip, "size", s.size);
+        const row = div(p, "row");
+        toggle(row, t("左右反転", "Flip horizontally"), s.flip, 33);
+        button(row, t("削除", "Remove"), "pill", () => send(32), "trash");
+      }
+      function pager(p, v, bg) {
+        const tools = div(p, "tools");
+        button(
+          tools,
+          "",
+          "tool",
+          () => send(bg ? 13 : 11),
+          "left",
+          t("前のページ", "Previous page"),
+        ).disabled = v.page === 0;
+        div(tools, "muted", v.page + 1 + " / " + v.pages);
+        button(
+          tools,
+          "",
+          "tool",
+          () => send(bg ? 14 : 12),
+          "right",
+          t("次のページ", "Next page"),
+        ).disabled = v.page + 1 >= v.pages;
+      }
+      function library(p, v) {
+        const placed = v.tab === 4;
+        segment(
+          p,
+          [t("素材を追加", "Add props"), t("配置済み", "Placed")],
+          placed ? 1 : 0,
+          (i) => tab(i ? 4 : 3),
+        );
+        if (!placed) {
+          const row = div(p, "row"),
+            sel = node(row, "select", "pill");
+          sel.setAttribute("aria-label", t("カテゴリ", "Category"));
+          v.categories.forEach((c, i) => {
+            const opt = node(sel, "option", "", c);
+            opt.selected = i === v.category;
+          });
+          sel.onchange = () => send(10, sel.selectedIndex);
+          pager(row, v, false);
+        }
+        const grid = div(p, "gallery");
+        if (!v.cards.length)
+          div(p, "muted", t("素材はありません。", "No props here."));
+        v.cards.forEach((c, i) => {
+          const b = button(grid, "", "tile", () =>
+            placed ? send(15, c.index) : send(c.tag),
+          );
+          image(b, c);
+          if (placed) {
+            node(b, "small", "number", String(i + 1));
+            b.title = c.name + " · " + c.size + " · " + c.x.toFixed(1) + " cm";
+          }
+          node(b, "span", "", c.name);
+          pressed(b, c.active);
+        });
+        if (placed && v.cards.length > 6) return;
+        div(
+          p,
+          "muted",
+          placed
+            ? t(
+                "一覧から選ぶとケージ上の素材が白枠で囲まれます。",
+                "Choose a prop to highlight it in the vivarium.",
+              )
+            : t(
+                "素材を選び、ケージ上で置く場所をクリックします。",
+                "Pick a prop, then click in the vivarium to place it.",
+              ),
+        );
+      }
+      function backgrounds(p, v) {
+        const row = div(p, "row");
+        div(row, "title", t("背景を選ぶ", "Choose a background"));
+        pager(row, v, true);
+        const list = div(p, "widepick");
+        for (const c of v.cards) {
+          const b = button(list, "", "tile landscape", () => send(c.tag));
+          image(b, c);
+          node(b, "span", "", c.name);
+          pressed(b, c.active);
+        }
+      }
+      function poolWidth(shore) {
+        return t("水底の幅 ", "Pool floor ") + shore.floor.toFixed(1) + " cm";
+      }
+      function terrain(p, v) {
+        const data = v.terrain;
+        if (!data) {
+          div(p, "title", t("水・地面", "Water & ground"));
+          div(
+            p,
+            "muted",
+            t(
+              "水位や岸の調整は「浅瀬・陸場」で利用できます。",
+              "Water and bank controls are available in Shoreline.",
             ),
           );
           return;
         }
-        [
-          [t("水位", "Water level"), 3, 16],
-          [t("砂の厚さ", "Sand thickness"), 1, 5],
-          [
-            t("水場側の端から岸まで", "Bank start from pool end"),
-            0,
-            s.maxStart,
-          ],
-          [t("岸の高低差", "Bank rise"), 4, 15],
-        ].forEach(([label, lo, hi], i) =>
-          range(w, label, 20 + i, s.values[i], lo, hi, "cm"),
+        segment(
+          p,
+          [t("片岸", "One bank"), t("砂地＋上陸台", "Sand + ramp")],
+          Number(Boolean(data.shore)),
+          (i) => send(42, i),
         );
-        node(
-          w,
-          "div",
-          t(
-            "水位はガラス底からの高さです。",
-            "Water level is measured from the glass bottom.",
+        if (data.shore) {
+          const shore = data.shore;
+          const row = div(p, "subject");
+          image(row, { id: "shore_ramp", flip: !data.right });
+          div(row, "title", t("砂地と上陸台", "Sand and ramp"));
+          toggle(row, t("左右反転", "Mirror banks"), data.right, 24);
+          const fields = div(p, "fields");
+          [
+            data.right ? t("右の砂地の幅", "Right sand") : t("左の砂地の幅", "Left sand"),
+            t("上陸台の平坦部", "Ramp platform"),
+            data.right ? t("左の砂地の幅", "Left sand") : t("右の砂地の幅", "Right sand"),
+            data.right ? t("左斜面の水平長", "Left slope run") : t("右斜面の水平長", "Right slope run"),
+            data.right ? t("左岸の高さ", "Left bank height") : t("右岸の高さ", "Right bank height"),
+          ].forEach((name, i) =>
+            range(fields, name, 43 + i, shore.min[i], shore.max[i], shore.values[i], " cm"),
+          );
+          range(fields, t("水深", "Water depth"), 48, 3, 8.5, shore.depth, " cm");
+          const strip = div(p, "inset row");
+          div(strip, "", t("台の斜面の水平長 ", "Ramp run ") + shore.run + " cm");
+          div(strip, "pool-floor", poolWidth(shore));
+          return;
+        }
+        head(
+          p,
+          { id: "water_dish", name: t("水・地面", "Water & ground") },
+          t("浅瀬・陸場", "Shoreline"),
+        );
+        const fields = div(p, "fields");
+        [
+          t("水深", "Depth"),
+          t("砂の厚さ", "Sand depth"),
+          t("岸の開始位置", "Bank start"),
+          t("陸場の高さ", "Bank height"),
+        ].forEach((name, i) =>
+          range(
+            fields,
+            name,
+            20 + i,
+            [3, 1, 0, 4][i],
+            [16, 5, data.maxStart, 15][i],
+            data.values[i],
+            " cm",
           ),
         );
-        const p = node(w, "div", "", "pool");
-        node(p, "span", t("水場の位置", "Pool side"));
         segment(
-          node(p, "div", "", "segment"),
-          [t("左", "Left"), t("右", "Right")],
-          Number(s.right),
-          24,
+          p,
+          [t("水域を左に", "Water on left"), t("水域を右に", "Water on right")],
+          Number(data.right),
+          (i) => send(24, i),
+        );
+        div(
+          p,
+          "inset",
+          t(
+            "水域の左右を変えると、岸が反転し、地面に接した素材の高さが変わります。",
+            "Switching sides mirrors the bank and adjusts the height of props on the ground.",
+          ),
         );
       }
+      function environment(p, v) {
+        div(p, "title", t("時間帯", "Time of day"));
+        segment(
+          p,
+          [t("自動", "Auto"), t("日中", "Day"), t("夜間", "Night")],
+          v.time,
+          (i) => send(25, i),
+        );
+        div(
+          p,
+          "inset",
+          v.night
+            ? t("夜間のプレビュー", "Night preview")
+            : t("日中のプレビュー", "Day preview"),
+        );
+        div(
+          p,
+          "muted",
+          t(
+            "編集中だけの表示です。自動では端末の時刻に合わせて、7時から18時までを日中として表示します。",
+            "Only affects the preview. Auto shows daylight from 7 AM to 6 PM local time.",
+          ),
+        );
+        heatPanel(p, v);
+      }
+      const footer = q("footer"),
+        tools = footer.firstElementChild;
+      const undo = button(
+        tools,
+        "",
+        "tool",
+        () => send(16),
+        "undo",
+        t("取り消す", "Undo"),
+      );
+      const redo = button(
+        tools,
+        "",
+        "tool",
+        () => send(17),
+        "redo",
+        t("やり直す", "Redo"),
+      );
+      button(footer.lastElementChild, t("キャンセル", "Cancel"), "pill", () =>
+        send(40),
+      );
+      button(footer.lastElementChild, t("確定", "Apply"), "go", () => send(41));
       window.updateLibrary = (v) => {
         if (v.thumbnail) {
           images.set(v.thumbnail, v.src);
-          for (const img of document.querySelectorAll(".card img")) {
-            if (img.dataset.id === v.thumbnail) img.src = v.src;
-          }
+          document.querySelectorAll("img").forEach((im) => {
+            if (im.dataset.id === v.thumbnail) im.src = v.src;
+          });
           return;
         }
-        if (v.tab === undefined) return;
-        lastView = v;
-        const status = q("#status");
-        status.className = v.error ? "error" : "";
+        const status = q(".status");
         status.textContent =
-          v.error ||
-          (v.armed
-            ? t(
-                "ケージ内の置きたい位置をクリック",
-                "Click in the vivarium to place the prop",
-              )
-            : v.tab === 0
-              ? t(
-                  "配置済みの素材はドラッグで移動できます。",
-                  "Drag a placed prop to move it.",
-                )
-              : "");
-        status.title = status.textContent;
+          v.error || (v.armed ? t("ケージ内をクリック", "Click to place") : "");
+        status.classList.toggle("error", Boolean(v.error));
+        undo.disabled = !v.undo;
+        redo.disabled = !v.redo;
         if (sliding) {
+          if (q(".pool-floor") && v.terrain?.shore)
+            q(".pool-floor").textContent = poolWidth(v.terrain.shore);
+          if (q(".temperatures")) readings(q(".temperatures"), v);
           if (q(".size") && v.selection)
             q(".size").textContent = v.selection.size;
           return;
         }
         const focus = document.activeElement.getAttribute("aria-label");
-        segment(
-          q("#tabs"),
-          [
-            t("素材", "Props"),
-            t("水・地面", "Water & ground"),
-            t("背景", "Background"),
-          ],
-          v.tab,
-          1,
-        );
-        const body = q("section");
+        const top = q("header"),
+          body = q("section"),
+          scroll = last?.tab === v.tab && !!last?.terrain?.shore === !!v.terrain?.shore ? q("main").scrollTop : 0;
+        if (last?.selection?.index !== v.selection?.index) placement = false;
+        last = v;
+        body.classList.toggle("lamp", v.selection?.beam != null);
+        top.replaceChildren();
         body.replaceChildren();
-        if (v.tab === 1) terrain(body, v);
-        else picker(body, v);
+        body.classList.toggle("dense", v.selection?.beam != null || !!v.terrain);
+        body.classList.toggle("shore", !!v.terrain?.shore);
+        button(
+          top,
+          v.tab ? t("選択に戻る", "Back") : t("素材を追加", "Add prop"),
+          "pill",
+          () => tab(v.tab ? 0 : 3),
+          v.tab ? "left" : "plus",
+        );
+        const nav = div(top, "tools");
+        for (const [label, i, icon] of [
+          [t("水・地面", "Ground"), 1, "water"],
+          [t("環境", "Environment"), 5, "sun"],
+          [t("背景", "Backdrop"), 2, "photo"],
+        ])
+          pressed(
+            button(nav, label, "link", () => tab(i), icon),
+            v.tab === i,
+          );
+        [selection, terrain, backgrounds, library, library, environment][v.tab](
+          body,
+          v,
+        );
+        q("main").scrollTop = scroll;
         if (focus)
-          Array.from(body.querySelectorAll("input"))
-            .find((i) => i.getAttribute("aria-label") === focus)
-            ?.focus();
+          Array.from(body.querySelectorAll("input,select"))
+            .find((el) => el.getAttribute("aria-label") === focus)
+            ?.focus({ preventScroll: true });
       };
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") send(40);
-        if (e.key === "Delete" && lastView?.tab === 0 && lastView.selection)
+        if (
+          (e.key === "Delete" || e.key === "Backspace") &&
+          last?.tab === 0 &&
+          last.selection &&
+          !e.repeat
+        )
           send(32);
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+          e.preventDefault();
+          send(e.shiftKey ? 17 : 16);
+        }
       });
-      button(q("footer"), t("キャンセル", "Cancel"), () => send(40));
-      button(q("footer"), t("確定", "Apply"), () => send(41)).className =
-        "primary";
       send(0);
     </script>
   </body>
