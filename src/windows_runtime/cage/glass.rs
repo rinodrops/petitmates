@@ -132,6 +132,35 @@ mod tests {
     }
 
     #[test]
+    fn native_move_accepts_the_pending_pixel_size_without_rescaling() {
+        let cage = Cage::create(
+            VivariumConfig {
+                enabled: false,
+                z_order: ZOrder::Normal,
+                ..Default::default()
+            },
+            LayoutLoader::preset(habitat::Habitat::Dry),
+            LookConfig::default(),
+        )
+        .unwrap();
+        unsafe {
+            SetWindowLongPtrW(cage.hwnd, GWLP_USERDATA, GLASS_MOVED);
+            for (dpi, w, h) in [(192, 1600, 600), (144, 1600, 600), (96, 800, 300)] {
+                let mut pending = SIZE { cx: w, cy: h };
+                let result = SendMessageW(
+                    cage.hwnd,
+                    WM_GETDPISCALEDSIZE,
+                    dpi,
+                    (&mut pending as *mut SIZE) as LPARAM,
+                );
+                assert_eq!(result, 1);
+                assert_eq!((pending.cx, pending.cy), (w, h));
+            }
+            SetWindowLongPtrW(cage.hwnd, GWLP_USERDATA, 0);
+        }
+    }
+
+    #[test]
     fn preview_reuses_original_premultiplied_pixels() {
         let p = Preview::new(
             vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8, 9, 10, 11, 12],

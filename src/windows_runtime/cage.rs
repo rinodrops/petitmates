@@ -334,6 +334,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 });
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
+            // WM_MOVING already supplied device pixels. Accept that pending
+            // size so the native loop won't multiply it by the DPI ratio again.
+            WM_GETDPISCALEDSIZE if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == GLASS_MOVED => 1,
             WM_DPICHANGED => {
                 // A native move owns the frame. During a resize or pet
                 // capture keep one coordinate system through mouse-up.
