@@ -12,7 +12,12 @@ rust_target_x86   := "x86_64-apple-darwin"
 
 settings_dir    := env_var_or_default("SETTINGS_DIR", "../settings")
 export SETTINGS_SCHEMA := justfile_directory() + "/schema.toml"
-win_target_dir  := "/tmp/pm-win"
+win_target_dir  := if os() == "windows" { "target" } else { "/tmp/pm-win" }
+win_python      := if os() == "windows" { "python" } else { "python3" }
+win_gnu         := "x86_64-pc-windows-gnu"
+win_msvc_arm64  := "aarch64-pc-windows-msvc"
+win_arch        := if os() + "-" + arch() == "windows-aarch64" { "arm64" } else { "x86_64" }
+win_target      := if win_arch == "arm64" { win_msvc_arm64 } else { win_gnu }
 dev_target_dir  := env_var_or_default("CARGO_TARGET_DIR", "target")
 
 default: help
@@ -142,27 +147,32 @@ install: darwin-build-arm64
 # Windows
 # ---------------------------------------------------------------------------
 
-win-build: _settings-icons
-    just _ico
-    CARGO_TARGET_DIR="{{win_target_dir}}" \
-        cargo build --release --target x86_64-pc-windows-gnu --bins --features settings-host
-    mkdir -p "dist/windows-x86_64"
-    cp "{{win_target_dir}}/x86_64-pc-windows-gnu/release/{{exe_name}}.exe" \
-        "dist/windows-x86_64/{{app_name}}.exe"
-    cp "{{win_target_dir}}/x86_64-pc-windows-gnu/release/settings.exe" \
-        "dist/windows-x86_64/Settings.exe"
-    cp "$(cargo metadata --locked --format-version 1 | python3 -c 'import json, pathlib, sys; print(next(pathlib.Path(p["manifest_path"]).parent / "x64/WebView2Loader.dll" for p in json.load(sys.stdin)["packages"] if p["name"] == "webview2-com-sys"))')" "dist/windows-x86_64/WebView2Loader.dll"
-    @echo "Windows build: dist/windows-x86_64"
+# Build native Arm64 on Windows Arm and preserve x64 cross-builds on macOS and Linux.
+win-build: (_win-build win_arch win_target)
 
-win-zip: win-build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ZIP="dist/{{pkg_name}}-v{{version}}-windows-x86_64.zip"
-    rm -f "${ZIP}"
-    cd "dist/windows-x86_64" && zip "../$(basename "${ZIP}")" "{{app_name}}.exe" "Settings.exe" "WebView2Loader.dll"
-    echo "Package: ${ZIP}"
+win-zip: win-build (_win-zip win_arch)
 
+win-build-x86_64: (_win-build "x86_64" win_gnu)
+
+win-build-arm64: (_win-build "arm64" win_msvc_arm64)
+
+win-zip-x86_64: win-build-x86_64 (_win-zip "x86_64")
+
+win-zip-arm64: win-build-arm64 (_win-zip "arm64")
+
+# Each release runner packages the target supported by its local toolchain.
 win-release: win-zip
+
+win-test-arm64: win-build-arm64
+    cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates
+    SETTINGS_BINARY="dist/windows-arm64/Settings.exe" cargo test --locked --release --target {{win_msvc_arm64}} --target-dir "{{win_target_dir}}" --features settings-host --bin petitmates packaged_settings_uses_one_zoom_control -- --ignored
+
+_win-build arch target: _settings-icons
+    cargo build --locked --release --target {{target}} --target-dir "{{win_target_dir}}" --bins --features settings-host
+    {{win_python}} scripts/windows_package.py stage {{arch}} "{{win_target_dir}}/{{target}}/release"
+
+_win-zip arch:
+    {{win_python}} scripts/windows_package.py zip {{arch}} "dist/{{pkg_name}}-v{{version}}-windows-{{arch}}.zip"
 
 # ---------------------------------------------------------------------------
 # Utilities
@@ -244,17 +254,6 @@ _icns icns_out:
     ICNS_OUT_ABS="$(cd "$(dirname "{{icns_out}}")" && pwd)/$(basename "{{icns_out}}")"
     iconutil -c icns "${ICONSET}" -o "${ICNS_OUT_ABS}"
     rm -rf "${ICONSET_WORK}"
-
-_ico:
-    #!/usr/bin/env bash
-    if [ ! -f "assets/appicon.png" ]; then
-        echo "Note: assets/appicon.png not found — skipping .ico generation."
-        exit 0
-    fi
-    set -euo pipefail
-    magick "assets/appicon.png" \
-        -define icon:auto-resize=256,128,64,48,32,16 \
-        "assets/appicon.ico"
 
 _require-dmgbuild:
     #!/usr/bin/env bash

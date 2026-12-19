@@ -85,7 +85,7 @@
 | プラットフォーム | 要件                                                        |
 | ---------------- | ----------------------------------------------------------- |
 | macOS            | macOS 13 Ventura 以降（Apple Silicon または Intel）         |
-| Windows          | Windows 11，x86-64                                          |
+| Windows          | Windows 11，x86-64 / Arm64                                  |
 
 画面収録の権限は**不要**です。公開されているウィンドウ情報 API のみを使用します。
 
@@ -101,8 +101,10 @@
 
 ### Windows
 
-1. [Releases](https://github.com/rinodrops/petitmates/releases/latest) から **`Petit-Mates-vX.X.X-windows-x86_64.zip`** をダウンロードします。
-2. ZIP を展開し，**`WebView2Loader.dll`**、**`Settings.exe`**、**`Petit Mates.exe`** を同じフォルダーに置きます。
+1. [Releases](https://github.com/rinodrops/petitmates/releases/latest) からお使いの PC 用の ZIP をダウンロードします。
+   - **`Petit-Mates-vX.X.X-windows-x86_64.zip`** は Intel・AMD 用です。
+   - **`Petit-Mates-vX.X.X-windows-arm64.zip`** は Snapdragon などの Arm プロセッサ用です。
+2. ZIP の中身をすべて同じフォルダーに展開します。両版に **`Petit Mates.exe`** と **`Settings.exe`** が入っています。x64 版には **`WebView2Loader.dll`** も入っています。
 3. **`Petit Mates.exe`** を実行すると，タスクトレイにアイコンが表示されます。
 
 ## 使い方
