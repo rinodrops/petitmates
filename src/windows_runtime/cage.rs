@@ -39,34 +39,16 @@ struct Layers {
 
 mod resize;
 mod editor;
-/// A fraction of the undecorated glass, independent of the current display.
-#[derive(Clone, Copy)]
-struct GlassGrab(f64, f64);
-
-impl GlassGrab {
-    fn new(pt: POINT, r: RECT) -> Self {
-        Self(
-            (pt.x - r.left) as f64 / (r.right - r.left).max(1) as f64,
-            (pt.y - r.top) as f64 / (r.bottom - r.top).max(1) as f64,
-        )
-    }
-
-    fn frame(self, pt: POINT, w: i32, h: i32) -> RECT {
-        let left = pt.x - (self.0 * w as f64).round() as i32;
-        let top = pt.y - (self.1 * h as f64).round() as i32;
-        RECT {
-            left,
-            top,
-            right: left + w,
-            bottom: top + h,
-        }
-    }
-}
+mod glass;
+use glass::{GlassGrab, Preview};
 
 pub(super) struct Cage {
     cycle: vivarium::cycle::Cycle,
     editor: Option<editor::Editor>,
     glass_grab: Option<GlassGrab>,
+    glass_preview: Option<Preview>,
+    // A straddling cage must retain the scale chosen at mouse-up.
+    drop_point: Option<POINT>,
     resize: Option<resize::Resize>,
     transfer: Option<Transfer>,
     transfer_start: (i32, i32),
@@ -183,6 +165,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let Ok(mut state) = cell.try_borrow_mut() else { return };
                     if let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) {
                         c.glass_grab = None;
+                        c.glass_preview = None;
+                        c.last_draw = None;
                     }
                 });
                 result
@@ -287,13 +271,25 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_MOVING => {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, GLASS_MOVED);
                 APP.with(|cell| {
-                    let Ok(state) = cell.try_borrow() else { return };
-                    let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return };
+                    let Ok(mut state) = cell.try_borrow_mut() else { return };
+                    let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) else { return };
                     let proposed = &mut *(lp as *mut RECT);
                     let mut pt = POINT { x: 0, y: 0 };
                     if let Some(grab) = c.glass_grab.filter(|_| GetCursorPos(&mut pt) != 0) {
+                        // The monitor containing most of the window can change
+                        // just because we resized it. Only the grip selects DPI.
+                        *proposed = grab.frame_at(pt, c.cfg.point_size(), |point| windows_wm::dpi_at(point, hwnd));
+                        c.drop_point = Some(pt);
                         let current = c.rect();
-                        *proposed = grab.frame(pt, current.right - current.left, current.bottom - current.top);
+                        let (w, h) = (proposed.right - proposed.left, proposed.bottom - proposed.top);
+                        if (w, h) != (current.right - current.left, current.bottom - current.top) {
+                            // The native move loop can apply position alone.
+                            SetWindowPos(hwnd, ptr::null_mut(), proposed.left, proposed.top, w, h,
+                                SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                        if let Some(preview) = &mut c.glass_preview {
+                            preview.present(hwnd, c.desktop.as_ref(), *proposed);
+                        }
                     }
                     if let Some(d) = &c.desktop {
                         d.move_to(proposed);
@@ -333,27 +329,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Some(c) = &mut app.cage {
                         c.last_draw = None;
                         c.next_shell_check = Instant::now();
+                        c.drop_point = None;
                     }
                 });
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
+            // WM_MOVING already supplied device pixels. Accept that pending
+            // size so the native loop won't multiply it by the DPI ratio again.
+            WM_GETDPISCALEDSIZE if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == GLASS_MOVED => 1,
             WM_DPICHANGED => {
-                // During a resize or pet capture keep one coordinate system
-                // through mouse-up. The next tick picks up the latest scale.
-                let mut r = *(lp as *const RECT);
+                // A native move owns the frame. During a resize or pet
+                // capture keep one coordinate system through mouse-up.
+                let r = *(lp as *const RECT);
                 let apply = APP.with(|cell| {
                     let Ok(state) = cell.try_borrow() else { return false };
                     let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return true };
-                    if c.resize.is_some() || c.transfer.is_some() {
-                        return false;
-                    }
-                    let mut pt = POINT { x: 0, y: 0 };
-                    if let Some(grab) = c.glass_grab.filter(|_| GetCursorPos(&mut pt) != 0) {
-                        let (w, h) = c.cfg.point_size();
-                        let scale = (wp & 0xffff) as f64 / 96.;
-                        r = grab.frame(pt, (w * scale).round() as i32, (h * scale).round() as i32);
-                    }
-                    true
+                    c.resize.is_none() && c.transfer.is_none() && c.glass_grab.is_none()
+                        && c.drop_point.is_none()
                 });
                 if apply {
                     SetWindowPos(hwnd, ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top,
@@ -429,6 +421,8 @@ impl Cage {
             editor: None,
             cycle: Default::default(),
             glass_grab: None,
+            glass_preview: None,
+            drop_point: None,
             resize: None,
             transfer: None,
             transfer_start: (0, 0),
@@ -580,13 +574,16 @@ impl Cage {
     /// Reconcile the input window with the raster size. Resizing the
     /// backing bitmap alone never invalidates the logical walking surface.
     fn refresh_geometry(&mut self) -> bool {
-        if self.resize.is_some() || self.transfer.is_some() {
+        if self.resize.is_some() || self.transfer.is_some() || self.glass_grab.is_some() {
             return false;
         }
         let frame = self.rect();
-        let missing = self.glass_grab.is_none() && windows_wm::screen_for_rect(&frame).is_none();
+        let missing = windows_wm::screen_for_rect(&frame).is_none();
+        self.drop_point = self.drop_point.filter(|&pt| !missing && unsafe { PtInRect(&frame, pt) != 0 });
         let dpi = if missing {
             windows_wm::dpi_at(POINT { x: 0, y: 0 }, self.hwnd)
+        } else if let Some(pt) = self.drop_point {
+            windows_wm::dpi_at(pt, self.hwnd)
         } else {
             windows_wm::window_dpi(self.hwnd)
         };
@@ -608,12 +605,6 @@ impl Cage {
             let work = windows_wm::screen_info();
             x = work.left as i32 + 24;
             y = work.top as i32 + 64;
-        } else if let Some(grab) = self.glass_grab {
-            let mut pt = POINT { x: 0, y: 0 };
-            if unsafe { GetCursorPos(&mut pt) } != 0 {
-                let r = grab.frame(pt, w, h);
-                (x, y) = (r.left, r.top);
-            }
         }
         unsafe {
             SetWindowPos(
@@ -643,6 +634,10 @@ impl Cage {
         if !self.cfg.enabled {
             return;
         }
+        if self.glass_preview.is_some() {
+            pointer::set(0, true);
+            return;
+        }
         let now = Instant::now();
         let dt = self
             .last_draw
@@ -660,6 +655,7 @@ impl Cage {
             && self.editor.is_none()
             && let Some(zoom) = crate::user_config::take_zoom()
         {
+            self.drop_point = None;
             self.cfg.display_scale = zoom;
             self.residents.cancel();
             self.layers = None;
@@ -930,6 +926,12 @@ impl Cage {
         };
         let dst = self.desktop.as_ref().map_or(POINT { x: left, y: top }, |d| d.client_point(left, top));
         let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
+        if matches!(light, DragLight::Held) && self.glass_grab.is_some() {
+            let mut preview = Preview::new(bgra, fb.w, fb.h);
+            preview.present(self.hwnd, self.desktop.as_ref(), rect);
+            self.glass_preview = Some(preview);
+            return;
+        }
         let uploaded = unsafe {
             set_layered_content(
                 self.desktop.as_ref().map_or(self.hwnd, |d| d.visual),
