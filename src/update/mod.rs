@@ -50,7 +50,7 @@ enum Phase {
     Checking(Receiver<Result<Option<Release>, String>>, bool),
     Prompt,
     #[cfg(windows)]
-    Downloading(Receiver<Result<platform::Ready, String>>),
+    Downloading(Receiver<Result<platform::Preparation, String>>),
     #[cfg(windows)]
     Ready(platform::Ready),
     #[cfg(target_os = "macos")]
@@ -171,6 +171,8 @@ enum Event {
     Ask,
     Current,
     Blocked,
+    #[cfg(windows)]
+    ReadOnly,
     Error,
 }
 impl State {
@@ -211,14 +213,21 @@ impl State {
                 return Ok(Event::Ask);
             }
             #[cfg(windows)]
-            Phase::Downloading(rx) => {
-                if let Some(ready) = receive(rx)? {
-                    self.phase = Phase::Ready(ready)
+            Phase::Downloading(rx) => match receive(rx)? {
+                Some(platform::Preparation::Downloaded(ready)) => self.phase = Phase::Ready(ready),
+                Some(platform::Preparation::ReadOnly) => {
+                    self.phase = Phase::Idle;
+                    return Ok(Event::ReadOnly);
                 }
-            }
+                None => {}
+            },
             #[cfg(windows)]
             Phase::Ready(_) if !busy() => {
                 if let Phase::Ready(ready) = std::mem::replace(&mut self.phase, Phase::Idle) {
+                    // An open editor can delay installation after the download.
+                    if !platform::writable()? {
+                        return Ok(Event::ReadOnly);
+                    }
                     platform::install(ready)?
                 }
             }
@@ -293,6 +302,15 @@ pub(crate) fn tick(ja: bool, busy: impl Fn() -> bool) {
             notice(ja, "最新バージョンです。", "You’re up to date.");
             false
         }
+        #[cfg(windows)]
+        Event::ReadOnly => {
+            notice(
+                ja,
+                "インストール先に書き込めません。Petit Mates を終了し、展開したフォルダー全体を書き込める場所に移してから、もう一度お試しください。",
+                "Petit Mates cannot write to this installation. Quit the app, move the entire extracted folder to a writable location, then try again.",
+            );
+            false
+        }
         Event::Error => true,
         Event::None => false,
     };
@@ -335,6 +353,19 @@ mod tests {
         s.decide(false).unwrap();
         assert!(s.offer.is_some());
         assert!(matches!(s.phase, Phase::Idle));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_only_installation_preserves_the_offer_for_retry() {
+        let mut s = candidate();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(platform::Preparation::ReadOnly)).unwrap();
+        s.phase = Phase::Downloading(rx);
+        assert!(matches!(s.poll(&|| false).unwrap(), Event::ReadOnly));
+        assert!(matches!(s.phase, Phase::Idle));
+        assert!(s.offer.is_some());
+        assert!(matches!(s.poll(&|| false).unwrap(), Event::None));
     }
 
     #[test]

@@ -1,5 +1,17 @@
 set windows-shell := ["sh", "-cu"]
 
+# Git Bash otherwise treats Base64 keys beginning with "/" as Unix paths.
+msys_exclusions := env_var_or_default("MSYS2_ENV_CONV_EXCL", "")
+export MSYS2_ENV_CONV_EXCL := if os() != "windows" {
+    msys_exclusions
+} else if msys_exclusions == "*" {
+    "*"
+} else if msys_exclusions == "" {
+    "PM_UPDATE_"
+} else {
+    msys_exclusions + ";PM_UPDATE_"
+}
+
 app_name  := "Petit Mates"
 exe_name  := "petitmates"
 bundle_id := "jp.emotiongraphics.petitmates"
