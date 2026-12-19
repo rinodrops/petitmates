@@ -57,7 +57,7 @@ pub fn compose(
     let (mut back, glass) = static_layers(cfg, look);
     let inner = inner_rect(cfg.logical_w, cfg.logical_h);
     let cage = resolve_layout(inner, assembly, parts);
-    let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts);
+    let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts, true);
     over_layer(&mut back, &prop_back);
     composite_layers(cfg, look, &back, &glass, shelter.as_ref(), &prop_front, &cage, mates, 0.0, DragLight::Off)
 }
@@ -135,6 +135,7 @@ pub fn bake_prop_layers(
     cfg: &VivariumConfig,
     cage: &CageLayout,
     parts: &PartCatalog,
+    lit: bool,
 ) -> (Framebuffer, Option<Framebuffer>, Framebuffer) {
     let (pw, ph) = cfg.pixel_size();
     let sx = pw as f64 / cfg.logical_w.max(1) as f64;
@@ -146,7 +147,7 @@ pub fn bake_prop_layers(
     };
     let mut front = back.clone();
     let mut shelter = None;
-    draw_basking_beam(&mut back, cage, sx, sy);
+    if lit { draw_basking_beam(&mut back, cage, sx, sy); }
     if let Some((part, pose)) = cage.bank.as_deref() {
         blit_placed_prop(&mut back, part, *pose, sx, sy, false);
     }
@@ -191,7 +192,8 @@ pub fn bake_prop_layers(
                 }
             }
         }
-        let unlit = lamp && !cage.lamps.iter().any(|l| l.index == Some(inst.index));
+        let unlit = (!lit && (lamp || inst.part_id == "uvb_tube"))
+            || (lamp && !cage.lamps.iter().any(|l| l.index == Some(inst.index)));
         blit_placed_prop(fb, part, inst.pose, sx, sy, unlit);
     }
     (back, shelter, front)
@@ -993,7 +995,7 @@ mod tests {
             let mut loader = LayoutLoader::preset(habitat);
             let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
             let (mut back, glass) = static_layers(&cfg, &look);
-            let (props, shelter, front) = bake_prop_layers(&cfg, &cage, &loader.parts);
+            let (props, shelter, front) = bake_prop_layers(&cfg, &cage, &loader.parts, true);
             over_layer(&mut back, &props);
             let frame = |time| {
                 let fb = composite_layers(
@@ -1004,6 +1006,55 @@ mod tests {
             };
             assert_eq!(frame(0.) == frame(1.), cage.water_alpha == 0);
         }
+    }
+
+    #[test]
+    fn night_extinguishes_both_beams_and_day_respects_each_power_setting() {
+        use crate::vivarium::{edit, habitat::Habitat};
+        let cfg = VivariumConfig {
+            habitat: Habitat::Pond,
+            logical_w: 1280,
+            logical_h: 416,
+            display_scale: 1.,
+            ..Default::default()
+        };
+        let parts = load_part_catalog();
+        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+        let mut layout: LayoutConfig = toml::from_str(cfg.habitat.builtin()).unwrap();
+        let left = edit::add(&mut layout, "basking_lamp", &parts).unwrap();
+        layout.instances[left].center_fraction = Some(0.14);
+        layout.instances[left].y = edit::PX_PER_CM * 4.;
+        let cage = resolve_layout(inner, &layout, &parts);
+        assert_eq!(cage.lamps.len(), 2);
+        let render = |scene, day| bake_prop_layers(&cfg, scene, &parts, day).0;
+        let day = render(&cage, true);
+        let night = render(&cage, false);
+        layout.instances[left].watts = 0;
+        let one = resolve_layout(inner, &layout, &parts);
+        let morning = render(&one, true);
+        for lamp in &cage.lamps {
+            let (x, y) = lamp.origin;
+            let beam = |frame| alpha_at(frame, x as u32, y as u32 + 40);
+            assert!(beam(&day) > 0);
+            assert_eq!(beam(&night), 0);
+            assert_eq!(beam(&morning) > 0, lamp.index != Some(left));
+        }
+        // A fixture already switched off by the user must look the same at night.
+        assert!(night.rgba == render(&one, false).rgba);
+    }
+
+    #[test]
+    fn night_lamps_lose_their_beam_but_keep_the_same_walk_surface() {
+        use crate::vivarium::{LayoutLoader, habitat::Habitat};
+        let cfg = VivariumConfig { habitat: Habitat::Pond, ..Default::default() };
+        let mut loader = LayoutLoader::preset(cfg.habitat);
+        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+        let cage = loader.cage(inner);
+        let (lit, _, _) = bake_prop_layers(&cfg, &cage, &loader.parts, true);
+        let (dark, _, _) = bake_prop_layers(&cfg, &cage, &loader.parts, false);
+        assert!(lit.rgba.chunks_exact(4).zip(dark.rgba.chunks_exact(4))
+            .any(|(a, b)| a[3] > 0 && b[3] == 0));
+        assert!(std::rc::Rc::ptr_eq(&cage, &loader.cage(inner)));
     }
 
     #[test]

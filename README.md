@@ -130,6 +130,12 @@ Move your cursor over a character and it fades to 25% opacity, letting you inter
 
 Hold **⌘** on macOS or **Ctrl** on Windows and point at a visible pet in Free Roam or the vivarium. An open hand and a white outline identify the pet. As you drag, the hand closes, the outline turns cyan and a ring appears under the pet’s feet. Drag through the glass to move that pet between Free Roam and the vivarium. A marker inside the vivarium shows where the pet will land. Over water, a turtle can settle on the bottom and a bearded dragon lands on the nearest dry foothold. The vivarium stays open when its last pet leaves.
 
+Hold **⌘** or **Ctrl** over the glass to see the local date and time and choose **Auto**, **Day**, or **Night**. Auto turns the lamps on at 07:00 local time and off at 18:00. Choosing Day or Night overrides the light cycle until you select Auto, switch vivariums, or restart. The clock always shows local time. To show only the controls, enable **Settings → Display → Hide the date and time on the glass**.
+
+At night, bearded dragons and pond turtles mostly sleep, occasionally shifting position. A submerged turtle still comes up for air. Leopard geckos explore longer at night. Even during the day, they leave the shelter through its entrance and spend time outside between naps.
+
+At the normal window level, **⌘ + click** or **Ctrl + click** exposed glass to bring the vivarium forward without moving it. Select another window to bring that window back to the front.
+
 On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level vivarium to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse.
 
 **⌘ + right-click** the outlined pet (**Ctrl + right-click** on Windows). Check the name or species at the top, then choose **Move to Vivarium** or **Return to Free Roam**. **Remove This Character…** asks for confirmation and removes that pet for this session. It keeps the profile and startup settings. You cannot remove the last pet.

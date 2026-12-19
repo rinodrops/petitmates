@@ -64,6 +64,7 @@ impl GlassGrab {
 }
 
 pub(super) struct Cage {
+    cycle: vivarium::cycle::Cycle,
     editor: Option<editor::Editor>,
     glass_grab: Option<GlassGrab>,
     resize: Option<resize::Resize>,
@@ -123,7 +124,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if c.desktop.as_ref().is_some_and(|d| !d.empty_at(screen)) {
                         return HTTRANSPARENT;
                     }
-                    if c.pick((pt.x, pt.y)).is_some() { HTCLIENT as i32 } else { HTCAPTION as i32 }
+                    if vivarium::cycle::Cycle::on_switch(&c.cfg, (pt.x, pt.y))
+                        || c.pick((pt.x, pt.y)).is_some()
+                    { HTCLIENT as i32 } else { HTCAPTION as i32 }
                 });
                 target as isize
             }
@@ -153,19 +156,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     x: lp as i16 as i32,
                     y: (lp >> 16) as i16 as i32,
                 };
-                let resize = APP.with(|cell| {
+                let action = APP.with(|cell| {
                     let mut state = cell.try_borrow_mut().ok()?;
                     let c = state.as_mut()?.cage.as_mut()?;
                     let edge = c.start_resize(start);
                     c.glass_grab = edge.is_none().then(|| GlassGrab::new(start, c.rect()));
-                    edge
+                    Some((edge, c.cfg.z_order))
                 });
+                let Some((resize, level)) = action else { return 0 };
                 if let Some(edge) = resize {
                     SetCapture(hwnd);
                     pointer::set(edge, false);
                     return 0;
                 }
+                if level == ZOrder::Normal {
+                    // A stationary press need not enter the native move loop.
+                    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
                 let result = DefWindowProcW(hwnd, msg, wp, lp);
+                // Windows can keep the foreground app above a non-activating
+                // tool window. Activate only once the native loop has returned.
+                if level == ZOrder::Normal && GetForegroundWindow() != hwnd {
+                    SetForegroundWindow(hwnd);
+                }
                 APP.with(|cell| {
                     let Ok(mut state) = cell.try_borrow_mut() else { return };
                     if let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) {
@@ -192,6 +205,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_LBUTTONDOWN if GetAsyncKeyState(VK_CONTROL as i32) < 0 => {
                 let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                if APP.with(|cell| {
+                    cell.try_borrow_mut().ok()?.as_mut()?.cage.as_mut()
+                        .map(|c| c.cycle.select(&c.cfg, pt))
+                }) == Some(true) {
+                    return 0;
+                }
                 let started = APP.with(|cell| {
                     let Ok(mut state) = cell.try_borrow_mut() else {
                         return false;
@@ -288,9 +307,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 APP.with(|cell| {
                     let Ok(state) = cell.try_borrow() else { return };
                     let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return };
-                    if c.cfg.z_order == ZOrder::Normal && msg == WM_ENTERSIZEMOVE {
-                        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-                    } else if c.cfg.z_order == ZOrder::Normal && msg == WM_EXITSIZEMOVE && did_move {
+                    if c.cfg.z_order == ZOrder::Normal && msg == WM_EXITSIZEMOVE && did_move {
                         // Activating during the native move loop can cancel the drag.
                         SetForegroundWindow(hwnd);
                     } else if let Some(d) = &c.desktop {
@@ -410,6 +427,7 @@ impl Cage {
         }
         Some(Self {
             editor: None,
+            cycle: Default::default(),
             glass_grab: None,
             resize: None,
             transfer: None,
@@ -611,7 +629,7 @@ impl Cage {
         true
     }
 
-    pub(super) fn tick(&mut self, chars: &mut [CharState]) {
+    pub(super) fn tick(&mut self, chars: &mut [CharState], ja: bool) {
         if self.resize.is_some()
             && unsafe { GetCapture() != self.hwnd || GetAsyncKeyState(VK_ESCAPE as i32) < 0 }
         {
@@ -690,6 +708,22 @@ impl Cage {
         let rect = self.rect();
         let mut frame_cfg = self.cfg.clone();
         let cfg = &mut frame_cfg;
+        let moving_cage = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 };
+        let mut point = POINT { x: 0, y: 0 };
+        let over = unsafe {
+            self.editor.is_none() && !moving_cage && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
+                && GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.hwnd
+        };
+        let pointer = over.then(|| {
+            unsafe { ScreenToClient(self.hwnd, &mut point); }
+            (point.x, point.y)
+        });
+        let lit = self.cycle.lamps_on();
+        repaint |= self.cycle.update(cfg, over, ja);
+        if lit != self.cycle.lamps_on() {
+            self.layers = None;
+        }
+        let pointer = pointer.filter(|&p| !vivarium::cycle::Cycle::on_switch(cfg, p));
         let inner = vivarium::inner_rect(cfg.logical_w, cfg.logical_h);
         let cage = if let Some(e) = &mut self.editor {
             if !e.dirty && !repaint && self.layers.is_some() {
@@ -709,8 +743,9 @@ impl Cage {
                 Some(e) => e.session.layers(cfg, &self.look),
                 None => vivarium::static_layers(cfg, &self.look),
             };
+            let lit = self.editor.as_ref().map_or_else(|| self.cycle.lamps_on(), |e| !e.session.night);
             let (props, shelter, front) =
-                vivarium::bake_prop_layers(cfg, &cage, &self.layout.parts);
+                vivarium::bake_prop_layers(cfg, &cage, &self.layout.parts, lit);
             vivarium::over_layer(&mut back, &props);
             if let Some(e) = &self.editor {
                 e.session.paint_thermal(&mut back, cfg, &self.layout.parts);
@@ -730,7 +765,7 @@ impl Cage {
         });
         let sx = layers.back.w as f64 / cfg.logical_w as f64;
         let sy = layers.back.h as f64 / cfg.logical_h as f64;
-        let daylight = (7..18).contains(&chrono::Timelike::hour(&chrono::Local::now()));
+        let daylight = self.cycle.daylight();
         let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -787,16 +822,6 @@ impl Cage {
                 foot_x: occ.x,
             });
         }
-        let moving_cage = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 };
-        let mut point = POINT { x: 0, y: 0 };
-        let over = unsafe {
-            self.editor.is_none() && !moving_cage && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetCapture().is_null()
-                && GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.hwnd
-        };
-        let pointer = over.then(|| {
-            unsafe { ScreenToClient(self.hwnd, &mut point); }
-            (point.x, point.y)
-        });
         let mut poses =
             self.residents
                 .frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
@@ -869,6 +894,10 @@ impl Cage {
             time,
             light,
         );
+        // The inspector previews its own lighting without changing the live cycle.
+        if self.editor.is_none() {
+            self.cycle.finish(&mut fb);
+        }
         if let Some(e) = &self.editor {
             e.session.outline(&mut fb, cfg, &self.layout.parts);
         }
@@ -1137,6 +1166,7 @@ pub(super) fn switch(app: &mut AppState, id: u64) -> std::io::Result<()> {
     c.restore(&mut app.chars);
     c.residents.cancel();
     c.cfg = next.config;
+    c.cycle = Default::default();
     c.layout = next.layout;
     c.layers = None;
     c.last_draw = None;
@@ -1185,7 +1215,7 @@ pub(super) fn enter(app: &mut AppState, id: Option<usize>) {
     if entered {
         if !c.visible() { c.toggle(&mut app.chars); }
         c.last_draw = None;
-        c.tick(&mut app.chars);
+        c.tick(&mut app.chars, app.lang == "ja");
     }
 }
 
@@ -1260,23 +1290,23 @@ mod tests {
             LayoutLoader::preset(habitat::Habitat::Dry),
             LookConfig::default(),
         ).unwrap();
-        cage.tick(&mut []);
+        cage.tick(&mut [], false);
         assert_eq!(cage.uploads, 0);
         assert!(cage.last_draw.is_none());
         // Keep the native window hidden for the entire test.
         cage.cfg.enabled = true;
         let step = |c: &mut Cage| {
             c.last_draw = Some(Instant::now() - std::time::Duration::from_millis(100));
-            c.tick(&mut []);
+            c.tick(&mut [], false);
         };
-        cage.tick(&mut []);
+        cage.tick(&mut [], false);
         assert_eq!(cage.uploads, 1);
         for _ in 0..12 {
             step(&mut cage);
         }
         assert_eq!(cage.uploads, 1);
         cage.last_draw = None;
-        cage.tick(&mut []);
+        cage.tick(&mut [], false);
         assert_eq!(cage.uploads, 2);
         cage.cfg.backing_scale = 0.;
         step(&mut cage);
