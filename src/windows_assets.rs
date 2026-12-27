@@ -256,3 +256,34 @@ fn mirror_bgra(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geometry_is_free_and_each_facing_is_cached_at_its_own_dpi() {
+        let mut manifest = crate::manifest::load_from_bytes(
+            include_bytes!("../assets/bearded_dragon/manifest.toml"),
+        ).unwrap();
+        manifest.sprites.retain(|name, _| name == "s-stand");
+        let sprites = SpriteAssets::from_images(&manifest, manifest.canonical_width, |_| {
+            let mut image = image::RgbaImage::new(6, 4);
+            image.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+            Some(image)
+        }).unwrap();
+        for dpi in [96, 144, 192] {
+            assert!(sprites.anchor("s-stand", dpi).is_some());
+            assert_eq!(sprites.size("s-stand", dpi).0, 6. * dpi as f64 / 96.);
+        }
+        assert!(sprites.rendered.borrow().is_empty());
+        for dpi in [96, 144, 192, 144, 96] {
+            let a = sprites.sprite("s-stand", false, dpi).unwrap();
+            let b = sprites.sprite("s-stand", true, dpi).unwrap();
+            assert_eq!(a.w, 6 * dpi as i32 / 96);
+            assert_eq!(b.bgra, mirror_bgra(&a.bgra, a.w as usize, a.h as usize));
+            assert!(Rc::ptr_eq(&a, &sprites.sprite("s-stand", false, dpi).unwrap()));
+        }
+        assert_eq!(sprites.rendered.borrow().len(), 6);
+    }
+}

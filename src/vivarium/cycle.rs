@@ -1,6 +1,6 @@
 //! One transient light cycle per open cage. Neither the clock nor a manual
 //! override changes the authored layout, its walk surface, or desktop pets.
-use super::{Framebuffer, VivariumConfig, over_layer};
+use super::{Framebuffer, VivariumConfig, compose::over_region, damage::Rect};
 use chrono::{Datelike, Local, NaiveDateTime, Timelike};
 use std::time::Instant;
 mod hud;
@@ -78,19 +78,21 @@ impl Cycle {
         dirty
     }
 
-    pub fn finish(&self, fb: &mut Framebuffer) {
+    pub fn finish(&self, fb: &mut Framebuffer, clip: Rect) {
         let shade = (self.darkness * 255.).round() as u16;
         if shade > 0 {
             // Grade straight RGB, leaving the actual desktop and glass alpha intact.
             let [r, g, b] = [146, 111, 59].map(|v| 256 - (shade * v / 255));
-            for px in fb.rgba.chunks_exact_mut(4) {
-                px[0] = (px[0] as u16 * r >> 8) as u8;
-                px[1] = (px[1] as u16 * g >> 8) as u8;
-                px[2] = (px[2] as u16 * b >> 8) as u8;
+            for row in clip.rows(fb.w) {
+                for px in fb.rgba[row].chunks_exact_mut(4) {
+                    px[0] = (px[0] as u16 * r >> 8) as u8;
+                    px[1] = (px[1] as u16 * g >> 8) as u8;
+                    px[2] = (px[2] as u16 * b >> 8) as u8;
+                }
             }
         }
         if let Some(overlay) = &self.overlay {
-            over_layer(fb, overlay);
+            over_region(fb, overlay, clip);
         }
     }
 }
@@ -118,7 +120,8 @@ mod tests {
             w: 2,
             h: 1,
         };
-        c.finish(&mut frame);
+        let clip = Rect::full(&frame);
+        c.finish(&mut frame, clip);
         assert_eq!((frame.rgba[3], frame.rgba[7]), (0, 160));
         assert!(frame.rgba[4] < frame.rgba[6] && frame.rgba[6] < 250);
         c.mode = Mode::Day;
