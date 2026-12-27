@@ -176,6 +176,7 @@ struct VivariumWindow {
     layer_back: Option<vivarium::Framebuffer>,
     layer_glass: Option<vivarium::Framebuffer>,
     layer_shelter: Option<vivarium::Framebuffer>,
+    frame: Option<vivarium::Framebuffer>,
     layer_prop_front: Option<vivarium::Framebuffer>,
     layers_look: Option<vivarium::LookConfig>,
     layers_layout: Option<vivarium::LayoutConfig>,
@@ -1600,7 +1601,8 @@ fn present_vivarium(app: &mut AppState) {
             vivi.layer_back = Some(back);
             vivi.layer_glass = Some(glass);
             vivi.layer_shelter = shelter;
-            vivi.layer_prop_front = Some(prop_front);
+            vivi.layer_prop_front = prop_front;
+            vivi.frame = Some(prop_back);
             vivi.layers_look = Some(look.clone());
             vivi.layers_layout = Some(layout.clone());
         }
@@ -1642,13 +1644,15 @@ fn present_vivarium(app: &mut AppState) {
         }
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
         vivi.resident_dirty = false;
-        let mut fb = vivarium::composite_layers(
+        let fb = vivi.frame.as_mut().unwrap();
+        vivarium::compose_into(
+            fb,
             &cfg,
             &look,
             vivi.layer_back.as_ref().unwrap(),
             vivi.layer_glass.as_ref().unwrap(),
             vivi.layer_shelter.as_ref(),
-            vivi.layer_prop_front.as_ref().unwrap(),
+            vivi.layer_prop_front.as_ref(),
             &cage,
             &mates,
             t_sec,
@@ -1656,14 +1660,14 @@ fn present_vivarium(app: &mut AppState) {
         );
         // The inspector previews its own lighting without changing the live cycle.
         if app.editor.is_none() {
-            vivi.cycle.finish(&mut fb);
+            vivi.cycle.finish(fb);
         }
         if let Some(t) = vivi.transfer {
-            t.mark_foothold(&mut fb, &cfg);
+            t.mark_foothold(fb, &cfg);
         }
         vivi.drawn_light = vivi.light;
         if let Some(e) = &app.editor {
-            e.session.outline(&mut fb, &cfg, parts);
+            e.session.outline(fb, &cfg, parts);
         }
         let reused = vivi
             .cage_img
@@ -3980,6 +3984,7 @@ pub fn run() {
             layer_back: None,
             layer_glass: None,
             layer_shelter: None,
+            frame: None,
             layer_prop_front: None,
             layers_look: None,
             layers_layout: None,

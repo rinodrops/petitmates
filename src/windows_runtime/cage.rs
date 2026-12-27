@@ -34,7 +34,9 @@ struct Layers {
     back: Framebuffer,
     glass: Framebuffer,
     shelter: Option<Framebuffer>,
-    front: Framebuffer,
+    front: Option<Framebuffer>,
+    frame: Framebuffer,
+    bitmap: Option<LayeredBitmap>,
 }
 
 mod resize;
@@ -459,7 +461,7 @@ impl Cage {
     }
     fn pick(&self, pt: (i32, i32)) -> Option<usize> {
         let layers = self.layers.as_ref()?;
-        self.residents.pick(pt, Some(&layers.front), layers.shelter.as_ref())
+        self.residents.pick(pt, layers.front.as_ref(), layers.shelter.as_ref())
     }
 
     pub(super) fn restore(&mut self, chars: &mut [CharState]) {
@@ -753,6 +755,8 @@ impl Cage {
             }
             Layers {
                 presented: None,
+                frame: props,
+                bitmap: None,
                 back,
                 glass,
                 shelter,
@@ -820,7 +824,7 @@ impl Cage {
         }
         let mut poses =
             self.residents
-                .frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
+                .frame(poses, pointer, layers.front.as_ref(), layers.shelter.as_ref());
         let light = if let Some(r) = self.resize {
             pointer::set(r.edge, r.moved);
             DragLight::Resize(r.edge, r.moved)
@@ -878,13 +882,15 @@ impl Cage {
         }
         layers.presented = None;
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
-        let mut fb = vivarium::composite_layers(
+        let fb = &mut layers.frame;
+        vivarium::compose_into(
+            fb,
             cfg,
             &self.look,
             &layers.back,
             &layers.glass,
             layers.shelter.as_ref(),
-            &layers.front,
+            layers.front.as_ref(),
             &cage,
             &mates,
             time,
@@ -892,13 +898,13 @@ impl Cage {
         );
         // The inspector previews its own lighting without changing the live cycle.
         if self.editor.is_none() {
-            self.cycle.finish(&mut fb);
+            self.cycle.finish(fb);
         }
         if let Some(e) = &self.editor {
-            e.session.outline(&mut fb, cfg, &self.layout.parts);
+            e.session.outline(fb, cfg, &self.layout.parts);
         }
         if let Some(t) = self.transfer {
-            t.mark_foothold(&mut fb, cfg);
+            t.mark_foothold(fb, cfg);
         }
         let (left, top) = if let Some(r) = self.resize {
             let w = (r.size.0 as f64 * r.scale).round() as u32;
@@ -925,24 +931,19 @@ impl Cage {
             origin
         };
         let dst = self.desktop.as_ref().map_or(POINT { x: left, y: top }, |d| d.client_point(left, top));
-        let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         if matches!(light, DragLight::Held) && self.glass_grab.is_some() {
-            let mut preview = Preview::new(bgra, fb.w, fb.h);
+            let mut preview = Preview::new(vivarium::rgba_to_bgra_premul(&fb.rgba), fb.w, fb.h);
             preview.present(self.hwnd, self.desktop.as_ref(), rect);
             self.glass_preview = Some(preview);
             return;
         }
-        let uploaded = unsafe {
-            set_layered_content(
-                self.desktop.as_ref().map_or(self.hwnd, |d| d.visual),
-                &bgra,
-                fb.w as i32,
-                fb.h as i32,
-                dst.x,
-                dst.y,
-                alpha,
-            )
-        };
+        if layers.bitmap.as_ref().is_none_or(|b| !b.fits(fb.w, fb.h)) {
+            layers.bitmap = LayeredBitmap::new(fb.w, fb.h);
+        }
+        let Some(bitmap) = layers.bitmap.as_mut() else { return };
+        vivarium::write_bgra_premul(bitmap.pixels(), &fb.rgba);
+        let target = self.desktop.as_ref().map_or(self.hwnd, |d| d.visual);
+        let uploaded = unsafe { bitmap.present(target, dst, alpha) };
         #[cfg(test)]
         if uploaded {
             self.uploads += 1;

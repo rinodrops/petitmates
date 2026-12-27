@@ -309,7 +309,7 @@ mod tests {
                 .expect("solid wall beside the opening");
             for (at, expected) in [(x, Some(7)), (wall, None)] {
                 let pet = ResidentPose { x: at, y, ..pose(7, true) };
-                drag.frame(vec![pet], Some((at, y)), Some(&front), Some(&facade));
+                drag.frame(vec![pet], Some((at, y)), front.as_ref(), Some(&facade));
                 assert_eq!(drag.hover, expected, "shelter at {x}, pixel ({at}, {y})");
             }
         }
