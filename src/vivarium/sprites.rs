@@ -49,7 +49,11 @@ impl CageSprites {
         let (w, h, rgba, fx, fy) =
             crate::vivarium::rotate_rgba_about_foot(&scaled, dw, dh, angle.rad());
         let out = (w, h, Rc::<[u8]>::from(rgba), fx, fy);
-        self.cage.borrow_mut().insert(key, out.clone());
+        // Every resident shares the active cage's pixel scale. Retire all
+        // rotations at obsolete sizes of this pose when the scale changes.
+        let mut cache = self.cage.borrow_mut();
+        cache.retain(|(pose, _, w, h, _), _| pose != name || (*w, *h) == (dw, dh));
+        cache.insert(key, out.clone());
         Some(out)
     }
 }

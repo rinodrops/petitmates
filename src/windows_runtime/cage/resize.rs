@@ -13,6 +13,7 @@ pub(super) struct Resize {
 
 impl Cage {
     pub(super) fn edge(&self, pt: POINT) -> u8 {
+        if self.wallpaper.active() { return 0; }
         let r = self.rect();
         let dpi = self.cfg.backing_scale;
         let p = (pt.x - r.left, pt.y - r.top);

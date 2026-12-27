@@ -1,6 +1,8 @@
 //! The Win32 cage owns a layered window. Resident physics stays in cage-logical pixels.
 use super::*;
 mod desktop;
+mod wallpaper;
+use vivarium::wallpaper::{Mode, Scenery};
 use vivarium::ZOrder;
 use crate::vivarium::{
     Affiliation,
@@ -32,9 +34,11 @@ pub(super) struct Occupant {
 struct Layers {
     presented: Option<Presented>,
     back: Framebuffer,
-    glass: Framebuffer,
+    glass: Scenery,
     shelter: Option<Framebuffer>,
-    front: Framebuffer,
+    front: Option<Framebuffer>,
+    frame: Framebuffer,
+    bitmap: Option<LayeredBitmap>,
 }
 
 mod resize;
@@ -43,6 +47,8 @@ mod glass;
 use glass::{GlassGrab, Preview};
 
 pub(super) struct Cage {
+    wallpaper: Mode,
+    choices: Vec<String>,
     cycle: vivarium::cycle::Cycle,
     editor: Option<editor::Editor>,
     glass_grab: Option<GlassGrab>,
@@ -106,8 +112,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if c.desktop.as_ref().is_some_and(|d| !d.empty_at(screen)) {
                         return HTTRANSPARENT;
                     }
-                    if vivarium::cycle::Cycle::on_switch(&c.cfg, (pt.x, pt.y))
-                        || c.pick((pt.x, pt.y)).is_some()
+                    let point = c.wallpaper.local((pt.x, pt.y));
+                    if !c.wallpaper.contains(point) {
+                        return HTTRANSPARENT;
+                    }
+                    if c.wallpaper.active() || vivarium::cycle::Cycle::on_switch(&c.cfg, point)
+                        || c.pick(point).is_some()
                     { HTCLIENT as i32 } else { HTCAPTION as i32 }
                 });
                 target as isize
@@ -141,6 +151,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let action = APP.with(|cell| {
                     let mut state = cell.try_borrow_mut().ok()?;
                     let c = state.as_mut()?.cage.as_mut()?;
+                    if c.wallpaper.active() { return None; }
                     let edge = c.start_resize(start);
                     c.glass_grab = edge.is_none().then(|| GlassGrab::new(start, c.rect()));
                     Some((edge, c.cfg.z_order))
@@ -179,7 +190,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if msg == WM_NCRBUTTONDOWN {
                     ScreenToClient(hwnd, &mut point);
                 }
-                let target = APP.with(|cell| cell.borrow().as_ref()?.cage.as_ref()?.pick((point.x, point.y)));
+                let target = APP.with(|cell| {
+                    let state = cell.borrow();
+                    let c = state.as_ref()?.cage.as_ref()?;
+                    c.pick(c.wallpaper.local((point.x, point.y)))
+                });
                 if let Some(id) = target {
                     super::pet_menu::individual(hwnd, id as HWND, true);
                 } else {
@@ -191,7 +206,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
                 if APP.with(|cell| {
                     cell.try_borrow_mut().ok()?.as_mut()?.cage.as_mut()
-                        .map(|c| c.cycle.select(&c.cfg, pt))
+                        .map(|c| c.cycle.select(&c.cfg, c.wallpaper.local(pt)))
                 }) == Some(true) {
                     return 0;
                 }
@@ -202,8 +217,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let Some(c) = state.as_mut().and_then(|app| app.cage.as_mut()) else {
                         return false;
                     };
-                    let Some(id) = c.pick(pt) else { return false };
-                    if !c.residents.begin(id, pt) {
+                    let local = c.wallpaper.local(pt);
+                    let Some(id) = c.pick(local) else { return false };
+                    if !c.residents.begin(id, local) {
                         return false;
                     }
                     let anchor = c.residents.grab_anchor().unwrap();
@@ -344,7 +360,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let apply = APP.with(|cell| {
                     let Ok(state) = cell.try_borrow() else { return false };
                     let Some(c) = state.as_ref().and_then(|app| app.cage.as_ref()) else { return true };
-                    c.resize.is_none() && c.transfer.is_none() && c.glass_grab.is_none()
+                    !c.wallpaper.active() && c.resize.is_none() && c.transfer.is_none() && c.glass_grab.is_none()
                         && c.drop_point.is_none()
                 });
                 if apply {
@@ -366,7 +382,10 @@ impl Cage {
             eprintln!("Cannot load saved cage: {e}");
             LayoutLoader::load(cfg.habitat)
         });
-        Self::create(cfg, layout, vivarium::LookLoader::load().current)
+        let mut cage = Self::create(cfg, layout, vivarium::LookLoader::load().current)?;
+        cage.wallpaper = Mode::load();
+        cage.refresh_wallpaper();
+        Some(cage)
     }
 
     fn create(cfg: VivariumConfig, layout: LayoutLoader, look: LookConfig) -> Option<Self> {
@@ -418,6 +437,8 @@ impl Cage {
             }
         }
         Some(Self {
+            wallpaper: Mode::default(),
+            choices: Vec::new(),
             editor: None,
             cycle: Default::default(),
             glass_grab: None,
@@ -459,7 +480,7 @@ impl Cage {
     }
     fn pick(&self, pt: (i32, i32)) -> Option<usize> {
         let layers = self.layers.as_ref()?;
-        self.residents.pick(pt, Some(&layers.front), layers.shelter.as_ref())
+        self.residents.pick(pt, layers.front.as_ref(), layers.shelter.as_ref())
     }
 
     pub(super) fn restore(&mut self, chars: &mut [CharState]) {
@@ -574,6 +595,7 @@ impl Cage {
     /// Reconcile the input window with the raster size. Resizing the
     /// backing bitmap alone never invalidates the logical walking surface.
     fn refresh_geometry(&mut self) -> bool {
+        if self.wallpaper.active() { return false; }
         if self.resize.is_some() || self.transfer.is_some() || self.glass_grab.is_some() {
             return false;
         }
@@ -634,6 +656,9 @@ impl Cage {
         if !self.cfg.enabled {
             return;
         }
+        if self.editor.is_none() && self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none() {
+            self.refresh_wallpaper();
+        }
         if self.glass_preview.is_some() {
             pointer::set(0, true);
             return;
@@ -654,6 +679,7 @@ impl Cage {
         if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
             && self.editor.is_none()
             && let Some(zoom) = crate::user_config::take_zoom()
+            && !self.wallpaper.defer_zoom(zoom)
         {
             self.drop_point = None;
             self.cfg.display_scale = zoom;
@@ -712,7 +738,7 @@ impl Cage {
         };
         let pointer = over.then(|| {
             unsafe { ScreenToClient(self.hwnd, &mut point); }
-            (point.x, point.y)
+            self.wallpaper.local((point.x, point.y))
         });
         let lit = self.cycle.lamps_on();
         repaint |= self.cycle.update(cfg, over, ja);
@@ -736,8 +762,11 @@ impl Cage {
         };
         let layers = self.layers.get_or_insert_with(|| {
             let (mut back, glass) = match &mut self.editor {
-                Some(e) => e.session.layers(cfg, &self.look),
-                None => vivarium::static_layers(cfg, &self.look),
+                Some(e) => {
+                    let (back, glass) = e.session.layers(cfg, &self.look);
+                    (back, Scenery::Glass(glass))
+                }
+                None => Scenery::bake(cfg, self.wallpaper.fit, &self.look, &cage, &self.layout),
             };
             let lit = self.editor.as_ref().map_or_else(|| self.cycle.lamps_on(), |e| !e.session.night);
             let (props, shelter, front) =
@@ -753,6 +782,8 @@ impl Cage {
             }
             Layers {
                 presented: None,
+                frame: props,
+                bitmap: None,
                 back,
                 glass,
                 shelter,
@@ -820,7 +851,7 @@ impl Cage {
         }
         let mut poses =
             self.residents
-                .frame(poses, pointer, Some(&layers.front), layers.shelter.as_ref());
+                .frame(poses, pointer, layers.front.as_ref(), layers.shelter.as_ref());
         let light = if let Some(r) = self.resize {
             pointer::set(r.edge, r.moved);
             DragLight::Resize(r.edge, r.moved)
@@ -828,7 +859,7 @@ impl Cage {
             let moved = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } == GLASS_MOVED;
             pointer::set(0, moved);
             if moved { DragLight::Held } else { DragLight::Hover }
-        } else if over && self.residents.hover.is_none() && self.residents.captured().is_none() {
+        } else if over && !self.wallpaper.active() && self.residents.hover.is_none() && self.residents.captured().is_none() {
             let edge = vivarium::hit_resize_edges(
                 point.x as f64 / dpi,
                 point.y as f64 / dpi,
@@ -870,42 +901,58 @@ impl Cage {
         // Hit testing, simulation and shell maintenance still run on every tick.
         // Animated water and drop guides depend on more than the sprite poses.
         let origin = (rect.left, rect.top);
-        let reusable = cage.water_alpha == 0 && self.transfer.is_none() && self.resize.is_none();
-        if reusable && !repaint && layers.presented.as_ref()
+        let reusable = self.transfer.is_none() && self.resize.is_none() && self.editor.is_none();
+        if reusable && cage.water_alpha == 0 && !repaint && layers.presented.as_ref()
             .is_some_and(|frame| frame.matches(origin, light, &poses))
         {
             return;
         }
-        layers.presented = None;
+        use vivarium::damage::{Rect, changes};
+        let old = layers.presented.take();
+        let previous = old.as_ref().filter(|p| {
+            reusable && !repaint && p.origin == origin && p.light == light && light == DragLight::Off
+        });
+        let mut regions = changes(previous, &poses, &cage, &layers.back, (sx, sy));
+        if regions.is_empty() {
+            layers.presented = old;
+            return;
+        }
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
-        let mut fb = vivarium::composite_layers(
-            cfg,
-            &self.look,
-            &layers.back,
-            &layers.glass,
-            layers.shelter.as_ref(),
-            &layers.front,
-            &cage,
-            &mates,
-            time,
-            light,
-        );
-        // The inspector previews its own lighting without changing the live cycle.
-        if self.editor.is_none() {
-            self.cycle.finish(&mut fb);
+        let fb = &mut layers.frame;
+        for &clip in &regions {
+            vivarium::compose_into(
+                fb,
+                cfg,
+                &self.look,
+                &layers.back,
+                layers.glass.glass(),
+                layers.shelter.as_ref(),
+                layers.front.as_ref(),
+                &cage,
+                &mates,
+                time,
+                light,
+                clip,
+            );
+            // The inspector previews its own lighting without changing the live cycle.
+            if self.editor.is_none() {
+                self.cycle.finish(fb, clip);
+            }
         }
         if let Some(e) = &self.editor {
-            e.session.outline(&mut fb, cfg, &self.layout.parts);
+            e.session.outline(fb, cfg, &self.layout.parts);
         }
         if let Some(t) = self.transfer {
-            t.mark_foothold(&mut fb, cfg);
+            t.mark_foothold(fb, cfg);
         }
+        let fb = layers.glass.update(fb, &self.cycle, &mut regions);
         let (left, top) = if let Some(r) = self.resize {
             let w = (r.size.0 as f64 * r.scale).round() as u32;
             let h = (r.size.1 as f64 * r.scale).round() as u32;
             if (fb.w, fb.h) != (w, h) {
                 fb.rgba = vivarium::scale_rgba_triangle(&fb.rgba, fb.w, fb.h, w, h);
                 (fb.w, fb.h) = (w, h);
+                regions = vec![Rect::full(fb)];
             }
             if self.desktop.is_some() {
                 unsafe {
@@ -925,24 +972,31 @@ impl Cage {
             origin
         };
         let dst = self.desktop.as_ref().map_or(POINT { x: left, y: top }, |d| d.client_point(left, top));
-        let bgra = vivarium::rgba_to_bgra_premul(&fb.rgba);
         if matches!(light, DragLight::Held) && self.glass_grab.is_some() {
-            let mut preview = Preview::new(bgra, fb.w, fb.h);
+            let mut preview = Preview::new(vivarium::rgba_to_bgra_premul(&fb.rgba), fb.w, fb.h);
             preview.present(self.hwnd, self.desktop.as_ref(), rect);
             self.glass_preview = Some(preview);
             return;
         }
-        let uploaded = unsafe {
-            set_layered_content(
-                self.desktop.as_ref().map_or(self.hwnd, |d| d.visual),
-                &bgra,
-                fb.w as i32,
-                fb.h as i32,
-                dst.x,
-                dst.y,
-                alpha,
-            )
-        };
+        if layers.bitmap.as_ref().is_none_or(|b| !b.fits(fb.w, fb.h)) {
+            layers.bitmap = LayeredBitmap::new(fb.w, fb.h);
+            regions = vec![Rect::full(fb)];
+        }
+        let Some(bitmap) = layers.bitmap.as_mut() else { return };
+        let pixels = bitmap.pixels();
+        for clip in &regions {
+            for row in clip.rows(fb.w) {
+                vivarium::write_bgra_premul(&mut pixels[row.clone()], &fb.rgba[row]);
+            }
+        }
+        let dirty = regions.iter().copied().reduce(Rect::union)
+            .filter(|r| *r != Rect::full(fb))
+            .map(|r| RECT {
+                left: r.left as i32, top: r.top as i32,
+                right: r.right as i32, bottom: r.bottom as i32,
+            });
+        let target = self.desktop.as_ref().map_or(self.hwnd, |d| d.visual);
+        let uploaded = unsafe { bitmap.present(target, dst, alpha, dirty) };
         #[cfg(test)]
         if uploaded {
             self.uploads += 1;
@@ -983,9 +1037,12 @@ pub(super) fn drag(app: &mut AppState, owner: HWND, pt: POINT, release: bool) ->
         return true;
     }
     let r = c.rect();
-    let sx = (r.right - r.left).max(1) as f64 / c.cfg.logical_w as f64;
-    let sy = (r.bottom - r.top).max(1) as f64 / c.cfg.logical_h as f64;
-    let local = (pt.x - r.left, pt.y - r.top);
+    let (w, h) = c.wallpaper.fit.map_or(
+        ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32), |f| f.size,
+    );
+    let sx = w as f64 / c.cfg.logical_w as f64;
+    let sy = h as f64 / c.cfg.logical_h as f64;
+    let local = c.wallpaper.local((pt.x - r.left, pt.y - r.top));
     let logical = (local.0 as f64 / sx, local.1 as f64 / sy);
     let visible = c.cfg.enabled && !c.editing()
         && unsafe {
@@ -1229,10 +1286,9 @@ pub(super) fn leave(app: &mut AppState, id: Option<usize>) {
     for ch in app.chars.iter_mut().filter(|ch| id.is_none_or(|id| ch.menu_id == id)) {
         if let Some(o) = ch.occupant.take() {
             vivarium::startup::remember(ch.startup_key.as_deref(), Affiliation::Desktop);
-            let sx = (r.right - r.left) as f64 / c.cfg.logical_w as f64;
-            let sy = (r.bottom - r.top) as f64 / c.cfg.logical_h as f64;
-            let x = r.left as f64 + o.x * sx;
-            let y = r.top as f64 + o.y * sy;
+            let (fx, fy) = c.wallpaper.project(&c.cfg, o.x, o.y);
+            let x = r.left as f64 + fx * (r.right - r.left) as f64;
+            let y = r.top as f64 + fy * (r.bottom - r.top) as f64;
             let point = POINT { x: x.round() as i32, y: y.round() as i32 };
             let (w, h) = ch.assets.size("s-stand", windows_wm::dpi_at(point, ch.hwnd));
             ch.last_sprite_w = w;

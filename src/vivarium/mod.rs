@@ -3,6 +3,7 @@
 pub(crate) mod backdrops;
 pub(crate) mod library;
 pub(crate) mod hover;
+pub(crate) mod wallpaper;
 pub(crate) mod startup;
 pub(crate) mod pet_menu;
 pub mod habitat;
@@ -12,6 +13,7 @@ pub(crate) mod sprites;
 pub mod edit;
 pub(crate) mod editor;
 mod compose;
+pub(crate) mod damage;
 pub(crate) mod cycle;
 pub(crate) mod layout;
 mod look;
@@ -21,7 +23,7 @@ mod thermal;
 
 pub(super) use compose::{mirror_rgba, over_layer};
 pub use compose::{
-    bake_prop_layers, composite_layers, rotate_rgba_about_foot, scale_rgba_triangle,
+    bake_prop_layers, compose_into, rotate_rgba_about_foot, scale_rgba_triangle,
     static_layers, Framebuffer, MateBlit,
 };
 
@@ -33,7 +35,7 @@ pub use layout::{
 };
 pub use look::{LookConfig, LookLoader};
 #[cfg(windows)]
-pub use compose::rgba_to_bgra_premul;
+pub use compose::{rgba_to_bgra_premul, write_bgra_premul};
 
 /// Character belongs to the desktop (Free Roam) or the cage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -270,6 +272,8 @@ pub struct CageLayout {
     pub occupancy: std::rc::Rc<occupancy::Occupancy>,
 }
 
+const WAVE_HEIGHT: f64 = 1.6;
+
 impl CageLayout {
     pub fn depth_at(&self, x: f64, y: f64) -> f64 {
         if self.water_bounds.contains(&x) {
@@ -280,7 +284,7 @@ impl CageLayout {
     }
 
     pub fn water_surface(&self, x: f64, time: f64) -> f64 {
-        self.waterline + 1.6 * (x * 0.045 + time * 1.7).sin()
+        self.waterline + WAVE_HEIGHT * (x * 0.045 + time * 1.7).sin()
     }
 }
 
