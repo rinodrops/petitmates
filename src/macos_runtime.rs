@@ -1739,7 +1739,12 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.drag_offset = None;
     ch.aquatic = None;
     unsafe {
+        // The cage takes over immediately. AppKit's automatic hide can
+        // otherwise block the main thread during repeated transfers.
+        let behavior = ch.panel.animationBehavior();
+        ch.panel.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
         ch.panel.orderOut(None);
+        ch.panel.setAnimationBehavior(behavior);
         ch.panel.setAlphaValue(1.);
         if let Some(bp) = &ch.bubble_panel {
             bp.orderOut(None);
