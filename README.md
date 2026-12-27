@@ -274,6 +274,15 @@ If no override file is present, built-in defaults derived from personality are u
 
 ## Release Notes
 
+### v2.1.0
+
+On macOS and Windows 11, choose **Vivarium → Wallpaper Mode** and select a display. Your vivarium fills the screen behind your desktop icons. Your system wallpaper stays unchanged and shows through transparent areas.
+
+- **Keep the whole habitat in view.** The vivarium fits at the bottom center of the screen without stretching or covering the Dock or taskbar. Scenery fills the space around it. Where there’s room, plants and driftwood mark where pets turn back.
+- **Interact with your pets.** Click desktop icons as usual. Hold ⌘ on macOS or Ctrl on Windows to drag a pet or switch between day and night.
+- **Return to the window.** Choose **Vivarium → Wallpaper Mode → Off** to restore the previous position, zoom, and stacking order.
+- **Lower CPU and memory use.** In both windowed and wallpaper modes, Petit Mates reuses drawing buffers and redraws the areas where pets move or water ripples. On macOS, Free Roam images load as needed.
+
 ### v2.0.0
 
 **Vivarium** brings a glass habitat to macOS and Windows 11 alongside Free Roam. Open **Vivarium → Vivarium Library…** and try **Pond and basking bank** to see a turtle surface for air while a bearded dragon explores the dry bank.
