@@ -3,6 +3,7 @@
 pub(crate) mod backdrops;
 pub(crate) mod library;
 pub(crate) mod hover;
+pub(crate) mod wallpaper;
 pub(crate) mod startup;
 pub(crate) mod pet_menu;
 pub mod habitat;

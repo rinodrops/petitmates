@@ -15,6 +15,7 @@ pub fn open(app: &mut AppState, mt: MainThreadMarker) {
     let Some(v) = app.vivarium.as_mut() else {
         return;
     };
+    v.suspend_wallpaper();
     let frame = v.panel.frame();
     let Some(screen) = v.panel.screen().or_else(|| NSScreen::mainScreen(mt)) else {
         return;

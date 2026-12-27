@@ -1,6 +1,8 @@
 use super::*;
 use crate::vivarium::pet_menu as labels;
 
+pub(super) const WALLPAPER: usize = 300;
+pub(super) const LAST_DISPLAY: usize = WALLPAPER + 64;
 const ADD: [usize; 3] = [IDM_ADD_BD, IDM_ADD_PT, IDM_ADD_LG];
 const MOVE_ONE: usize = 31;
 const REMOVE_ONE: usize = 32;
@@ -42,6 +44,14 @@ pub(super) fn sections(menu: HMENU, app: &mut AppState, glass: bool) {
             show,
         );
         item(cages, MF_STRING, IDM_LIBRARY, library);
+        if let Some(c) = &mut app.cage {
+            let sub = CreatePopupMenu();
+            for (index, (label, selected)) in c.wallpaper_choices(ja).iter().enumerate() {
+                item(sub, if *selected { MF_CHECKED } else { MF_STRING }, WALLPAPER + index, &label.replace('&', "&&"));
+            }
+            item(cages, MF_POPUP | if editing { MF_GRAYED } else { 0 }, sub as usize,
+                crate::vivarium::wallpaper::title(ja));
+        }
         item(
             cages,
             if shown { MF_STRING } else { MF_GRAYED },
@@ -97,6 +107,11 @@ pub(super) fn command(app: &mut AppState, choice: usize, glass: bool) {
     match choice {
         cage::ENTER => cage::enter(app, None),
         cage::LEAVE => cage::leave(app, None),
+        WALLPAPER..=LAST_DISPLAY => {
+            if let Some(c) = &mut app.cage {
+                c.choose_wallpaper(choice - WALLPAPER, &mut app.chars);
+            }
+        }
         IDM_EDIT => {
             if let Some(c) = &mut app.cage {
                 if let Err(e) = c.edit(&mut app.chars, &app.lang) {

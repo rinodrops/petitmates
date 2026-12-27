@@ -20,6 +20,7 @@ impl Cage {
             return e.focus();
         }
         self.restore(chars);
+        self.suspend_wallpaper();
         self.residents.cancel();
         // At startup the cage may still have its placeholder window size.
         self.refresh_geometry();

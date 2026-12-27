@@ -59,7 +59,7 @@ pub fn compose(
     let cage = resolve_layout(inner, assembly, parts);
     let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts, true);
     over_layer(&mut back, &prop_back);
-    composite_layers(cfg, look, &back, &glass, shelter.as_ref(), &prop_front, &cage, mates, 0.0, DragLight::Off)
+    composite_layers(cfg, look, &back, Some(&glass), shelter.as_ref(), &prop_front, &cage, mates, 0.0, DragLight::Off)
 }
 
 /// Wallpaper + back pane, and glass-only. Rebuild when look or size changes.
@@ -213,7 +213,7 @@ pub(crate) fn mirror_rgba(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-fn blit_placed_prop(
+pub(super) fn blit_placed_prop(
     fb: &mut Framebuffer,
     part: &super::layout::Part,
     pose: super::Pose,
@@ -261,7 +261,7 @@ pub fn composite_layers(
     cfg: &VivariumConfig,
     look: &LookConfig,
     back: &Framebuffer,
-    glass: &Framebuffer,
+    glass: Option<&Framebuffer>,
     shelter: Option<&Framebuffer>,
     prop_front: &Framebuffer,
     cage: &CageLayout,
@@ -283,6 +283,7 @@ pub fn composite_layers(
     }
     over_layer(&mut fb, prop_front);
     draw_water(&mut fb, cfg, cage, t_sec, sx, sy);
+    let Some(glass) = glass else { return fb };
     over_layer(&mut fb, glass);
     reflect_panes(&mut fb, sx, sy, light);
     let radius = (7.0 * sx.min(sy)).max(3.0);
@@ -306,6 +307,17 @@ pub(crate) fn over_layer(fb: &mut Framebuffer, src: &Framebuffer) {
 }
 
 fn fill_back(fb: &mut Framebuffer, cfg: &VivariumConfig) {
+    let inner = inner_rect(cfg.logical_w, cfg.logical_h);
+    let sx = fb.w as f64 / cfg.logical_w as f64;
+    let sy = fb.h as f64 / cfg.logical_h as f64;
+    let left = (inner.x as f64 * sx).round() as u32;
+    let top = (inner.y as f64 * sy).round() as u32;
+    let right = (((inner.x + inner.w) as f64 * sx).round() as u32).min(fb.w);
+    let bottom = (((inner.y + inner.h) as f64 * sy).round() as u32).min(fb.h);
+    backdrop(fb, cfg, [left, top, right, bottom]);
+}
+
+pub(super) fn backdrop(fb: &mut Framebuffer, cfg: &VivariumConfig, [left, top, right, bottom]: [u32; 4]) {
     let (r1, g1, b1, a1) = parse_hex(&cfg.back.color).unwrap_or((216, 224, 228, 255));
     let (r2, g2, b2, a2) = parse_hex(&cfg.back.color2).unwrap_or((185, 198, 204, 255));
     let op = cfg.back.opacity.clamp(0.0, 1.0);
@@ -315,13 +327,6 @@ fn fill_back(fb: &mut Framebuffer, cfg: &VivariumConfig) {
     if cfg.back.kind == BackKind::Image {
         let Some(jpeg) = super::backdrops::ALL.iter().find(|b| b.id == cfg.back.image).and_then(|b| b.jpeg) else { return };
         let Ok(image) = image::load_from_memory(jpeg) else { return };
-        let inner = inner_rect(cfg.logical_w, cfg.logical_h);
-        let sx = fb.w as f64 / cfg.logical_w as f64;
-        let sy = fb.h as f64 / cfg.logical_h as f64;
-        let left = (inner.x as f64 * sx).round() as u32;
-        let top = (inner.y as f64 * sy).round() as u32;
-        let right = (((inner.x + inner.w) as f64 * sx).round() as u32).min(fb.w);
-        let bottom = (((inner.y + inner.h) as f64 * sy).round() as u32).min(fb.h);
         if right <= left || bottom <= top { return; }
         let panel = image.resize_to_fill(right - left, bottom - top,
             image::imageops::FilterType::Triangle).to_rgb8();
@@ -999,7 +1004,7 @@ mod tests {
             over_layer(&mut back, &props);
             let frame = |time| {
                 let fb = composite_layers(
-                    &cfg, &look, &back, &glass, shelter.as_ref(), &front, &cage,
+                    &cfg, &look, &back, Some(&glass), shelter.as_ref(), &front, &cage,
                     &[], time, DragLight::Off,
                 );
                 rgba_to_bgra_premul(&fb.rgba)

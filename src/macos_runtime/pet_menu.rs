@@ -68,6 +68,7 @@ pub(super) fn sections(menu: &NSMenu, handler: &MenuDelegate, ja: bool, glass: b
     ] {
         entry(&cage, title, Some(action), tag, true, handler);
     }
+    entry(&cage, vivarium::wallpaper::title(ja), None, 23, true, handler);
 }
 
 fn foot(app: &mut AppState, species: &str) -> Option<(f64, f64)> {
@@ -225,9 +226,10 @@ pub(super) fn move_one(app: &mut AppState, id: usize, release: bool, mt: MainThr
 pub(super) fn release_at(ch: &mut CharState, v: &VivariumWindow, si: &ScreenInfo) {
     let frame = unsafe { v.panel.frame() };
     let size = ch.sprite_frame().size;
+    let (fx, fy) = v.wallpaper.project(&v.cfg, ch.vivi_x, ch.vivi_y);
     let origin = NSPoint::new(
-        frame.origin.x + ch.vivi_x * frame.size.width / v.cfg.logical_w as f64 - size.width / 2.,
-        frame.origin.y + frame.size.height * (1. - ch.vivi_y / v.cfg.logical_h as f64),
+        frame.origin.x + fx * frame.size.width - size.width / 2.,
+        frame.origin.y + (1. - fy) * frame.size.height,
     );
     ch.char_pos = (origin.x, si.height - origin.y - size.height);
     ch.last_tick = Instant::now();
