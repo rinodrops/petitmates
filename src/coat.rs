@@ -14,7 +14,7 @@ pub const DRAGON_HUE: f64 = 38.0;
 pub const SHELL_HUE: f64 = 42.0;
 pub const SKIN_HUE: f64 = 46.0;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Coat {
     WhiteSand,
     Dragon { hue: f64 },

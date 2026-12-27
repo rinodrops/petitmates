@@ -286,11 +286,10 @@ unsafe extern "C" fn power_source_changed(_: *mut std::ffi::c_void) {
 // ---- Panel helpers ----
 
 fn make_char_panel(
-    init_img: &NSImage,
+    sz: NSSize,
     mt: MainThreadMarker,
 ) -> (Retained<NSPanel>, Retained<NSImageView>) {
-    let iv = make_image_view(init_img, mt);
-    let sz = unsafe { init_img.size() };
+    let iv = crate::macos_assets::empty_image_view(sz, mt);
     let panel = unsafe {
         let p = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mt),
@@ -1017,7 +1016,7 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
             }
         }
     } else {
-        let size = ch.assets.size(&sr.name, sr.mirror);
+        let size = ch.assets.size(&sr.name);
         let si = macos_wm::screen_info_raw_full();
         if was_inside {
             macos_wm::list_windows_into(&mut app.win_cache.wins, &si);
@@ -1210,8 +1209,8 @@ fn handle_left_up(app: &mut AppState) -> bool {
             let new_anim = ch.behavior.on_landed(&ctx);
             let stand_anchor = ch.assets.anchor("s-stand")
                 .unwrap_or(Anchor { x: 0.0, y: 0.0 });
-            let stand_h = ch.assets.image("s-stand", false)
-                .map(|img| unsafe { img.size() }.height)
+            let stand_h = ch.assets.dimensions("s-stand")
+                .map(|sz| sz.height)
                 .unwrap_or(fh);
             let snap_y = match &surf {
                 Surface::WindowTop { win_id, .. } =>
@@ -1226,7 +1225,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
             ch.anim_state = ch.behavior_engine.state_after_drop(new_anim);
         }
         None => {
-            let (w, h) = ch.assets.size("s-jump", false);
+            let (w, h) = ch.assets.size("s-jump");
             ch.char_pos = (foot_x - w / 2., foot_y - h);
             ch.surface = Surface::Airborne;
             ch.anim_state = State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 };
@@ -2315,21 +2314,18 @@ fn assets_for_species(
     width: f64,
     coat: Option<crate::coat::Coat>,
 ) -> Rc<SpriteAssets> {
-    let Some(dir) = char_dir_for(species) else { return Rc::clone(base); };
-    let Some(manifest) = crate::manifest::load(&dir) else { return Rc::clone(base); };
-    match coat {
-        Some(coat) if !coat.is_original() => SpriteAssets::load_coated(&dir, &manifest, width, Some(coat))
-            .map(Rc::new)
-            .unwrap_or_else(|| Rc::clone(base)),
-        _ => Rc::clone(base),
-    }
+    let Some(coat) = coat.filter(|c| !c.is_original()) else { return Rc::clone(base) };
+    base.variant(width, coat, || {
+        let dir = char_dir_for(species)?;
+        let manifest = crate::manifest::load(&dir)?;
+        SpriteAssets::load_coated(&dir, &manifest, width, Some(coat))
+    })
 }
 
 fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, mt: MainThreadMarker, demo: bool, char_name: &str) -> CharState {
-    let (start_cx, start_cy) = physics::startup_drop(&si.physics_screen(), assets.size("s-stand", false).0, si.menu_bar_height);
-    let init_img = assets.image("s-stand", false).expect("s-stand.png missing");
-    let (panel, image_view) = make_char_panel(init_img, mt);
-    let init_sz = unsafe { init_img.size() };
+    let (start_cx, start_cy) = physics::startup_drop(&si.physics_screen(), assets.size("s-stand").0, si.menu_bar_height);
+    let init_sz = assets.dimensions("s-stand").expect("s-stand.png missing");
+    let (panel, image_view) = make_char_panel(init_sz, mt);
     unsafe {
         // The first desktop render orders the panel after affiliation is resolved.
         panel.setFrameOrigin(NSPoint::new(start_cx, si.height - start_cy - init_sz.height));
@@ -3179,12 +3175,10 @@ fn tick_char(
         {
             let sr_cur = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
             let sr_new = sprite_for_state(&fallback, ch.facing, &ch.assets.animations);
-            if let (Some(img_cur), Some(img_new)) = (
-                ch.assets.image(&sr_cur.name, sr_cur.mirror),
-                ch.assets.image(&sr_new.name, sr_new.mirror),
+            if let (Some(cur_sz), Some(new_sz)) = (
+                ch.assets.dimensions(&sr_cur.name),
+                ch.assets.dimensions(&sr_new.name),
             ) {
-                let cur_sz = unsafe { img_cur.size() };
-                let new_sz = unsafe { img_new.size() };
                 let center_cx = ch.last_screen_pos.0 + cur_sz.width  / 2.0;
                 let center_cy = ch.last_screen_pos.1 + cur_sz.height / 2.0;
                 ch.char_pos = (
@@ -3281,9 +3275,9 @@ fn tick_char(
     let psi = si.physics_screen();
 
     // Sprite sizes needed by physics functions.
-    let stand_size = ch.assets.size("s-stand", false);
-    let jump_size  = ch.assets.size("s-jump", false);
-    let hang_h     = ch.assets.size("s-hang-wall-0", false).1;
+    let stand_size = ch.assets.size("s-stand");
+    let jump_size  = ch.assets.size("s-jump");
+    let hang_h     = ch.assets.size("s-hang-wall-0").1;
 
     physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, dt, wins);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
@@ -3326,7 +3320,7 @@ fn tick_char(
         }
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
-    let sprite_sz = ch.assets.size(&sr_for_ctx.name, sr_for_ctx.mirror);
+    let sprite_sz = ch.assets.size(&sr_for_ctx.name);
     ch.last_sprite_w = sprite_sz.0;
     let (surface_progress, at_edge, jump_target, attract_target) = physics::surface_context(
         &ch.surface, sprite_sz.0, ch.facing,
@@ -3366,7 +3360,7 @@ fn tick_char(
             let sz = physics::TerrestrialSizes {
                 hang_h,
                 stand_w:  stand_size.0,
-                walk_w:   ch.assets.size("s-walk-0", false).0,
+                walk_w:   ch.assets.size("s-walk-0").0,
                 jump_w:   jump_size.0,
                 jump_h:   jump_size.1,
                 sprite_w: sprite_sz.0,
@@ -3409,9 +3403,7 @@ fn tick_char(
 
     let anchor = ch.assets.anchor(&sr.name).unwrap_or(Anchor { x: 0.0, y: 0.0 });
     let stand_anchor_y = ch.assets.anchor("s-stand").map(|a| a.y).unwrap_or(0.0);
-    let sz = ch.assets.image(&sr.name, sr.mirror)
-        .map(|img| { let sz = unsafe { img.size() }; (sz.width, sz.height) })
-        .unwrap_or((150.0, 150.0));
+    let sz = ch.assets.size(&sr.name);
     let origin   = surface_to_ns_origin(&ch.surface, ch.char_pos, sz, anchor, stand_anchor_y, wins, si);
     let y_offset = vertical_offset(&ch.anim_state, &ch.assets.animations);
     let z_host   = surface_host_win_id(&ch.surface).or_else(|| {
