@@ -874,31 +874,43 @@ impl Cage {
         // Hit testing, simulation and shell maintenance still run on every tick.
         // Animated water and drop guides depend on more than the sprite poses.
         let origin = (rect.left, rect.top);
-        let reusable = cage.water_alpha == 0 && self.transfer.is_none() && self.resize.is_none();
-        if reusable && !repaint && layers.presented.as_ref()
+        let reusable = self.transfer.is_none() && self.resize.is_none() && self.editor.is_none();
+        if reusable && cage.water_alpha == 0 && !repaint && layers.presented.as_ref()
             .is_some_and(|frame| frame.matches(origin, light, &poses))
         {
             return;
         }
-        layers.presented = None;
+        use vivarium::damage::{Rect, changes};
+        let old = layers.presented.take();
+        let previous = old.as_ref().filter(|p| {
+            reusable && !repaint && p.origin == origin && p.light == light && light == DragLight::Off
+        });
+        let mut regions = changes(previous, &poses, &cage, &layers.back, (sx, sy));
+        if regions.is_empty() {
+            layers.presented = old;
+            return;
+        }
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
         let fb = &mut layers.frame;
-        vivarium::compose_into(
-            fb,
-            cfg,
-            &self.look,
-            &layers.back,
-            &layers.glass,
-            layers.shelter.as_ref(),
-            layers.front.as_ref(),
-            &cage,
-            &mates,
-            time,
-            light,
-        );
-        // The inspector previews its own lighting without changing the live cycle.
-        if self.editor.is_none() {
-            self.cycle.finish(fb);
+        for &clip in &regions {
+            vivarium::compose_into(
+                fb,
+                cfg,
+                &self.look,
+                &layers.back,
+                &layers.glass,
+                layers.shelter.as_ref(),
+                layers.front.as_ref(),
+                &cage,
+                &mates,
+                time,
+                light,
+                clip,
+            );
+            // The inspector previews its own lighting without changing the live cycle.
+            if self.editor.is_none() {
+                self.cycle.finish(fb, clip);
+            }
         }
         if let Some(e) = &self.editor {
             e.session.outline(fb, cfg, &self.layout.parts);
@@ -912,6 +924,7 @@ impl Cage {
             if (fb.w, fb.h) != (w, h) {
                 fb.rgba = vivarium::scale_rgba_triangle(&fb.rgba, fb.w, fb.h, w, h);
                 (fb.w, fb.h) = (w, h);
+                regions = vec![Rect::full(fb)];
             }
             if self.desktop.is_some() {
                 unsafe {
@@ -939,11 +952,23 @@ impl Cage {
         }
         if layers.bitmap.as_ref().is_none_or(|b| !b.fits(fb.w, fb.h)) {
             layers.bitmap = LayeredBitmap::new(fb.w, fb.h);
+            regions = vec![Rect::full(fb)];
         }
         let Some(bitmap) = layers.bitmap.as_mut() else { return };
-        vivarium::write_bgra_premul(bitmap.pixels(), &fb.rgba);
+        let pixels = bitmap.pixels();
+        for clip in &regions {
+            for row in clip.rows(fb.w) {
+                vivarium::write_bgra_premul(&mut pixels[row.clone()], &fb.rgba[row]);
+            }
+        }
+        let dirty = regions.iter().copied().reduce(Rect::union)
+            .filter(|r| *r != Rect::full(fb))
+            .map(|r| RECT {
+                left: r.left as i32, top: r.top as i32,
+                right: r.right as i32, bottom: r.bottom as i32,
+            });
         let target = self.desktop.as_ref().map_or(self.hwnd, |d| d.visual);
-        let uploaded = unsafe { bitmap.present(target, dst, alpha) };
+        let uploaded = unsafe { bitmap.present(target, dst, alpha, dirty) };
         #[cfg(test)]
         if uploaded {
             self.uploads += 1;

@@ -225,7 +225,7 @@ unsafe fn set_layered_content(
     let dst = bitmap.pixels();
     let Some(src) = bgra.get(..dst.len()) else { return false };
     dst.copy_from_slice(src);
-    unsafe { bitmap.present(hwnd, POINT { x, y }, alpha) }
+    unsafe { bitmap.present(hwnd, POINT { x, y }, alpha, None) }
 }
 
 // ---- Speech bubble rendering (Windows GDI) ----

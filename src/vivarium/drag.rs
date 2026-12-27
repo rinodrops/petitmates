@@ -20,7 +20,6 @@ pub struct ResidentPose {
 
 /// Inputs that can change the visible pixels of an otherwise static layered window.
 /// Keep the Rc alive so pointer identity cannot be reused by a different sprite.
-#[cfg(any(windows, test))]
 pub(crate) struct Presented {
     pub origin: (i32, i32),
     pub light: DragLight,
@@ -33,14 +32,17 @@ impl Presented {
         self.origin == origin
             && self.light == light
             && self.poses.len() == poses.len()
-            && self.poses.iter().zip(poses).all(|(a, b)| {
-                (a.x, a.y, a.w, a.h, a.behind) == (b.x, b.y, b.w, b.h, b.behind)
-                    && Rc::ptr_eq(&a.rgba, &b.rgba)
-            })
+            && self.poses.iter().zip(poses).all(|(a, b)| a.same_pixels(b))
     }
 }
 
 impl ResidentPose {
+    pub(super) fn same_pixels(&self, other: &Self) -> bool {
+        (self.x, self.y, self.w, self.h, self.behind)
+            == (other.x, other.y, other.w, other.h, other.behind)
+            && Rc::ptr_eq(&self.rgba, &other.rgba)
+    }
+
     pub fn blit(&self) -> MateBlit<'_> {
         MateBlit {
             behind_shelter: self.behind,
