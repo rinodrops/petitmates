@@ -1,6 +1,6 @@
 //! One transient light cycle per open cage. Neither the clock nor a manual
 //! override changes the authored layout, its walk surface, or desktop pets.
-use super::{Framebuffer, VivariumConfig, over_layer};
+use super::{Framebuffer, VivariumConfig, compose::over_region, damage::Rect};
 use chrono::{Datelike, Local, NaiveDateTime, Timelike};
 use std::time::Instant;
 mod hud;
@@ -92,9 +92,13 @@ impl Cycle {
     }
 
     pub fn finish(&self, fb: &mut Framebuffer) {
-        self.shade(&mut fb.rgba);
+        self.finish_region(fb, Rect::full(fb));
+    }
+
+    pub fn finish_region(&self, fb: &mut Framebuffer, clip: Rect) {
+        for row in clip.rows(fb.w) { self.shade(&mut fb.rgba[row]); }
         if let Some(overlay) = &self.overlay {
-            over_layer(fb, overlay);
+            over_region(fb, overlay, clip);
         }
     }
 }
@@ -122,7 +126,8 @@ mod tests {
             w: 2,
             h: 1,
         };
-        c.finish(&mut frame);
+        let clip = Rect::full(&frame);
+        c.finish_region(&mut frame, clip);
         assert_eq!((frame.rgba[3], frame.rgba[7]), (0, 160));
         assert!(frame.rgba[4] < frame.rgba[6] && frame.rgba[6] < 250);
         c.mode = Mode::Day;

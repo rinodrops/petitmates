@@ -51,8 +51,12 @@ impl Scenery {
 
     /// The HUD, sprites, drop guide and water still use cage-local pixels.
     pub fn expand(&self, frame: &mut Framebuffer, cycle: &Cycle) {
+        if let Some(output) = self.expanded(frame, cycle) { *frame = output; }
+    }
+
+    pub fn expanded(&self, frame: &Framebuffer, cycle: &Cycle) -> Option<Framebuffer> {
         let Self::Wallpaper { fit, canvas } = self else {
-            return;
+            return None;
         };
         debug_assert_eq!(fit.size, (frame.w, frame.h));
         let mut rgba = Vec::with_capacity(canvas.rgba.len());
@@ -72,11 +76,11 @@ impl Scenery {
         }
         rgba.extend_from_slice(&canvas.rgba[cursor..]);
         cycle.shade(&mut rgba[cursor..]);
-        *frame = Framebuffer {
+        Some(Framebuffer {
             w: canvas.w,
             h: canvas.h,
             rgba,
-        };
+        })
     }
 }
 

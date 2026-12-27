@@ -149,7 +149,7 @@ impl VivariumWindow {
         }
         self.hover = Default::default();
         self.panel.setAlphaValue(1.);
-        self.cage_img = None;
+        self.presented = None;
         self.residents.cancel();
         self.resident_pointer = None;
         self.layer_back = None;

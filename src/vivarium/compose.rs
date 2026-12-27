@@ -6,6 +6,7 @@
 //! window (see `LookConfig::blur`), not a CPU frost of this framebuffer.
 
 use crate::drag_light::DragLight;
+use super::damage::Rect;
 
 use super::{
     inner_rect, resolve_layout, BackKind, CageLayout, Layer, LookConfig, PartCatalog,
@@ -59,7 +60,7 @@ pub fn compose(
     let cage = resolve_layout(inner, assembly, parts);
     let (prop_back, shelter, prop_front) = bake_prop_layers(cfg, &cage, parts, true);
     over_layer(&mut back, &prop_back);
-    composite_layers(cfg, look, &back, Some(&glass), shelter.as_ref(), &prop_front, &cage, mates, 0.0, DragLight::Off)
+    composite_layers(cfg, look, &back, Some(&glass), shelter.as_ref(), prop_front.as_ref(), &cage, mates, 0.0, DragLight::Off)
 }
 
 /// Wallpaper + back pane, and glass-only. Rebuild when look or size changes.
@@ -136,7 +137,7 @@ pub fn bake_prop_layers(
     cage: &CageLayout,
     parts: &PartCatalog,
     lit: bool,
-) -> (Framebuffer, Option<Framebuffer>, Framebuffer) {
+) -> (Framebuffer, Option<Framebuffer>, Option<Framebuffer>) {
     let (pw, ph) = cfg.pixel_size();
     let sx = pw as f64 / cfg.logical_w.max(1) as f64;
     let sy = ph as f64 / cfg.logical_h.max(1) as f64;
@@ -145,7 +146,8 @@ pub fn bake_prop_layers(
         w: pw,
         h: ph,
     };
-    let mut front = back.clone();
+    let blank = || Framebuffer { rgba: vec![0; (pw * ph * 4) as usize], w: pw, h: ph };
+    let mut front = None;
     let mut shelter = None;
     if lit { draw_basking_beam(&mut back, cage, sx, sy); }
     if let Some((part, pose)) = cage.bank.as_deref() {
@@ -158,11 +160,9 @@ pub fn bake_prop_layers(
         let fb = match inst.layer {
             Layer::Back => &mut back,
             Layer::Front if inst.shelter_door().is_some() => {
-                shelter.get_or_insert_with(|| Framebuffer {
-                    rgba: vec![0; front.rgba.len()], w: pw, h: ph,
-                })
+                shelter.get_or_insert_with(blank)
             }
-            Layer::Front => &mut front,
+            Layer::Front => front.get_or_insert_with(blank),
         };
         if let Some(wall) = inst.wall_x {
             let pose = inst.pose;
@@ -244,6 +244,7 @@ pub(super) fn blit_placed_prop(
     let py = ((pose.top + pose.sh) * sy - fy).round() as i32;
     blit_mate(
         fb,
+        Rect::full(fb),
         &MateBlit {
             behind_shelter: false,
             x: px,
@@ -257,52 +258,87 @@ pub(super) fn blit_placed_prop(
     );
 }
 
-pub fn composite_layers(
+fn composite_layers(
     cfg: &VivariumConfig,
     look: &LookConfig,
     back: &Framebuffer,
     glass: Option<&Framebuffer>,
     shelter: Option<&Framebuffer>,
-    prop_front: &Framebuffer,
+    prop_front: Option<&Framebuffer>,
     cage: &CageLayout,
     mates: &[MateBlit<'_>],
     t_sec: f64,
     light: DragLight,
 ) -> Framebuffer {
-    let sx = back.w as f64 / cfg.logical_w.max(1) as f64;
-    let sy = back.h as f64 / cfg.logical_h.max(1) as f64;
-    let mut fb = back.clone();
-    for m in mates.iter().filter(|m| m.behind_shelter) {
-        blit_mate(&mut fb, m);
-    }
-    if let Some(facade) = shelter {
-        over_layer(&mut fb, facade);
-    }
-    for m in mates.iter().filter(|m| !m.behind_shelter) {
-        blit_mate(&mut fb, m);
-    }
-    over_layer(&mut fb, prop_front);
-    draw_water(&mut fb, cfg, cage, t_sec, sx, sy);
-    let Some(glass) = glass else { return fb };
-    over_layer(&mut fb, glass);
-    reflect_panes(&mut fb, sx, sy, light);
-    let radius = (7.0 * sx.min(sy)).max(3.0);
-    apply_round_corners(&mut fb, radius);
-    stroke_silhouette(&mut fb, radius, look.outline_width, look.outline);
+    let mut fb = Framebuffer { rgba: Vec::new(), w: 0, h: 0 };
+    compose_into(&mut fb, cfg, look, back, glass, shelter, prop_front, cage, mates, t_sec, light, Rect::full(back));
     fb
 }
 
-pub(crate) fn over_layer(fb: &mut Framebuffer, src: &Framebuffer) {
-    let n = fb.rgba.len().min(src.rgba.len()) / 4;
-    for i in 0..n {
-        let o = i * 4;
-        let sa = src.rgba[o + 3];
-        if sa == 0 {
-            continue;
+/// Restore the background into the previous frame. Discard obsolete capacity
+/// on resize, even when the new dimensions would fit the old allocation.
+pub fn compose_into(
+    fb: &mut Framebuffer,
+    cfg: &VivariumConfig,
+    look: &LookConfig,
+    back: &Framebuffer,
+    glass: Option<&Framebuffer>,
+    shelter: Option<&Framebuffer>,
+    prop_front: Option<&Framebuffer>,
+    cage: &CageLayout,
+    mates: &[MateBlit<'_>],
+    t_sec: f64,
+    light: DragLight,
+    clip: Rect,
+) {
+    debug_assert!(light == DragLight::Off || clip == Rect::full(back));
+    if (fb.w, fb.h) != (back.w, back.h) {
+        debug_assert_eq!(clip, Rect::full(back));
+        *fb = back.clone();
+    } else if clip == Rect::full(back) {
+        fb.rgba.copy_from_slice(&back.rgba);
+    } else {
+        for row in clip.rows(fb.w) {
+            fb.rgba[row.clone()].copy_from_slice(&back.rgba[row]);
         }
-        let x = (i as u32) % fb.w;
-        let y = (i as u32) / fb.w;
-        over(fb, x, y, src.rgba[o], src.rgba[o + 1], src.rgba[o + 2], sa);
+    }
+    let sx = fb.w as f64 / cfg.logical_w.max(1) as f64;
+    let sy = fb.h as f64 / cfg.logical_h.max(1) as f64;
+    for m in mates.iter().filter(|m| m.behind_shelter) {
+        blit_mate(fb, clip, m);
+    }
+    if let Some(facade) = shelter {
+        over_region(fb, facade, clip);
+    }
+    for m in mates.iter().filter(|m| !m.behind_shelter) {
+        blit_mate(fb, clip, m);
+    }
+    if let Some(front) = prop_front {
+        over_region(fb, front, clip);
+    }
+    draw_water(fb, clip, cfg, cage, t_sec, sx, sy);
+    let Some(glass) = glass else { return };
+    over_region(fb, glass, clip);
+    reflect_panes(fb, sx, sy, light);
+    let radius = (7.0 * sx.min(sy)).max(3.0);
+    apply_round_corners(fb, clip, radius);
+    stroke_silhouette(fb, clip, radius, look.outline_width, look.outline);
+}
+
+pub(crate) fn over_layer(fb: &mut Framebuffer, src: &Framebuffer) {
+    over_region(fb, src, Rect::full(fb));
+}
+
+pub(super) fn over_region(fb: &mut Framebuffer, src: &Framebuffer, clip: Rect) {
+    let Some(rect) = clip.intersection(Rect::full(src)) else { return };
+    for y in rect.top..rect.bottom {
+        for x in rect.left..rect.right {
+            let o = idx(src, x, y);
+            let sa = src.rgba[o + 3];
+            if sa != 0 {
+                over(fb, x, y, src.rgba[o], src.rgba[o + 1], src.rgba[o + 2], sa);
+            }
+        }
     }
 }
 
@@ -372,6 +408,7 @@ fn draw_back_pane(fb: &mut Framebuffer, cfg: &VivariumConfig, look: &LookConfig,
 
 fn draw_water(
     fb: &mut Framebuffer,
+    clip: Rect,
     cfg: &VivariumConfig,
     cage: &CageLayout,
     t_sec: f64,
@@ -388,7 +425,7 @@ fn draw_water(
     let x1 = (cage.water_bounds.end * sx).ceil().min(fb.w as f64) as u32;
     let bottom = (inner.y + inner.h) as f64;
     let line_a = a.saturating_add(50).min(120);
-    for x in x0..x1 {
+    for x in x0.max(clip.left)..x1.min(clip.right) {
         let xl = (x as f64 + 0.5) / sx;
         if !cage.water_bounds.contains(&xl) {
             continue;
@@ -406,10 +443,10 @@ fn draw_water(
         let y_bot = (floor * sy).ceil().min(fb.h as f64) as u32;
         let surface = cage.water_surface(xl, t_sec);
         let y0 = (surface * sy).floor().max(0.0) as u32;
-        for y in y0..y_bot {
+        for y in y0.max(clip.top)..y_bot.min(clip.bottom) {
             over(fb, x, y, r, g, b, a);
         }
-        if y0 < y_bot {
+        if y0 < y_bot && (clip.top..clip.bottom).contains(&y0) {
             over(fb, x, y0, r.saturating_add(30), g.saturating_add(20), b.saturating_add(20), line_a);
         }
     }
@@ -652,14 +689,14 @@ fn draw_glass(fb: &mut Framebuffer, cfg: &VivariumConfig, look: &LookConfig, sx:
     }
 }
 
-fn apply_round_corners(fb: &mut Framebuffer, radius: f64) {
+fn apply_round_corners(fb: &mut Framebuffer, clip: Rect, radius: f64) {
     let r = radius.min(fb.w.min(fb.h) as f64 * 0.2).max(1.0);
     let w = fb.w as f64;
     let h = fb.h as f64;
-    for y in 0..fb.h {
+    for y in clip.top..clip.bottom {
         let yf = y as f64 + 0.5;
         if yf >= r && yf <= h - r { continue; }
-        for x in 0..fb.w {
+        for x in clip.left..clip.right {
             let xf = x as f64 + 0.5;
             let cx = if xf < r {
                 r
@@ -692,7 +729,7 @@ fn apply_round_corners(fb: &mut Framebuffer, radius: f64) {
 
 /// Dark stroke on the rounded-rect silhouette. Native `NSWindow` shadows stay
 /// off (opaque backing). Outside coverage only exists at the cut corners.
-fn stroke_silhouette(fb: &mut Framebuffer, radius: f64, width: f64, strength: f64) {
+fn stroke_silhouette(fb: &mut Framebuffer, clip: Rect, radius: f64, width: f64, strength: f64) {
     if strength < 0.01 || width < 0.05 {
         return;
     }
@@ -701,12 +738,12 @@ fn stroke_silhouette(fb: &mut Framebuffer, radius: f64, width: f64, strength: f6
     let h = fb.h as f64;
     let ow = width.max(0.5);
     let edge = (r + ow + 1.0).ceil() as u32;
-    for y in 0..fb.h {
+    for y in clip.top..clip.bottom {
         let py = y as f64 + 0.5;
         let full_row = y < edge || y >= fb.h.saturating_sub(edge);
         let left_end = if full_row { fb.w } else { edge.min(fb.w) };
         let right_start = fb.w.saturating_sub(edge).max(left_end);
-        for x in (0..left_end).chain(right_start..fb.w) {
+        for x in (clip.left..left_end.min(clip.right)).chain(right_start.max(clip.left)..clip.right) {
             let px = x as f64 + 0.5;
             let sd = sd_rounded_box(px, py, w, h, r);
             let t = 1.0 - (sd.abs() / ow).clamp(0.0, 1.0);
@@ -758,18 +795,18 @@ fn overlay_glass(fb: &mut Framebuffer, x: u32, y: u32, dim: f64, hl: f64, tint: 
     );
 }
 
-fn blit_mate(fb: &mut Framebuffer, m: &MateBlit<'_>) {
+fn blit_mate(fb: &mut Framebuffer, clip: Rect, m: &MateBlit<'_>) {
     let sw = m.src_w.max(1);
     let sh = m.src_h.max(1);
     for row in 0..m.h {
         let dy = m.y + row as i32;
-        if dy < 0 || dy >= fb.h as i32 {
+        if dy < clip.top as i32 || dy >= clip.bottom as i32 {
             continue;
         }
         let sy = row as u64 * sh as u64 / m.h.max(1) as u64;
         for col in 0..m.w {
             let dx = m.x + col as i32;
-            if dx < 0 || dx >= fb.w as i32 {
+            if dx < clip.left as i32 || dx >= clip.right as i32 {
                 continue;
             }
             let sx = col as u64 * sw as u64 / m.w.max(1) as u64;
@@ -848,6 +885,12 @@ pub fn parse_hex(s: &str) -> Option<(u8, u8, u8, u8)> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn rgba_to_bgra_premul(rgba: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; rgba.len()];
+    write_bgra_premul(&mut out, rgba);
+    out
+}
+
+pub fn write_bgra_premul(out: &mut [u8], rgba: &[u8]) {
+    assert_eq!(out.len(), rgba.len());
     for (src, dst) in rgba.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
         let a = src[3] as u16;
         dst[0] = ((src[2] as u16 * a) / 255) as u8;
@@ -855,7 +898,6 @@ pub fn rgba_to_bgra_premul(rgba: &[u8]) -> Vec<u8> {
         dst[2] = ((src[0] as u16 * a) / 255) as u8;
         dst[3] = src[3];
     }
-    out
 }
 
 #[cfg(test)]
@@ -1004,7 +1046,7 @@ mod tests {
             over_layer(&mut back, &props);
             let frame = |time| {
                 let fb = composite_layers(
-                    &cfg, &look, &back, Some(&glass), shelter.as_ref(), &front, &cage,
+                    &cfg, &look, &back, Some(&glass), shelter.as_ref(), front.as_ref(), &cage,
                     &[], time, DragLight::Off,
                 );
                 rgba_to_bgra_premul(&fb.rgba)
@@ -1063,6 +1105,34 @@ mod tests {
     }
 
     #[test]
+    fn reused_frame_replaces_every_pixel_and_releases_old_sizes() {
+        let look = LookConfig::default();
+        let mut frame = Framebuffer { rgba: vec![255; 1024 * 1024 * 4], w: 1024, h: 1024 };
+        for scale in [0.5, 1., 0.5] {
+            let cfg = VivariumConfig {
+                display_scale: scale, backing_scale: 1., ..Default::default()
+            };
+            let mut loader = crate::vivarium::LayoutLoader::preset(cfg.habitat);
+            let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+            let (mut back, glass) = static_layers(&cfg, &look);
+            let (props, shelter, front) = bake_prop_layers(&cfg, &cage, &loader.parts, true);
+            over_layer(&mut back, &props);
+            let mut storage = None;
+            for time in [0., 1., 2.] {
+                frame.rgba.fill(255);
+                compose_into(&mut frame, &cfg, &look, &back, Some(&glass), shelter.as_ref(),
+                    front.as_ref(), &cage, &[], time, DragLight::Off, Rect::full(&back));
+                let expected = composite_layers(&cfg, &look, &back, Some(&glass), shelter.as_ref(),
+                    front.as_ref(), &cage, &[], time, DragLight::Off);
+                assert!(frame.rgba == expected.rgba);
+                assert_eq!(frame.rgba.capacity(), back.rgba.len());
+                let ptr = frame.rgba.as_ptr();
+                assert_eq!(*storage.get_or_insert(ptr), ptr);
+            }
+        }
+    }
+
+    #[test]
     fn compose_fills_pixels() {
         let cfg = VivariumConfig::default();
         let fb = compose_default(&cfg, &LookConfig::default(), &[]);
@@ -1107,7 +1177,8 @@ mod tests {
             h: cfg.logical_h,
             rgba: vec![0; (cfg.logical_w * cfg.logical_h * 4) as usize],
         };
-        draw_water(&mut fb, &cfg, &cage, 0.0, 1.0, 1.0);
+        let clip = Rect::full(&fb);
+        draw_water(&mut fb, clip, &cfg, &cage, 0.0, 1.0, 1.0);
         let pool = inner.x + inner.w / 4;
         let land = inner.x + inner.w * 3 / 4;
         let below_surface = cage.waterline as u32 + 10;

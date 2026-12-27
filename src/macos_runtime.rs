@@ -2,11 +2,12 @@
 #![allow(non_snake_case, unused_unsafe, deprecated)]
 
 mod editor;
+mod tiles;
 mod wallpaper;
 use vivarium::wallpaper::Scenery;
 mod pet_menu;
 use crate::drag_light::DragLight;
-use crate::vivarium::drag::{ResidentDrag, ResidentPose};
+use crate::vivarium::drag::{Presented, ResidentDrag, ResidentPose};
 use crate::vivarium::habitat::{self, Resident};
 use crate::vivarium::transfer::{Destination, Transfer};
 use std::cell::RefCell;
@@ -173,12 +174,13 @@ struct VivariumWindow {
     image_view: Retained<NSImageView>,
     cfg: VivariumConfig,
     dirty: bool,
-    /// Reused so we do not alloc/leak a bitmap every tick.
-    cage_img: Option<Retained<NSImage>>,
+    tiles: tiles::Tiles,
+    presented: Option<Presented>,
     cage_size: (u32, u32),
     layer_back: Option<vivarium::Framebuffer>,
     layer_glass: Option<Scenery>,
     layer_shelter: Option<vivarium::Framebuffer>,
+    frame: Option<vivarium::Framebuffer>,
     layer_prop_front: Option<vivarium::Framebuffer>,
     layers_look: Option<vivarium::LookConfig>,
     layers_layout: Option<vivarium::LayoutConfig>,
@@ -289,11 +291,10 @@ unsafe extern "C" fn power_source_changed(_: *mut std::ffi::c_void) {
 // ---- Panel helpers ----
 
 fn make_char_panel(
-    init_img: &NSImage,
+    sz: NSSize,
     mt: MainThreadMarker,
 ) -> (Retained<NSPanel>, Retained<NSImageView>) {
-    let iv = make_image_view(init_img, mt);
-    let sz = unsafe { init_img.size() };
+    let iv = crate::macos_assets::empty_image_view(sz, mt);
     let panel = unsafe {
         let p = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mt),
@@ -505,6 +506,7 @@ fn set_preview_frame(v: &VivariumWindow, size: (u32, u32), origin: (f64, f64)) {
         v.panel
             .setFrame_display(NSRect::new(NSPoint::new(origin.0, origin.1), sz), true);
         let _: () = msg_send![&*v.image_view, setFrameSize: sz];
+        v.tiles.layout(sz, v.cfg.backing_scale);
     }
 }
 
@@ -1026,7 +1028,7 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
             }
         }
     } else {
-        let size = ch.assets.size(&sr.name, sr.mirror);
+        let size = ch.assets.size(&sr.name);
         let si = macos_wm::screen_info_raw_full();
         if was_inside {
             macos_wm::list_windows_into(&mut app.win_cache.wins, &si);
@@ -1219,8 +1221,8 @@ fn handle_left_up(app: &mut AppState) -> bool {
             let new_anim = ch.behavior.on_landed(&ctx);
             let stand_anchor = ch.assets.anchor("s-stand")
                 .unwrap_or(Anchor { x: 0.0, y: 0.0 });
-            let stand_h = ch.assets.image("s-stand", false)
-                .map(|img| unsafe { img.size() }.height)
+            let stand_h = ch.assets.dimensions("s-stand")
+                .map(|sz| sz.height)
                 .unwrap_or(fh);
             let snap_y = match &surf {
                 Surface::WindowTop { win_id, .. } =>
@@ -1235,7 +1237,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
             ch.anim_state = ch.behavior_engine.state_after_drop(new_anim);
         }
         None => {
-            let (w, h) = ch.assets.size("s-jump", false);
+            let (w, h) = ch.assets.size("s-jump");
             ch.char_pos = (foot_x - w / 2., foot_y - h);
             ch.surface = Surface::Airborne;
             ch.anim_state = State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 };
@@ -1310,31 +1312,6 @@ fn rgba_to_nsimage(rgba: &[u8], w: u32, h: u32, pt_w: f64, pt_h: f64) -> Retaine
             let _: () = msg_send![&*img, addRepresentation: &*rep];
         }
         img
-    }
-}
-
-fn update_nsimage_pixels(img: &NSImage, rgba: &[u8], w: u32, h: u32) -> bool {
-    unsafe {
-        let reps: *mut AnyObject = msg_send![img, representations];
-        if reps.is_null() {
-            return false;
-        }
-        let rep: *mut AnyObject = msg_send![reps, firstObject];
-        if rep.is_null() {
-            return false;
-        }
-        let rw: isize = msg_send![rep, pixelsWide];
-        let rh: isize = msg_send![rep, pixelsHigh];
-        if rw != w as isize || rh != h as isize {
-            return false;
-        }
-        let data: *mut u8 = msg_send![rep, bitmapData];
-        if data.is_null() {
-            return false;
-        }
-        let n = (w as usize) * (h as usize);
-        write_premul_rgba(std::slice::from_raw_parts_mut(data, n * 4), rgba, n);
-        true
     }
 }
 
@@ -1618,7 +1595,8 @@ fn present_vivarium(app: &mut AppState) {
             vivi.layer_back = Some(back);
             vivi.layer_glass = Some(glass);
             vivi.layer_shelter = shelter;
-            vivi.layer_prop_front = Some(prop_front);
+            vivi.layer_prop_front = prop_front;
+            vivi.frame = Some(prop_back);
             vivi.layers_look = Some(look.clone());
             vivi.layers_layout = Some(layout.clone());
         }
@@ -1659,52 +1637,65 @@ fn present_vivarium(app: &mut AppState) {
             }
         }
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
-        vivi.resident_dirty = false;
-        let mut fb = vivarium::composite_layers(
-            &cfg,
-            &look,
-            vivi.layer_back.as_ref().unwrap(),
-            vivi.layer_glass.as_ref().unwrap().glass(),
-            vivi.layer_shelter.as_ref(),
-            vivi.layer_prop_front.as_ref().unwrap(),
-            &cage,
-            &mates,
-            t_sec,
-            vivi.light,
+        let reusable = app.editor.is_none() && vivi.transfer.is_none() && vivi.light == DragLight::Off;
+        let previous = vivi.presented.as_ref().filter(|p| {
+            reusable && !rebuild && !vivi.dirty && !vivi.resident_dirty
+                && p.light == vivi.light && p.origin == (0, 0)
+        });
+        let regions = vivarium::damage::changes(
+            previous, &poses, &cage, vivi.layer_back.as_ref().unwrap(), (sx, sy),
         );
-        // The inspector previews its own lighting without changing the live cycle.
-        if app.editor.is_none() {
-            vivi.cycle.finish(&mut fb);
+        vivi.resident_dirty = false;
+        let fb = vivi.frame.as_mut().unwrap();
+        for &clip in &regions {
+            vivarium::compose_into(
+                fb,
+                &cfg,
+                &look,
+                vivi.layer_back.as_ref().unwrap(),
+                vivi.layer_glass.as_ref().unwrap().glass(),
+                vivi.layer_shelter.as_ref(),
+                vivi.layer_prop_front.as_ref(),
+                &cage,
+                &mates,
+                t_sec,
+                vivi.light,
+                clip,
+            );
+            // The inspector previews its own lighting without changing the live cycle.
+            if app.editor.is_none() {
+                vivi.cycle.finish_region(fb, clip);
+            }
         }
         if let Some(t) = vivi.transfer {
-            t.mark_foothold(&mut fb, &cfg);
+            t.mark_foothold(fb, &cfg);
         }
         vivi.drawn_light = vivi.light;
         if let Some(e) = &app.editor {
-            e.session.outline(&mut fb, &cfg, parts);
+            e.session.outline(fb, &cfg, parts);
         }
-        vivi.layer_glass.as_ref().unwrap().expand(&mut fb, &vivi.cycle);
-        let reused = vivi
-            .cage_img
-            .as_ref()
-            .filter(|_| vivi.cage_size == (pw, ph))
-            .is_some_and(|img| update_nsimage_pixels(img, &fb.rgba, fb.w, fb.h));
+        let screen = vivi.layer_glass.as_ref().unwrap().expanded(fb, &vivi.cycle);
+        let mut regions = regions;
+        let fb = if let Some(output) = &screen {
+            regions = vec![vivarium::damage::Rect::full(output)];
+            output
+        } else { &*fb };
+        let sz = NSSize::new(ptw, pth);
+        if !vivi.tiles.present(&vivi.image_view, fb, &regions, sz, cfg.backing_scale) {
+            vivi.dirty = true;
+            vivi.presented = None;
+            return;
+        }
+        vivi.presented = reusable.then_some(Presented { origin: (0, 0), light: vivi.light, poses });
+        vivi.cage_size = (pw, ph);
         unsafe {
-            if !reused {
-                let img = rgba_to_nsimage(&fb.rgba, fb.w, fb.h, ptw, pth);
-                vivi.image_view.setImage(Some(&img));
-                vivi.cage_img = Some(img);
-                vivi.cage_size = (pw, ph);
-            } else {
-                let _: () = msg_send![&*vivi.image_view, setNeedsDisplay: true];
-            }
-            let sz = NSSize::new(ptw, pth);
             let cur = vivi.panel.frame().size;
             if vivi.preview_size.is_none()
                 && ((cur.width - sz.width).abs() > 0.5 || (cur.height - sz.height).abs() > 0.5)
             {
                 vivi.panel.setContentSize(sz);
                 let _: () = msg_send![&*vivi.image_view, setFrameSize: sz];
+                vivi.tiles.layout(sz, cfg.backing_scale);
             }
             if vivi.dirty && app.editor.is_none() && !vivi.temporary_normal {
                 apply_vivarium_z(&vivi.panel, cfg.z_order);
@@ -1758,7 +1749,12 @@ fn house_pet(ch: &mut CharState, (x, y): (f64, f64)) {
     ch.drag_offset = None;
     ch.aquatic = None;
     unsafe {
+        // The cage takes over immediately. AppKit's automatic hide can
+        // otherwise block the main thread during repeated transfers.
+        let behavior = ch.panel.animationBehavior();
+        ch.panel.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
         ch.panel.orderOut(None);
+        ch.panel.setAnimationBehavior(behavior);
         ch.panel.setAlphaValue(1.);
         if let Some(bp) = &ch.bubble_panel {
             bp.orderOut(None);
@@ -2333,21 +2329,18 @@ fn assets_for_species(
     width: f64,
     coat: Option<crate::coat::Coat>,
 ) -> Rc<SpriteAssets> {
-    let Some(dir) = char_dir_for(species) else { return Rc::clone(base); };
-    let Some(manifest) = crate::manifest::load(&dir) else { return Rc::clone(base); };
-    match coat {
-        Some(coat) if !coat.is_original() => SpriteAssets::load_coated(&dir, &manifest, width, Some(coat))
-            .map(Rc::new)
-            .unwrap_or_else(|| Rc::clone(base)),
-        _ => Rc::clone(base),
-    }
+    let Some(coat) = coat.filter(|c| !c.is_original()) else { return Rc::clone(base) };
+    base.variant(width, coat, || {
+        let dir = char_dir_for(species)?;
+        let manifest = crate::manifest::load(&dir)?;
+        SpriteAssets::load_coated(&dir, &manifest, width, Some(coat))
+    })
 }
 
 fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, mt: MainThreadMarker, demo: bool, char_name: &str) -> CharState {
-    let (start_cx, start_cy) = physics::startup_drop(&si.physics_screen(), assets.size("s-stand", false).0, si.menu_bar_height);
-    let init_img = assets.image("s-stand", false).expect("s-stand.png missing");
-    let (panel, image_view) = make_char_panel(init_img, mt);
-    let init_sz = unsafe { init_img.size() };
+    let (start_cx, start_cy) = physics::startup_drop(&si.physics_screen(), assets.size("s-stand").0, si.menu_bar_height);
+    let init_sz = assets.dimensions("s-stand").expect("s-stand.png missing");
+    let (panel, image_view) = make_char_panel(init_sz, mt);
     unsafe {
         // The first desktop render orders the panel after affiliation is resolved.
         panel.setFrameOrigin(NSPoint::new(start_cx, si.height - start_cy - init_sz.height));
@@ -3216,12 +3209,10 @@ fn tick_char(
         {
             let sr_cur = sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations);
             let sr_new = sprite_for_state(&fallback, ch.facing, &ch.assets.animations);
-            if let (Some(img_cur), Some(img_new)) = (
-                ch.assets.image(&sr_cur.name, sr_cur.mirror),
-                ch.assets.image(&sr_new.name, sr_new.mirror),
+            if let (Some(cur_sz), Some(new_sz)) = (
+                ch.assets.dimensions(&sr_cur.name),
+                ch.assets.dimensions(&sr_new.name),
             ) {
-                let cur_sz = unsafe { img_cur.size() };
-                let new_sz = unsafe { img_new.size() };
                 let center_cx = ch.last_screen_pos.0 + cur_sz.width  / 2.0;
                 let center_cy = ch.last_screen_pos.1 + cur_sz.height / 2.0;
                 ch.char_pos = (
@@ -3318,9 +3309,9 @@ fn tick_char(
     let psi = si.physics_screen();
 
     // Sprite sizes needed by physics functions.
-    let stand_size = ch.assets.size("s-stand", false);
-    let jump_size  = ch.assets.size("s-jump", false);
-    let hang_h     = ch.assets.size("s-hang-wall-0", false).1;
+    let stand_size = ch.assets.size("s-stand");
+    let jump_size  = ch.assets.size("s-jump");
+    let hang_h     = ch.assets.size("s-hang-wall-0").1;
 
     physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, dt, wins);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
@@ -3363,7 +3354,7 @@ fn tick_char(
         }
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
-    let sprite_sz = ch.assets.size(&sr_for_ctx.name, sr_for_ctx.mirror);
+    let sprite_sz = ch.assets.size(&sr_for_ctx.name);
     ch.last_sprite_w = sprite_sz.0;
     let (surface_progress, at_edge, jump_target, attract_target) = physics::surface_context(
         &ch.surface, sprite_sz.0, ch.facing,
@@ -3403,7 +3394,7 @@ fn tick_char(
             let sz = physics::TerrestrialSizes {
                 hang_h,
                 stand_w:  stand_size.0,
-                walk_w:   ch.assets.size("s-walk-0", false).0,
+                walk_w:   ch.assets.size("s-walk-0").0,
                 jump_w:   jump_size.0,
                 jump_h:   jump_size.1,
                 sprite_w: sprite_sz.0,
@@ -3446,9 +3437,7 @@ fn tick_char(
 
     let anchor = ch.assets.anchor(&sr.name).unwrap_or(Anchor { x: 0.0, y: 0.0 });
     let stand_anchor_y = ch.assets.anchor("s-stand").map(|a| a.y).unwrap_or(0.0);
-    let sz = ch.assets.image(&sr.name, sr.mirror)
-        .map(|img| { let sz = unsafe { img.size() }; (sz.width, sz.height) })
-        .unwrap_or((150.0, 150.0));
+    let sz = ch.assets.size(&sr.name);
     let origin   = surface_to_ns_origin(&ch.surface, ch.char_pos, sz, anchor, stand_anchor_y, wins, si);
     let y_offset = vertical_offset(&ch.anim_state, &ch.assets.animations);
     let z_host   = surface_host_win_id(&ch.surface).or_else(|| {
@@ -4016,11 +4005,13 @@ pub fn run() {
             image_view,
             cfg: vivi_cfg,
             dirty: true,
-            cage_img: None,
+            tiles: tiles::Tiles::default(),
+            presented: None,
             cage_size: (0, 0),
             layer_back: None,
             layer_glass: None,
             layer_shelter: None,
+            frame: None,
             layer_prop_front: None,
             layers_look: None,
             layers_layout: None,
