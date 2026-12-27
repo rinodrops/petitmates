@@ -1,8 +1,7 @@
 #![cfg(target_os = "macos")]
 #![allow(deprecated, non_snake_case, unused_unsafe)]
 
-//! Loads and scales all character sprites; computes anchor points.
-//! Also pre-generates horizontally-mirrored copies for right-facing sprites.
+//! Keeps native pixels and anchors ready and builds Free Roam images on demand.
 //!
 //! ## Coordinate conventions
 //!
@@ -19,12 +18,9 @@
 //! | `line_x`   | distance from **right edge** to wall  | 0 (unused)                            |
 //! | `point`    | distance from **left** to attach pt   | distance from **bottom** to attach pt |
 //!
-//! ## Mirroring
-//!
-//! Sprite images are stored unmirrored.  The renderer flips the graphics
-//! context horizontally before drawing when `SpriteRef::mirror` is `true`
-//! (see `sprite_map.rs`).
 
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -35,6 +31,7 @@ use objc2::{AnyThread, MainThreadOnly};
 use objc2_app_kit::{NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSImage, NSImageView};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 
+use crate::coat::Coat;
 use crate::manifest::{Attachment, AnimationDef, Manifest, SurfaceConfig};
 
 
@@ -53,11 +50,18 @@ pub struct Anchor {
 
 // ---- SpriteAssets ----
 
-/// All loaded and scaled sprites for one character.
-/// Both normal and horizontally-mirrored copies are pre-generated at load time.
+#[derive(Default)]
+struct PoseImages {
+    left: OnceCell<Retained<NSImage>>,
+    right: OnceCell<Retained<NSImage>>,
+}
+
+/// Each species owns its original pixels. Pets hold the only strong references
+/// to custom variants, so removing the last matching pet frees its images.
 pub struct SpriteAssets {
-    images: HashMap<String, Retained<NSImage>>,
-    mirrored: HashMap<String, Retained<NSImage>>,
+    scale: f64,
+    variants: RefCell<Vec<(Coat, f64, Weak<Self>)>>,
+    images: HashMap<String, PoseImages>,
     anchors: HashMap<String, Anchor>,
     pub cage: crate::vivarium::sprites::CageSprites,
     pub canonical_width: f64,
@@ -87,7 +91,6 @@ impl SpriteAssets {
         let sprite_dir = char_dir.join("sprite");
 
         let mut images = HashMap::new();
-        let mut mirrored = HashMap::new();
         let mut anchors = HashMap::new();
         let mut native = HashMap::new();
 
@@ -105,23 +108,16 @@ impl SpriteAssets {
                 crate::coat_mask::tint_builtin(&mut rgba, &bytes, name, coat);
             }
             let (nw, nh) = rgba.dimensions();
-            let orig = bitmap_image(&rgba)?;
-            let orig_h = nh as f64;
-            let native_rgba = rgba.into_raw();
-
-            let scaled = scale_image(&orig, scale);
-            let anchor = compute_anchor(info.x, info.y, orig_h, scale, &info.attachment);
-            let mirror = unsafe { make_mirrored_image(&scaled) };
-
-            native.insert(name.clone(), (nw, nh, native_rgba));
-            mirrored.insert(name.clone(), mirror);
-            images.insert(name.clone(), scaled);
+            let anchor = compute_anchor(info.x, info.y, nh as f64, scale, &info.attachment);
+            native.insert(name.clone(), (nw, nh, rgba.into_raw()));
+            images.insert(name.clone(), PoseImages::default());
             anchors.insert(name.clone(), anchor);
         }
 
         Some(SpriteAssets {
             images,
-            mirrored,
+            scale,
+            variants: RefCell::default(),
             anchors,
             cage: crate::vivarium::sprites::CageSprites::new(native),
             canonical_width: manifest.canonical_width,
@@ -130,13 +126,39 @@ impl SpriteAssets {
         })
     }
 
-    /// Returns the (optionally mirrored) NSImage for `name`.
-    pub fn image(&self, name: &str, mirror: bool) -> Option<&Retained<NSImage>> {
-        if mirror {
-            self.mirrored.get(name)
-        } else {
-            self.images.get(name)
+    pub fn variant(
+        self: &Rc<Self>,
+        width: f64,
+        coat: Coat,
+        load: impl FnOnce() -> Option<Self>,
+    ) -> Rc<Self> {
+        let mut variants = self.variants.borrow_mut();
+        variants.retain(|(_, _, assets)| assets.strong_count() > 0);
+        for (color, size, assets) in variants.iter() {
+            if *color == coat && *size == width {
+                if let Some(existing) = assets.upgrade() {
+                    return existing;
+                }
+            }
         }
+        let Some(assets) = load().map(Rc::new) else { return Rc::clone(self) };
+        variants.push((coat, width, Rc::downgrade(&assets)));
+        assets
+    }
+
+    pub fn image(&self, name: &str, mirror: bool) -> Option<&Retained<NSImage>> {
+        let pose = self.images.get(name)?;
+        if pose.left.get().is_none() {
+            let (w, h, rgba) = self.cage.native.get(name)?;
+            let source = bitmap_image(*w, *h, rgba)?;
+            let _ = pose.left.set(scale_image(&source, self.scale));
+        }
+        let base = pose.left.get()?;
+        Some(if mirror {
+            pose.right.get_or_init(|| unsafe { make_mirrored_image(base) })
+        } else {
+            base
+        })
     }
 
     /// Returns the anchor for `name`, or `None` if not loaded.
@@ -144,19 +166,21 @@ impl SpriteAssets {
         self.anchors.get(name).copied()
     }
 
-    /// Returns `(width, height)` of `name` in display pixels, or `(150, 150)` as a fallback.
-    pub fn size(&self, name: &str, mirror: bool) -> (f64, f64) {
-        self.image(name, mirror)
-            .map(|img| { let s = unsafe { img.size() }; (s.width, s.height) })
-            .unwrap_or((150.0, 150.0))
+    pub fn dimensions(&self, name: &str) -> Option<NSSize> {
+        let (w, h, _) = self.cage.native.get(name)?;
+        Some(NSSize::new(*w as f64 * self.scale, *h as f64 * self.scale))
+    }
+
+    pub fn size(&self, name: &str) -> (f64, f64) {
+        self.dimensions(name).map(|s| (s.width, s.height)).unwrap_or((150., 150.))
     }
 }
 
 // ---- Image helpers ----
 
-/// Recolor decoded pixels and give AppKit a bitmap without another PNG round trip.
-fn bitmap_image(rgba: &image::RgbaImage) -> Option<Retained<NSImage>> {
-    let (width, height) = (rgba.width() as isize, rgba.height() as isize);
+fn bitmap_image(w: u32, h: u32, rgba: &[u8]) -> Option<Retained<NSImage>> {
+    let (width, height) = (w as isize, h as isize);
+    assert_eq!(rgba.len(), w as usize * h as usize * 4);
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(), std::ptr::null_mut(), width, height,
@@ -209,13 +233,17 @@ unsafe fn make_mirrored_image(src: &NSImage) -> Retained<NSImage> {
 /// Build a single-image `NSImageView` sized to `image`.
 /// The `mt` token is required by AppKit's main-thread checks.
 pub fn make_image_view(image: &NSImage, mt: MainThreadMarker) -> Retained<NSImageView> {
-    let sz = unsafe { image.size() };
+    let iv = empty_image_view(image.size(), mt);
+    iv.setImage(Some(image));
+    iv
+}
+
+pub fn empty_image_view(sz: NSSize, mt: MainThreadMarker) -> Retained<NSImageView> {
     unsafe {
         let iv = NSImageView::initWithFrame(
             NSImageView::alloc(mt),
             NSRect::new(NSPoint::ZERO, sz),
         );
-        iv.setImage(Some(image));
         // Keep per-pixel alpha (default bezel/background would look opaque).
         let _: () = msg_send![&*iv, setImageFrameStyle: 0u64];
         iv.setWantsLayer(true);
@@ -248,5 +276,38 @@ fn compute_anchor(
             let y = (sprite_h_orig - y_orig.unwrap_or(0.0)) * scale;
             Anchor { x, y }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizing_and_sharing_colored_pets_need_no_appkit_images() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/bearded_dragon");
+        let mut manifest = crate::manifest::load(&dir).unwrap();
+        manifest.sprites.retain(|name, _| name == "s-stand");
+        let load = |w| SpriteAssets::load(&dir, &manifest, w);
+        let base = Rc::new(load(150.).unwrap());
+        let (w, h) = base.cage.native_size("s-stand");
+        let scale = 150. / manifest.canonical_width;
+        assert_eq!(base.size("s-stand"), (w * scale, h * scale));
+        assert!(base.anchor("s-stand").is_some());
+        let pose = &base.images["s-stand"];
+        assert!(pose.left.get().is_none() && pose.right.get().is_none());
+
+        let red = Coat::Dragon { hue: 0. };
+        let a = base.variant(150., red, || load(150.));
+        let b = base.variant(150., red, || panic!("duplicate load"));
+        assert!(Rc::ptr_eq(&a, &b));
+        let other = base.variant(150., Coat::WhiteSand, || load(150.));
+        assert!(!Rc::ptr_eq(&a, &other));
+        let small = base.variant(80., red, || load(80.));
+        assert!(!Rc::ptr_eq(&a, &small));
+        let weak = Rc::downgrade(&a);
+        drop((a, b));
+        assert!(weak.upgrade().is_none());
+        assert!(Rc::ptr_eq(&base, &base.variant(150., red, || None)));
     }
 }
