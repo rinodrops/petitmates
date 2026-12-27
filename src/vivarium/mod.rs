@@ -21,7 +21,7 @@ mod thermal;
 
 pub(super) use compose::{mirror_rgba, over_layer};
 pub use compose::{
-    bake_prop_layers, composite_layers, rotate_rgba_about_foot, scale_rgba_triangle,
+    bake_prop_layers, compose_into, rotate_rgba_about_foot, scale_rgba_triangle,
     static_layers, Framebuffer, MateBlit,
 };
 
@@ -33,7 +33,7 @@ pub use layout::{
 };
 pub use look::{LookConfig, LookLoader};
 #[cfg(windows)]
-pub use compose::rgba_to_bgra_premul;
+pub use compose::{rgba_to_bgra_premul, write_bgra_premul};
 
 /// Character belongs to the desktop (Free Roam) or the cage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
