@@ -69,7 +69,13 @@ impl LayeredBitmap {
         }
     }
 
-    pub(super) unsafe fn present(&self, hwnd: HWND, dst: POINT, alpha: u8) -> bool {
+    pub(super) unsafe fn present(
+        &self,
+        hwnd: HWND,
+        dst: POINT,
+        alpha: u8,
+        dirty: Option<RECT>,
+    ) -> bool {
         let src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -78,6 +84,24 @@ impl LayeredBitmap {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         unsafe {
+            if let Some(area) = dirty {
+                let info = UPDATELAYEREDWINDOWINFO {
+                    cbSize: mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    hdcDst: ptr::null_mut(),
+                    pptDst: &dst,
+                    psize: &self.size,
+                    hdcSrc: self.dc,
+                    pptSrc: &src,
+                    crKey: 0,
+                    pblend: &blend,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: &area,
+                };
+                if UpdateLayeredWindowIndirect(hwnd, &info) != 0 {
+                    return true;
+                }
+                // The persistent DIB still contains the entire previous frame.
+            }
             UpdateLayeredWindow(
                 hwnd,
                 ptr::null_mut(),

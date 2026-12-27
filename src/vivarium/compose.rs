@@ -6,6 +6,7 @@
 //! window (see `LookConfig::blur`), not a CPU frost of this framebuffer.
 
 use crate::drag_light::DragLight;
+use super::damage::Rect;
 
 use super::{
     inner_rect, resolve_layout, BackKind, CageLayout, Layer, LookConfig, PartCatalog,
@@ -243,6 +244,7 @@ fn blit_placed_prop(
     let py = ((pose.top + pose.sh) * sy - fy).round() as i32;
     blit_mate(
         fb,
+        Rect::full(fb),
         &MateBlit {
             behind_shelter: false,
             x: px,
@@ -269,7 +271,7 @@ fn composite_layers(
     light: DragLight,
 ) -> Framebuffer {
     let mut fb = Framebuffer { rgba: Vec::new(), w: 0, h: 0 };
-    compose_into(&mut fb, cfg, look, back, glass, shelter, prop_front, cage, mates, t_sec, light);
+    compose_into(&mut fb, cfg, look, back, glass, shelter, prop_front, cage, mates, t_sec, light, Rect::full(back));
     fb
 }
 
@@ -287,45 +289,55 @@ pub fn compose_into(
     mates: &[MateBlit<'_>],
     t_sec: f64,
     light: DragLight,
+    clip: Rect,
 ) {
+    debug_assert!(light == DragLight::Off || clip == Rect::full(back));
     if (fb.w, fb.h) != (back.w, back.h) {
+        debug_assert_eq!(clip, Rect::full(back));
         *fb = back.clone();
-    } else {
+    } else if clip == Rect::full(back) {
         fb.rgba.copy_from_slice(&back.rgba);
+    } else {
+        for row in clip.rows(fb.w) {
+            fb.rgba[row.clone()].copy_from_slice(&back.rgba[row]);
+        }
     }
     let sx = fb.w as f64 / cfg.logical_w.max(1) as f64;
     let sy = fb.h as f64 / cfg.logical_h.max(1) as f64;
     for m in mates.iter().filter(|m| m.behind_shelter) {
-        blit_mate(fb, m);
+        blit_mate(fb, clip, m);
     }
     if let Some(facade) = shelter {
-        over_layer(fb, facade);
+        over_region(fb, facade, clip);
     }
     for m in mates.iter().filter(|m| !m.behind_shelter) {
-        blit_mate(fb, m);
+        blit_mate(fb, clip, m);
     }
     if let Some(front) = prop_front {
-        over_layer(fb, front);
+        over_region(fb, front, clip);
     }
-    draw_water(fb, cfg, cage, t_sec, sx, sy);
-    over_layer(fb, glass);
+    draw_water(fb, clip, cfg, cage, t_sec, sx, sy);
+    over_region(fb, glass, clip);
     reflect_panes(fb, sx, sy, light);
     let radius = (7.0 * sx.min(sy)).max(3.0);
-    apply_round_corners(fb, radius);
-    stroke_silhouette(fb, radius, look.outline_width, look.outline);
+    apply_round_corners(fb, clip, radius);
+    stroke_silhouette(fb, clip, radius, look.outline_width, look.outline);
 }
 
 pub(crate) fn over_layer(fb: &mut Framebuffer, src: &Framebuffer) {
-    let n = fb.rgba.len().min(src.rgba.len()) / 4;
-    for i in 0..n {
-        let o = i * 4;
-        let sa = src.rgba[o + 3];
-        if sa == 0 {
-            continue;
+    over_region(fb, src, Rect::full(fb));
+}
+
+pub(super) fn over_region(fb: &mut Framebuffer, src: &Framebuffer, clip: Rect) {
+    let Some(rect) = clip.intersection(Rect::full(src)) else { return };
+    for y in rect.top..rect.bottom {
+        for x in rect.left..rect.right {
+            let o = idx(src, x, y);
+            let sa = src.rgba[o + 3];
+            if sa != 0 {
+                over(fb, x, y, src.rgba[o], src.rgba[o + 1], src.rgba[o + 2], sa);
+            }
         }
-        let x = (i as u32) % fb.w;
-        let y = (i as u32) / fb.w;
-        over(fb, x, y, src.rgba[o], src.rgba[o + 1], src.rgba[o + 2], sa);
     }
 }
 
@@ -391,6 +403,7 @@ fn draw_back_pane(fb: &mut Framebuffer, cfg: &VivariumConfig, look: &LookConfig,
 
 fn draw_water(
     fb: &mut Framebuffer,
+    clip: Rect,
     cfg: &VivariumConfig,
     cage: &CageLayout,
     t_sec: f64,
@@ -407,7 +420,7 @@ fn draw_water(
     let x1 = (cage.water_bounds.end * sx).ceil().min(fb.w as f64) as u32;
     let bottom = (inner.y + inner.h) as f64;
     let line_a = a.saturating_add(50).min(120);
-    for x in x0..x1 {
+    for x in x0.max(clip.left)..x1.min(clip.right) {
         let xl = (x as f64 + 0.5) / sx;
         if !cage.water_bounds.contains(&xl) {
             continue;
@@ -425,10 +438,10 @@ fn draw_water(
         let y_bot = (floor * sy).ceil().min(fb.h as f64) as u32;
         let surface = cage.water_surface(xl, t_sec);
         let y0 = (surface * sy).floor().max(0.0) as u32;
-        for y in y0..y_bot {
+        for y in y0.max(clip.top)..y_bot.min(clip.bottom) {
             over(fb, x, y, r, g, b, a);
         }
-        if y0 < y_bot {
+        if y0 < y_bot && (clip.top..clip.bottom).contains(&y0) {
             over(fb, x, y0, r.saturating_add(30), g.saturating_add(20), b.saturating_add(20), line_a);
         }
     }
@@ -671,14 +684,14 @@ fn draw_glass(fb: &mut Framebuffer, cfg: &VivariumConfig, look: &LookConfig, sx:
     }
 }
 
-fn apply_round_corners(fb: &mut Framebuffer, radius: f64) {
+fn apply_round_corners(fb: &mut Framebuffer, clip: Rect, radius: f64) {
     let r = radius.min(fb.w.min(fb.h) as f64 * 0.2).max(1.0);
     let w = fb.w as f64;
     let h = fb.h as f64;
-    for y in 0..fb.h {
+    for y in clip.top..clip.bottom {
         let yf = y as f64 + 0.5;
         if yf >= r && yf <= h - r { continue; }
-        for x in 0..fb.w {
+        for x in clip.left..clip.right {
             let xf = x as f64 + 0.5;
             let cx = if xf < r {
                 r
@@ -711,7 +724,7 @@ fn apply_round_corners(fb: &mut Framebuffer, radius: f64) {
 
 /// Dark stroke on the rounded-rect silhouette. Native `NSWindow` shadows stay
 /// off (opaque backing). Outside coverage only exists at the cut corners.
-fn stroke_silhouette(fb: &mut Framebuffer, radius: f64, width: f64, strength: f64) {
+fn stroke_silhouette(fb: &mut Framebuffer, clip: Rect, radius: f64, width: f64, strength: f64) {
     if strength < 0.01 || width < 0.05 {
         return;
     }
@@ -720,12 +733,12 @@ fn stroke_silhouette(fb: &mut Framebuffer, radius: f64, width: f64, strength: f6
     let h = fb.h as f64;
     let ow = width.max(0.5);
     let edge = (r + ow + 1.0).ceil() as u32;
-    for y in 0..fb.h {
+    for y in clip.top..clip.bottom {
         let py = y as f64 + 0.5;
         let full_row = y < edge || y >= fb.h.saturating_sub(edge);
         let left_end = if full_row { fb.w } else { edge.min(fb.w) };
         let right_start = fb.w.saturating_sub(edge).max(left_end);
-        for x in (0..left_end).chain(right_start..fb.w) {
+        for x in (clip.left..left_end.min(clip.right)).chain(right_start.max(clip.left)..clip.right) {
             let px = x as f64 + 0.5;
             let sd = sd_rounded_box(px, py, w, h, r);
             let t = 1.0 - (sd.abs() / ow).clamp(0.0, 1.0);
@@ -777,18 +790,18 @@ fn overlay_glass(fb: &mut Framebuffer, x: u32, y: u32, dim: f64, hl: f64, tint: 
     );
 }
 
-fn blit_mate(fb: &mut Framebuffer, m: &MateBlit<'_>) {
+fn blit_mate(fb: &mut Framebuffer, clip: Rect, m: &MateBlit<'_>) {
     let sw = m.src_w.max(1);
     let sh = m.src_h.max(1);
     for row in 0..m.h {
         let dy = m.y + row as i32;
-        if dy < 0 || dy >= fb.h as i32 {
+        if dy < clip.top as i32 || dy >= clip.bottom as i32 {
             continue;
         }
         let sy = row as u64 * sh as u64 / m.h.max(1) as u64;
         for col in 0..m.w {
             let dx = m.x + col as i32;
-            if dx < 0 || dx >= fb.w as i32 {
+            if dx < clip.left as i32 || dx >= clip.right as i32 {
                 continue;
             }
             let sx = col as u64 * sw as u64 / m.w.max(1) as u64;
@@ -1103,7 +1116,7 @@ mod tests {
             for time in [0., 1., 2.] {
                 frame.rgba.fill(255);
                 compose_into(&mut frame, &cfg, &look, &back, &glass, shelter.as_ref(),
-                    front.as_ref(), &cage, &[], time, DragLight::Off);
+                    front.as_ref(), &cage, &[], time, DragLight::Off, Rect::full(&back));
                 let expected = composite_layers(&cfg, &look, &back, &glass, shelter.as_ref(),
                     front.as_ref(), &cage, &[], time, DragLight::Off);
                 assert!(frame.rgba == expected.rgba);
@@ -1159,7 +1172,8 @@ mod tests {
             h: cfg.logical_h,
             rgba: vec![0; (cfg.logical_w * cfg.logical_h * 4) as usize],
         };
-        draw_water(&mut fb, &cfg, &cage, 0.0, 1.0, 1.0);
+        let clip = Rect::full(&fb);
+        draw_water(&mut fb, clip, &cfg, &cage, 0.0, 1.0, 1.0);
         let pool = inner.x + inner.w / 4;
         let land = inner.x + inner.w * 3 / 4;
         let below_surface = cage.waterline as u32 + 10;

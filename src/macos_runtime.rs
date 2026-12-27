@@ -2,9 +2,10 @@
 #![allow(non_snake_case, unused_unsafe, deprecated)]
 
 mod editor;
+mod tiles;
 mod pet_menu;
 use crate::drag_light::DragLight;
-use crate::vivarium::drag::{ResidentDrag, ResidentPose};
+use crate::vivarium::drag::{Presented, ResidentDrag, ResidentPose};
 use crate::vivarium::habitat::{self, Resident};
 use crate::vivarium::transfer::{Destination, Transfer};
 use std::cell::RefCell;
@@ -170,8 +171,8 @@ struct VivariumWindow {
     image_view: Retained<NSImageView>,
     cfg: VivariumConfig,
     dirty: bool,
-    /// Reused so we do not alloc/leak a bitmap every tick.
-    cage_img: Option<Retained<NSImage>>,
+    tiles: tiles::Tiles,
+    presented: Option<Presented>,
     cage_size: (u32, u32),
     layer_back: Option<vivarium::Framebuffer>,
     layer_glass: Option<vivarium::Framebuffer>,
@@ -503,6 +504,7 @@ fn set_preview_frame(v: &VivariumWindow, size: (u32, u32), origin: (f64, f64)) {
         v.panel
             .setFrame_display(NSRect::new(NSPoint::new(origin.0, origin.1), sz), true);
         let _: () = msg_send![&*v.image_view, setFrameSize: sz];
+        v.tiles.layout(sz, v.cfg.backing_scale);
     }
 }
 
@@ -1305,31 +1307,6 @@ fn rgba_to_nsimage(rgba: &[u8], w: u32, h: u32, pt_w: f64, pt_h: f64) -> Retaine
     }
 }
 
-fn update_nsimage_pixels(img: &NSImage, rgba: &[u8], w: u32, h: u32) -> bool {
-    unsafe {
-        let reps: *mut AnyObject = msg_send![img, representations];
-        if reps.is_null() {
-            return false;
-        }
-        let rep: *mut AnyObject = msg_send![reps, firstObject];
-        if rep.is_null() {
-            return false;
-        }
-        let rw: isize = msg_send![rep, pixelsWide];
-        let rh: isize = msg_send![rep, pixelsHigh];
-        if rw != w as isize || rh != h as isize {
-            return false;
-        }
-        let data: *mut u8 = msg_send![rep, bitmapData];
-        if data.is_null() {
-            return false;
-        }
-        let n = (w as usize) * (h as usize);
-        write_premul_rgba(std::slice::from_raw_parts_mut(data, n * 4), rgba, n);
-        true
-    }
-}
-
 fn switch_library_cage(app: &mut AppState, id: u64) -> std::io::Result<()> {
     end_vivi_interact(app, true);
     if app.editor.as_ref().is_some_and(|ed| ed.session.modified()) {
@@ -1644,24 +1621,35 @@ fn present_vivarium(app: &mut AppState) {
             }
         }
         let mates = poses.iter().map(ResidentPose::blit).collect::<Vec<_>>();
+        let reusable = app.editor.is_none() && vivi.transfer.is_none() && vivi.light == DragLight::Off;
+        let previous = vivi.presented.as_ref().filter(|p| {
+            reusable && !rebuild && !vivi.dirty && !vivi.resident_dirty
+                && p.light == vivi.light && p.origin == (0, 0)
+        });
+        let regions = vivarium::damage::changes(
+            previous, &poses, &cage, vivi.layer_back.as_ref().unwrap(), (sx, sy),
+        );
         vivi.resident_dirty = false;
         let fb = vivi.frame.as_mut().unwrap();
-        vivarium::compose_into(
-            fb,
-            &cfg,
-            &look,
-            vivi.layer_back.as_ref().unwrap(),
-            vivi.layer_glass.as_ref().unwrap(),
-            vivi.layer_shelter.as_ref(),
-            vivi.layer_prop_front.as_ref(),
-            &cage,
-            &mates,
-            t_sec,
-            vivi.light,
-        );
-        // The inspector previews its own lighting without changing the live cycle.
-        if app.editor.is_none() {
-            vivi.cycle.finish(fb);
+        for &clip in &regions {
+            vivarium::compose_into(
+                fb,
+                &cfg,
+                &look,
+                vivi.layer_back.as_ref().unwrap(),
+                vivi.layer_glass.as_ref().unwrap(),
+                vivi.layer_shelter.as_ref(),
+                vivi.layer_prop_front.as_ref(),
+                &cage,
+                &mates,
+                t_sec,
+                vivi.light,
+                clip,
+            );
+            // The inspector previews its own lighting without changing the live cycle.
+            if app.editor.is_none() {
+                vivi.cycle.finish(fb, clip);
+            }
         }
         if let Some(t) = vivi.transfer {
             t.mark_foothold(fb, &cfg);
@@ -1670,27 +1658,22 @@ fn present_vivarium(app: &mut AppState) {
         if let Some(e) = &app.editor {
             e.session.outline(fb, &cfg, parts);
         }
-        let reused = vivi
-            .cage_img
-            .as_ref()
-            .filter(|_| vivi.cage_size == (fb.w, fb.h))
-            .is_some_and(|img| update_nsimage_pixels(img, &fb.rgba, fb.w, fb.h));
+        let sz = NSSize::new(ptw, pth);
+        if !vivi.tiles.present(&vivi.image_view, fb, &regions, sz, cfg.backing_scale) {
+            vivi.dirty = true;
+            vivi.presented = None;
+            return;
+        }
+        vivi.presented = reusable.then_some(Presented { origin: (0, 0), light: vivi.light, poses });
+        vivi.cage_size = (fb.w, fb.h);
         unsafe {
-            if !reused {
-                let img = rgba_to_nsimage(&fb.rgba, fb.w, fb.h, ptw, pth);
-                vivi.image_view.setImage(Some(&img));
-                vivi.cage_img = Some(img);
-                vivi.cage_size = (fb.w, fb.h);
-            } else {
-                let _: () = msg_send![&*vivi.image_view, setNeedsDisplay: true];
-            }
-            let sz = NSSize::new(ptw, pth);
             let cur = vivi.panel.frame().size;
             if vivi.preview_size.is_none()
                 && ((cur.width - sz.width).abs() > 0.5 || (cur.height - sz.height).abs() > 0.5)
             {
                 vivi.panel.setContentSize(sz);
                 let _: () = msg_send![&*vivi.image_view, setFrameSize: sz];
+                vivi.tiles.layout(sz, cfg.backing_scale);
             }
             if vivi.dirty && app.editor.is_none() && !vivi.temporary_normal {
                 apply_vivarium_z(&vivi.panel, cfg.z_order);
@@ -3982,7 +3965,8 @@ pub fn run() {
             image_view,
             cfg: vivi_cfg,
             dirty: true,
-            cage_img: None,
+            tiles: tiles::Tiles::default(),
+            presented: None,
             cage_size: (0, 0),
             layer_back: None,
             layer_glass: None,

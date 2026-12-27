@@ -12,6 +12,7 @@ pub(crate) mod sprites;
 pub mod edit;
 pub(crate) mod editor;
 mod compose;
+pub(crate) mod damage;
 pub(crate) mod cycle;
 pub(crate) mod layout;
 mod look;
@@ -270,6 +271,8 @@ pub struct CageLayout {
     pub occupancy: std::rc::Rc<occupancy::Occupancy>,
 }
 
+const WAVE_HEIGHT: f64 = 1.6;
+
 impl CageLayout {
     pub fn depth_at(&self, x: f64, y: f64) -> f64 {
         if self.water_bounds.contains(&x) {
@@ -280,7 +283,7 @@ impl CageLayout {
     }
 
     pub fn water_surface(&self, x: f64, time: f64) -> f64 {
-        self.waterline + 1.6 * (x * 0.045 + time * 1.7).sin()
+        self.waterline + WAVE_HEIGHT * (x * 0.045 + time * 1.7).sin()
     }
 }
 
