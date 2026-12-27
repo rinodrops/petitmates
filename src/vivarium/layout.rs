@@ -273,6 +273,13 @@ impl BankSpec {
         if self.pool_on_right { 1.0 - fraction } else { fraction }
     }
 
+    pub(super) fn shade(rgb: &mut [u8], depth: f64, height: f64) {
+        let shade = 1.0 - 0.22 * depth.min(height) / height;
+        for color in rgb {
+            *color = (*color as f64 * shade) as u8;
+        }
+    }
+
     fn bake(&self, inner: InnerRect, sand: &Part, ramp: Option<&Part>) -> std::rc::Rc<(Part, Pose)> {
         let thickness = self.sand_px.unwrap_or(sand.dest_h).clamp(1, inner.h.max(1));
         let rise = self.max_rise().min(inner.h.saturating_sub(thickness));
@@ -311,10 +318,7 @@ impl BankSpec {
                 if let Some((column, art)) = &stone {
                     column.blend(art, depth as f64 / density as f64, &mut pixels[dst..dst + 4]);
                 }
-                let shade = 1.0 - 0.22 * depth as f64 / ih as f64;
-                for color in &mut pixels[dst..dst + 3] {
-                    *color = (*color as f64 * shade) as u8;
-                }
+                Self::shade(&mut pixels[dst..dst + 3], depth as f64, ih as f64);
             }
         }
         let part = Part {

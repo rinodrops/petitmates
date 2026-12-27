@@ -122,7 +122,7 @@ Use **Check for Updates…** to check manually. **Automatically Check for Update
 - **Settings…** — Edit display, characters, individual pets, speech, and weather. Most saved changes restart Petit Mates when Settings closes. Changing only Vivarium Zoom keeps all current pets in place. On Windows, choose **OK** to save and close.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
 - **Pets** — Add a pet to Free Roam or move pets together.
-- **Vivarium** — Show or hide the vivarium for this session and open the Vivarium Library.
+- **Vivarium** — Show or hide the vivarium, choose a display for Wallpaper Mode, or open the Vivarium Library.
 - **About** — Version info.
 - **Quit** — Exit the app.
 
@@ -146,7 +146,7 @@ At night, bearded dragons and pond turtles mostly sleep, occasionally shifting p
 
 At the normal window level, **⌘ + click** or **Ctrl + click** exposed glass to bring the vivarium forward without moving it. Select another window to bring that window back to the front.
 
-On macOS, hold **⇧⌘** over exposed glass to lift a desktop-level vivarium to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse.
+On macOS with Wallpaper Mode off, hold **⇧⌘** over exposed glass to lift a desktop-level vivarium to the normal window level. Drag to move it. Release the keys to return it to the desktop. If you release the keys during a drag, it returns when you release the mouse.
 
 **⌘ + right-click** the outlined pet (**Ctrl + right-click** on Windows). Check the name or species at the top, then choose **Move to Vivarium** or **Return to Free Roam**. **Remove This Character…** asks for confirmation and removes that pet for this session. It keeps the profile and startup settings. You cannot remove the last pet.
 
@@ -174,6 +174,16 @@ Open **Vivarium → Vivarium Library…** from the menu bar or tray. Choose **Ne
 Select a card and choose **Switch to This Vivarium**. Each resident is placed on a usable foothold in the new layout. Pets in Free Roam stay on the desktop. **Vivarium → Show Vivarium** controls visibility for this session. **Settings → Display → Show Vivarium at startup** sets the next launch preference.
 
 Enable **Settings → Display → Startup pet placement → Restore last placement** to remember whether each startup pet was in the vivarium or in Free Roam. Named pets keep their placement when renamed or reordered. Unnamed pets use numbered slots within their species. With this setting off, or for a new pet, placement follows the active habitat. A returning resident starts on a suitable foothold in the current layout. If the vivarium starts hidden or has no suitable foothold, the pet starts in Free Roam for that launch and keeps its remembered placement.
+
+### Wallpaper Mode
+
+Choose one display under **Vivarium → Wallpaper Mode** to fill it with the scene behind your desktop icons. The frame and glass reflections disappear. Wallpaper Mode starts **Off** and remembers the selected display only on this device. Your system wallpaper stays unchanged and shows through transparent backgrounds.
+
+The entire vivarium fits at the bottom center of the available space, clear of the Dock or taskbar. It keeps its proportions. The scenery extends above and to the sides. Where there is room, plants or driftwood mark where pets turn back. You can drop pets only inside the vivarium.
+
+Ordinary clicks pass through to the desktop. Hold **⌘** on macOS or **Ctrl** on Windows over the vivarium to interact with pets or change the light cycle. If there is no room to drag a pet outside, choose **Return to Free Roam** from its menu.
+
+You cannot move or resize the vivarium in Wallpaper Mode. Editing temporarily restores the glass window until you apply or cancel your changes. Choose **Vivarium → Wallpaper Mode → Off** to restore the previous position, zoom, and stacking order. Disconnecting the selected display returns the vivarium to a window on an available screen.
 
 ### Editing a vivarium on macOS and Windows 11
 

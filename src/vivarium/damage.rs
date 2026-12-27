@@ -257,7 +257,7 @@ mod tests {
                         &cfg,
                         &look,
                         &back,
-                        &glass,
+                        Some(&glass),
                         shelter.as_ref(),
                         front.as_ref(),
                         &cage,

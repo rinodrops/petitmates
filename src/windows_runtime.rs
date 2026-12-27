@@ -1767,6 +1767,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 wp & 0xffff,
                 IDM_EDIT | IDM_SYNC | IDM_LIBRARY | IDM_SHOW_CAGE | cage::ENTER | cage::LEAVE
                     | IDM_ADD_BD | IDM_ADD_PT | IDM_ADD_LG
+                    | pet_menu::WALLPAPER..=pet_menu::LAST_DISPLAY
             ) => {
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow_mut().as_mut() {

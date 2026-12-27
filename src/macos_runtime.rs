@@ -3,6 +3,8 @@
 
 mod editor;
 mod tiles;
+mod wallpaper;
+use vivarium::wallpaper::Scenery;
 mod pet_menu;
 use crate::drag_light::DragLight;
 use crate::vivarium::drag::{Presented, ResidentDrag, ResidentPose};
@@ -159,6 +161,7 @@ impl CharState {
 }
 
 struct VivariumWindow {
+    wallpaper: vivarium::wallpaper::Mode,
     cycle: vivarium::cycle::Cycle,
     temporary_normal: bool,
     shell_hit: std::cell::Cell<Option<(isize, Instant, macos_wm::DesktopSurface)>>,
@@ -175,7 +178,7 @@ struct VivariumWindow {
     presented: Option<Presented>,
     cage_size: (u32, u32),
     layer_back: Option<vivarium::Framebuffer>,
-    layer_glass: Option<vivarium::Framebuffer>,
+    layer_glass: Option<Scenery>,
     layer_shelter: Option<vivarium::Framebuffer>,
     frame: Option<vivarium::Framebuffer>,
     layer_prop_front: Option<vivarium::Framebuffer>,
@@ -406,7 +409,7 @@ fn clamp_all_vivi_mates(app: &mut AppState) {
 fn try_begin_vivi_interact(app: &mut AppState, mouse: NSPoint) -> bool {
     let (enabled, frame, orig_logical) = {
         let Some(v) = app.vivarium.as_ref() else { return false };
-        (v.cfg.enabled, unsafe { v.panel.frame() }, (v.cfg.logical_w, v.cfg.logical_h))
+        (v.cfg.enabled && !v.wallpaper.active(), unsafe { v.panel.frame() }, (v.cfg.logical_w, v.cfg.logical_h))
     };
     if !enabled {
         return false;
@@ -627,7 +630,8 @@ impl VivariumWindow {
         let frame = unsafe { self.panel.frame() };
         let x = (mouse.x - frame.origin.x) / frame.size.width;
         let y = 1.0 - (mouse.y - frame.origin.y) / frame.size.height;
-        ((x * self.cage_size.0 as f64).floor() as i32, (y * self.cage_size.1 as f64).floor() as i32)
+        let (w, h) = self.wallpaper.screen_size(self.cage_size);
+        self.wallpaper.local(((x * w as f64).floor() as i32, (y * h as f64).floor() as i32))
     }
 }
 
@@ -737,7 +741,8 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         }
     }
     if let Some(v) = &app.vivarium {
-        let over = preview && v.cfg.enabled && point_in_ns_rect(unsafe { v.panel.frame() }, mouse);
+        let over = preview && v.cfg.enabled && point_in_ns_rect(unsafe { v.panel.frame() }, mouse)
+            && v.wallpaper.contains(v.resident_point(mouse));
         candidate |= over;
         let accept = v.cfg.enabled
             && (app.editor.is_some()
@@ -775,7 +780,7 @@ fn update_cmd_hit_participation(app: &mut AppState) {
                 let behavior = v.panel.collectionBehavior();
                 v.panel.setCollectionBehavior(behavior & !NSWindowCollectionBehavior::Stationary);
             }
-        } else if lift && idle && v.cfg.enabled && v.cfg.z_order == ZOrder::Desktop
+        } else if lift && idle && v.cfg.enabled && !v.wallpaper.active() && v.cfg.z_order == ZOrder::Desktop
             && point_in_ns_rect(unsafe { v.panel.frame() }, mouse)
             && v.desktop_glass_at(mouse, front, true)
         {
@@ -822,7 +827,8 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         }
     }
     if let Some(v) = &mut app.vivarium {
-        let over_cage = preview && point_in_ns_rect(unsafe { v.panel.frame() }, mouse) && v.desktop_glass_at(mouse, front, false);
+        let over_cage = preview && v.cfg.enabled && point_in_ns_rect(unsafe { v.panel.frame() }, mouse)
+            && v.wallpaper.contains(v.resident_point(mouse)) && v.desktop_glass_at(mouse, front, false);
         v.resident_pointer = over_cage.then(|| v.resident_point(mouse));
         let hover = v.resident_pointer
             .filter(|&p| !vivarium::cycle::Cycle::on_switch(&v.cfg, p))
@@ -831,7 +837,7 @@ fn update_cmd_hit_participation(app: &mut AppState) {
         v.residents.hover = hover;
         let edge = match v.interact {
             Some(ViviInteract::Resize { edge, .. }) => edge,
-            None if over_cage && hover.is_none() => {
+            None if over_cage && !v.wallpaper.active() && hover.is_none() => {
                 let f = unsafe { v.panel.frame() };
                 vivarium::hit_resize_edges(
                     mouse.x - f.origin.x,
@@ -847,7 +853,7 @@ fn update_cmd_hit_participation(app: &mut AppState) {
             DragLight::Resize(edge, v.drag_moved)
         } else if v.interact.is_some() && v.drag_moved {
             DragLight::Held
-        } else if v.interact.is_some() || (over_cage && hover.is_none()) {
+        } else if v.interact.is_some() || (over_cage && !v.wallpaper.active() && hover.is_none()) {
             DragLight::Hover
         } else {
             DragLight::Off
@@ -958,10 +964,13 @@ fn update_transfer(app: &mut AppState, mouse: NSPoint) -> bool {
     let frame = unsafe { v.panel.frame() };
     let w = v.cfg.logical_w;
     let h = v.cfg.logical_h;
-    let logical = (
-        (mouse.x - frame.origin.x) * w as f64 / frame.size.width,
-        (frame.origin.y + frame.size.height - mouse.y) * h as f64 / frame.size.height,
-    );
+    let logical = if let Some(fit) = v.wallpaper.fit {
+        let (x, y) = v.resident_point(mouse);
+        (x as f64 * w as f64 / fit.size.0 as f64, y as f64 * h as f64 / fit.size.1 as f64)
+    } else {
+        ((mouse.x - frame.origin.x) * w as f64 / frame.size.width,
+         (frame.origin.y + frame.size.height - mouse.y) * h as f64 / frame.size.height)
+    };
     let visible = v.cfg.enabled
         && point_in_ns_rect(frame, mouse)
         && unsafe {
@@ -1240,7 +1249,7 @@ fn handle_left_up(app: &mut AppState) -> bool {
 
 /// iTerm2-style window-server blur. `radius` is points; 0 clears it.
 fn apply_vivarium_backdrop_blur(v: &mut VivariumWindow, blur: f64) {
-    let blur = if v.hover.opacity() < 1.0 { 0.0 } else { blur };
+    let blur = if v.wallpaper.active() || v.hover.opacity() < 1.0 { 0.0 } else { blur };
     let radius = blur.round().clamp(0.0, 100.0) as i64;
     if v.backdrop_blur == Some(radius) {
         return;
@@ -1410,8 +1419,12 @@ fn present_vivarium(app: &mut AppState) {
         cancel_transfer(app);
     }
     if let Some(v) = app.vivarium.as_mut() {
-        if v.interact.is_none() && v.transfer.is_none() && app.editor.is_none()
-            && let Some(zoom) = crate::user_config::take_zoom()
+        let idle = v.interact.is_none() && v.transfer.is_none() && app.editor.is_none();
+        if idle {
+            v.refresh_wallpaper();
+        }
+        if idle && let Some(zoom) = crate::user_config::take_zoom()
+            && !v.wallpaper.defer_zoom(zoom)
         {
             // Keep the saved bottom-left corner fixed as the glass grows.
             let origin = unsafe { v.panel.frame() }.origin;
@@ -1422,7 +1435,7 @@ fn present_vivarium(app: &mut AppState) {
             v.layer_back = None;
         }
         let backing = unsafe { v.panel.backingScaleFactor() }.max(1.0);
-        if (v.cfg.backing_scale - backing).abs() > 0.01 {
+        if !v.wallpaper.active() && (v.cfg.backing_scale - backing).abs() > 0.01 {
             v.residents.cancel();
             v.cfg.backing_scale = backing;
             v.dirty = true;
@@ -1439,7 +1452,8 @@ fn present_vivarium(app: &mut AppState) {
         return;
     }
     let (pw, ph) = cfg.pixel_size();
-    let (ptw, pth) = cfg.point_size();
+    let (ptw, pth) = app.vivarium.as_ref().and_then(|v| v.wallpaper.fit)
+        .map_or_else(|| cfg.point_size(), |f| (f.screen.0 as f64 / cfg.backing_scale, f.screen.1 as f64 / cfg.backing_scale));
     let sx = pw as f64 / cfg.logical_w.max(1) as f64;
     let sy = ph as f64 / cfg.logical_h.max(1) as f64;
     if let Some(v) = &mut app.vivarium {
@@ -1566,8 +1580,11 @@ fn present_vivarium(app: &mut AppState) {
             || !vivi.layers_layout.as_ref().is_some_and(|old| old == &layout);
         if rebuild {
             let (mut back, glass) = match &mut app.editor {
-                Some(e) => e.session.layers(&cfg, &look),
-                None => vivarium::static_layers(&cfg, &look),
+                Some(e) => {
+                    let (back, glass) = e.session.layers(&cfg, &look);
+                    (back, Scenery::Glass(glass))
+                }
+                None => Scenery::bake(&cfg, vivi.wallpaper.fit, &look, &cage, &app.vivi_layout),
             };
             let lit = app.editor.as_ref().map_or_else(|| vivi.cycle.lamps_on(), |e| !e.session.night);
             let (prop_back, shelter, prop_front) = vivarium::bake_prop_layers(&cfg, &cage, parts, lit);
@@ -1589,7 +1606,7 @@ fn present_vivarium(app: &mut AppState) {
             vivi.layer_prop_front.as_ref(),
             vivi.layer_shelter.as_ref(),
         );
-        if vivi.resident_pointer.is_some() {
+        if vivi.resident_pointer.is_some() && !vivi.wallpaper.active() {
             if vivi.residents.hover.is_some() {
                 vivi.light = DragLight::Off;
             } else if !matches!(vivi.light, DragLight::Resize(..)) {
@@ -1625,7 +1642,7 @@ fn present_vivarium(app: &mut AppState) {
             reusable && !rebuild && !vivi.dirty && !vivi.resident_dirty
                 && p.light == vivi.light && p.origin == (0, 0)
         });
-        let regions = vivarium::damage::changes(
+        let mut regions = vivarium::damage::changes(
             previous, &poses, &cage, vivi.layer_back.as_ref().unwrap(), (sx, sy),
         );
         vivi.resident_dirty = false;
@@ -1636,7 +1653,7 @@ fn present_vivarium(app: &mut AppState) {
                 &cfg,
                 &look,
                 vivi.layer_back.as_ref().unwrap(),
-                vivi.layer_glass.as_ref().unwrap(),
+                vivi.layer_glass.as_ref().unwrap().glass(),
                 vivi.layer_shelter.as_ref(),
                 vivi.layer_prop_front.as_ref(),
                 &cage,
@@ -1657,6 +1674,7 @@ fn present_vivarium(app: &mut AppState) {
         if let Some(e) = &app.editor {
             e.session.outline(fb, &cfg, parts);
         }
+        let fb = vivi.layer_glass.as_mut().unwrap().update(fb, &vivi.cycle, &mut regions);
         let sz = NSSize::new(ptw, pth);
         if !vivi.tiles.present(&vivi.image_view, fb, &regions, sz, cfg.backing_scale) {
             vivi.dirty = true;
@@ -1664,7 +1682,7 @@ fn present_vivarium(app: &mut AppState) {
             return;
         }
         vivi.presented = reusable.then_some(Presented { origin: (0, 0), light: vivi.light, poses });
-        vivi.cage_size = (fb.w, fb.h);
+        vivi.cage_size = (pw, ph);
         unsafe {
             let cur = vivi.panel.frame().size;
             if vivi.preview_size.is_none()
@@ -2406,6 +2424,9 @@ define_class!(
                     let visible = app.vivarium.as_ref().is_some_and(|v| v.cfg.enabled);
                     if let Some(item) = menu.itemWithTag(20) { item.setState(visible as isize); }
                     if let Some(item) = menu.itemWithTag(22) { item.setEnabled(visible); }
+                    if let Some(item) = menu.itemWithTag(23) {
+                        wallpaper::refresh_menu(&item, app, self);
+                    }
                     if let Some(item) = menu.itemWithTag(701) {
                         item.setTitle(&NSString::from_str(&crate::update::title(ja)));
                         item.setEnabled(crate::update::idle());
@@ -2523,6 +2544,22 @@ define_class!(
                     if let Err(e) = app.library.open(&app.lang) {
                         eprintln!("Cannot open cage library: {e}");
                     }
+                }
+            });
+        }
+
+        #[unsafe(method(selectWallpaper:))]
+        fn select_wallpaper(&self, sender: &NSMenuItem) {
+            let id = sender.representedObject()
+                .and_then(|item| item.downcast_ref::<NSString>().map(|s| s.to_string()));
+            APP.with(|cell| {
+                let mut state = cell.borrow_mut();
+                let Some(app) = state.as_mut().filter(|a| a.editor.is_none()) else { return };
+                end_vivi_interact(app, true);
+                cancel_transfer(app);
+                if let Some(v) = app.vivarium.as_mut() {
+                    v.wallpaper.select(id);
+                    v.refresh_wallpaper();
                 }
             });
         }
@@ -3951,6 +3988,7 @@ pub fn run() {
             unsafe { panel.orderFront(None) };
         }
         Some(VivariumWindow {
+            wallpaper: vivarium::wallpaper::Mode::load(),
             temporary_normal: false,
             shell_hit: Default::default(),
             transfer: None,

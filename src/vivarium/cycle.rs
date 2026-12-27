@@ -78,18 +78,22 @@ impl Cycle {
         dirty
     }
 
-    pub fn finish(&self, fb: &mut Framebuffer, clip: Rect) {
+    pub(super) fn shade(&self, rgba: &mut [u8]) {
         let shade = (self.darkness * 255.).round() as u16;
         if shade > 0 {
             // Grade straight RGB, leaving the actual desktop and glass alpha intact.
             let [r, g, b] = [146, 111, 59].map(|v| 256 - (shade * v / 255));
-            for row in clip.rows(fb.w) {
-                for px in fb.rgba[row].chunks_exact_mut(4) {
-                    px[0] = (px[0] as u16 * r >> 8) as u8;
-                    px[1] = (px[1] as u16 * g >> 8) as u8;
-                    px[2] = (px[2] as u16 * b >> 8) as u8;
-                }
+            for px in rgba.chunks_exact_mut(4) {
+                px[0] = (px[0] as u16 * r >> 8) as u8;
+                px[1] = (px[1] as u16 * g >> 8) as u8;
+                px[2] = (px[2] as u16 * b >> 8) as u8;
             }
+        }
+    }
+
+    pub fn finish(&self, fb: &mut Framebuffer, clip: Rect) {
+        for row in clip.rows(fb.w) {
+            self.shade(&mut fb.rgba[row]);
         }
         if let Some(overlay) = &self.overlay {
             over_region(fb, overlay, clip);
