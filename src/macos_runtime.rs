@@ -1642,7 +1642,7 @@ fn present_vivarium(app: &mut AppState) {
             reusable && !rebuild && !vivi.dirty && !vivi.resident_dirty
                 && p.light == vivi.light && p.origin == (0, 0)
         });
-        let regions = vivarium::damage::changes(
+        let mut regions = vivarium::damage::changes(
             previous, &poses, &cage, vivi.layer_back.as_ref().unwrap(), (sx, sy),
         );
         vivi.resident_dirty = false;
@@ -1664,7 +1664,7 @@ fn present_vivarium(app: &mut AppState) {
             );
             // The inspector previews its own lighting without changing the live cycle.
             if app.editor.is_none() {
-                vivi.cycle.finish_region(fb, clip);
+                vivi.cycle.finish(fb, clip);
             }
         }
         if let Some(t) = vivi.transfer {
@@ -1674,12 +1674,7 @@ fn present_vivarium(app: &mut AppState) {
         if let Some(e) = &app.editor {
             e.session.outline(fb, &cfg, parts);
         }
-        let screen = vivi.layer_glass.as_ref().unwrap().expanded(fb, &vivi.cycle);
-        let mut regions = regions;
-        let fb = if let Some(output) = &screen {
-            regions = vec![vivarium::damage::Rect::full(output)];
-            output
-        } else { &*fb };
+        let fb = vivi.layer_glass.as_mut().unwrap().update(fb, &vivi.cycle, &mut regions);
         let sz = NSSize::new(ptw, pth);
         if !vivi.tiles.present(&vivi.image_view, fb, &regions, sz, cfg.backing_scale) {
             vivi.dirty = true;

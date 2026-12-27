@@ -1,5 +1,6 @@
 //! Baked scenery outside the playable rectangle never enters the layout.
 use super::Fit;
+use crate::vivarium::damage::Rect;
 use crate::vivarium::{
     CageLayout, Framebuffer, LayoutLoader, LookConfig, Pose, VivariumConfig, compose, cycle::Cycle,
     layout::BankSpec,
@@ -7,7 +8,11 @@ use crate::vivarium::{
 
 pub enum Scenery {
     Glass(Framebuffer),
-    Wallpaper { fit: Fit, canvas: Framebuffer },
+    Wallpaper {
+        fit: Fit,
+        canvas: Framebuffer,
+        exterior: Vec<u8>,
+    },
 }
 
 impl Scenery {
@@ -39,7 +44,18 @@ impl Scenery {
         for row in fit.rows() {
             back.rgba.extend_from_slice(&canvas.rgba[row]);
         }
-        (back, Self::Wallpaper { fit, canvas })
+        let mut exterior = Vec::with_capacity(canvas.rgba.len() - back.rgba.len());
+        for span in fit.outside() {
+            exterior.extend_from_slice(&canvas.rgba[span]);
+        }
+        (
+            back,
+            Self::Wallpaper {
+                fit,
+                canvas,
+                exterior,
+            },
+        )
     }
 
     pub fn glass(&self) -> Option<&Framebuffer> {
@@ -49,14 +65,60 @@ impl Scenery {
         }
     }
 
-    /// The HUD, sprites, drop guide and water still use cage-local pixels.
-    pub fn expand(&self, frame: &mut Framebuffer, cycle: &Cycle) {
-        if let Some(output) = self.expanded(frame, cycle) { *frame = output; }
+    /// Finish in screen coordinates. The previous canvas remains valid outside
+    /// the supplied regions. The first frame and lighting changes repaint it all.
+    pub fn update<'a>(
+        &'a mut self,
+        frame: &'a mut Framebuffer,
+        cycle: &Cycle,
+        regions: &mut [Rect],
+    ) -> &'a mut Framebuffer {
+        let Self::Wallpaper {
+            fit,
+            canvas,
+            exterior,
+        } = self
+        else {
+            return frame;
+        };
+        debug_assert_eq!(fit.size, (frame.w, frame.h));
+
+        let full = regions == [Rect::full(frame)];
+        if full {
+            // Always start from the original colors, even halfway through dusk.
+            let mut source = exterior.as_slice();
+            for span in fit.outside() {
+                let (pixels, rest) = source.split_at(span.len());
+                let dst = &mut canvas.rgba[span];
+                dst.copy_from_slice(pixels);
+                cycle.shade(dst);
+                source = rest;
+            }
+            debug_assert!(source.is_empty());
+        }
+
+        let (x, y) = fit.offset;
+        for rect in regions.iter_mut() {
+            let local = *rect;
+            rect.left += x;
+            rect.right += x;
+            rect.top += y;
+            rect.bottom += y;
+            for (src, dst) in local.rows(frame.w).zip(rect.rows(canvas.w)) {
+                canvas.rgba[dst].copy_from_slice(&frame.rgba[src]);
+            }
+        }
+        if full {
+            regions[0] = Rect::full(canvas);
+        }
+        canvas
     }
 
-    pub fn expanded(&self, frame: &Framebuffer, cycle: &Cycle) -> Option<Framebuffer> {
-        let Self::Wallpaper { fit, canvas } = self else {
-            return None;
+    // Full composition from a pristine scene is the reference for pixel tests.
+    #[cfg(test)]
+    pub fn expand(&self, frame: &mut Framebuffer, cycle: &Cycle) {
+        let Self::Wallpaper { fit, canvas, .. } = self else {
+            return;
         };
         debug_assert_eq!(fit.size, (frame.w, frame.h));
         let mut rgba = Vec::with_capacity(canvas.rgba.len());
@@ -76,15 +138,29 @@ impl Scenery {
         }
         rgba.extend_from_slice(&canvas.rgba[cursor..]);
         cycle.shade(&mut rgba[cursor..]);
-        Some(Framebuffer {
+        *frame = Framebuffer {
             w: canvas.w,
             h: canvas.h,
             rgba,
-        })
+        };
     }
 }
 
 impl Fit {
+    // The gaps between cage rows include both side margins. The sentinel
+    // covers any remaining pixels below the last row.
+    fn outside(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
+        let end = self.screen.0 as usize * self.screen.1 as usize * 4;
+        self.rows()
+            .chain(std::iter::once(end..end))
+            .scan(0, |cursor, row| {
+                let span = *cursor..row.start;
+                *cursor = row.end;
+                Some(span)
+            })
+            .filter(|span| !span.is_empty())
+    }
+
     fn rows(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
         let (x, y) = self.offset;
         (y..y + self.size.1).map(move |line| {

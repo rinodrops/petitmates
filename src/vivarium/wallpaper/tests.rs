@@ -1,5 +1,7 @@
 use super::*;
-use crate::vivarium::{self, LayoutLoader, LookConfig, cycle::Cycle, habitat::Habitat, inner_rect};
+use crate::vivarium::{
+    self, LayoutLoader, LookConfig, cycle::Cycle, damage::Rect, habitat::Habitat, inner_rect,
+};
 
 fn screen(w: u32, h: u32) -> Display {
     Display {
@@ -149,7 +151,7 @@ fn night_grades_the_entire_picture_once_and_preserves_alpha() {
     cfg.back.opacity = 0.75;
     let mut loader = LayoutLoader::preset(Habitat::Pond);
     let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
-    let (back, scene) = Scenery::bake(&cfg, Some(fit), &LookConfig::default(), &cage, &loader);
+    let (back, mut scene) = Scenery::bake(&cfg, Some(fit), &LookConfig::default(), &cage, &loader);
     let mut whole = back.clone();
     scene.expand(&mut whole, &Cycle::default());
     assert!((185..=195).contains(&whole.rgba[3]));
@@ -157,11 +159,171 @@ fn night_grades_the_entire_picture_once_and_preserves_alpha() {
     assert!(night.select(&cfg, (back.w as i32 - 50, 33)));
     assert!(night.update(&cfg, false, false));
     assert!(!night.lamps_on());
-    night.finish(&mut whole);
-    let mut actual = back;
-    night.finish(&mut actual);
-    scene.expand(&mut actual, &night);
-    assert!(actual.rgba == whole.rgba);
+    let bounds = Rect::full(&whole);
+    night.finish(&mut whole, bounds);
+    let mut frame = back.clone();
+    let mut regions = [Rect::full(&frame)];
+    night.finish(&mut frame, regions[0]);
+    let result = scene.update(&mut frame, &night, &mut regions);
+    assert!(result.rgba == whole.rgba);
+    assert_eq!(regions, [bounds]);
+}
+
+#[test]
+fn cached_wallpaper_matches_full_composition_across_lighting_and_motion() {
+    use crate::drag_light::DragLight;
+    use vivarium::{
+        damage::changes,
+        drag::{Presented, ResidentPose},
+    };
+    let look = LookConfig::default();
+    for (habitat, right, size) in [
+        (Habitat::Pond, false, (800, 480)),
+        (Habitat::Pond, true, (480, 800)),
+        (Habitat::Shelters, false, (640, 480)),
+        (Habitat::Dry, false, (825, 519)),
+    ] {
+        let mut cfg = config(60);
+        let mut display = screen(size.0, size.1);
+        if habitat == Habitat::Dry {
+            display.work = [7, 9, 808, 483];
+        }
+        let fit = display.fit(&cfg);
+        cfg.display_scale = fit.scale;
+        let mut loader = LayoutLoader::preset(habitat);
+        if let Some(bank) = &mut loader.current.bank {
+            bank.pool_on_right = right;
+        }
+        let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+        let (mut back, mut scene) = Scenery::bake(&cfg, Some(fit), &look, &cage, &loader);
+        let (_, reference) = Scenery::bake(&cfg, Some(fit), &look, &cage, &loader);
+        let Scenery::Wallpaper {
+            canvas, exterior, ..
+        } = &scene
+        else {
+            unreachable!()
+        };
+        assert_eq!(exterior.len(), canvas.rgba.len() - back.rgba.len());
+        let address = canvas.rgba.as_ptr();
+        let (mut frame, shelter, front) =
+            vivarium::bake_prop_layers(&cfg, &cage, &loader.parts, true);
+        vivarium::over_layer(&mut back, &frame);
+        let scale = (
+            back.w as f64 / cfg.logical_w as f64,
+            back.h as f64 / cfg.logical_h as f64,
+        );
+        let day = Cycle::default();
+        let mut night = Cycle::default();
+        assert!(night.select(&cfg, (back.w as i32 - 50, 33)));
+        assert!(night.update(&cfg, false, false));
+        let mut pet = ResidentPose {
+            id: 1,
+            x: 0,
+            y: 0,
+            w: 21,
+            h: 15,
+            rgba: [70, 190, 100, 205].repeat(21 * 15).into(),
+            behind: true,
+            pivot: (10., 15.),
+            foot_x: 10.,
+        };
+        let edge = (back.w as i32 - 8, back.h as i32 - 5);
+        let water = (
+            (cage.water_bounds.start * scale.0) as i32 + 4,
+            (cage.waterline * scale.1) as i32 - 6,
+        );
+        // Clips at opposite corners, a crossing, a stationary pose, then an exit.
+        for cycle in [&day, &night, &night, &day] {
+            let mut old = None;
+            for (i, pos) in [
+                None,
+                Some((-5, -3)),
+                Some(edge),
+                Some(water),
+                Some(water),
+                None,
+                None,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let poses: Vec<_> = pos
+                    .into_iter()
+                    .map(|(x, y)| {
+                        (pet.x, pet.y) = (x, y);
+                        pet.clone()
+                    })
+                    .collect();
+                let mates: Vec<_> = poses.iter().map(ResidentPose::blit).collect();
+                let mut areas = changes(old.as_ref(), &poses, &cage, &back, scale);
+                let paint = |target: &mut vivarium::Framebuffer, clip| {
+                    vivarium::compose_into(
+                        target,
+                        &cfg,
+                        &look,
+                        &back,
+                        None,
+                        shelter.as_ref(),
+                        front.as_ref(),
+                        &cage,
+                        &mates,
+                        i as f64 * 0.37,
+                        DragLight::Off,
+                        clip,
+                    );
+                    cycle.finish(target, clip);
+                };
+                for &area in &areas {
+                    paint(&mut frame, area);
+                }
+                let mut expected = back.clone();
+                paint(&mut expected, Rect::full(&back));
+                reference.expand(&mut expected, cycle);
+                let local = areas.clone();
+                let output = scene.update(&mut frame, cycle, &mut areas);
+                assert_eq!(output.rgba.as_ptr(), address);
+                assert!(output.rgba == expected.rgba, "{habitat:?} frame {i}");
+                if i == 0 {
+                    assert_eq!(areas, [Rect::full(output)]);
+                } else {
+                    for (src, dst) in local.iter().zip(&areas) {
+                        assert_eq!(
+                            (dst.left, dst.top),
+                            (src.left + fit.offset.0, src.top + fit.offset.1)
+                        );
+                        assert_eq!(
+                            (dst.right, dst.bottom),
+                            (src.right + fit.offset.0, src.bottom + fit.offset.1)
+                        );
+                    }
+                }
+                old = Some(Presented {
+                    origin: (0, 0),
+                    light: DragLight::Off,
+                    poses,
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn glass_preserves_the_frame_and_damage_coordinates() {
+    let cfg = config(60);
+    let mut loader = LayoutLoader::preset(Habitat::Dry);
+    let cage = loader.cage(inner_rect(cfg.logical_w, cfg.logical_h));
+    let (mut frame, mut scene) = Scenery::bake(&cfg, None, &LookConfig::default(), &cage, &loader);
+    let address = frame.rgba.as_ptr();
+    let local = [Rect {
+        left: 4,
+        top: 5,
+        right: 12,
+        bottom: 17,
+    }];
+    let mut areas = local;
+    let output = scene.update(&mut frame, &Cycle::default(), &mut areas);
+    assert_eq!(output.rgba.as_ptr(), address);
+    assert_eq!(areas, local);
 }
 
 #[test]

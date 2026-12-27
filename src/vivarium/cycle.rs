@@ -91,12 +91,10 @@ impl Cycle {
         }
     }
 
-    pub fn finish(&self, fb: &mut Framebuffer) {
-        self.finish_region(fb, Rect::full(fb));
-    }
-
-    pub fn finish_region(&self, fb: &mut Framebuffer, clip: Rect) {
-        for row in clip.rows(fb.w) { self.shade(&mut fb.rgba[row]); }
+    pub fn finish(&self, fb: &mut Framebuffer, clip: Rect) {
+        for row in clip.rows(fb.w) {
+            self.shade(&mut fb.rgba[row]);
+        }
         if let Some(overlay) = &self.overlay {
             over_region(fb, overlay, clip);
         }
@@ -127,7 +125,7 @@ mod tests {
             h: 1,
         };
         let clip = Rect::full(&frame);
-        c.finish_region(&mut frame, clip);
+        c.finish(&mut frame, clip);
         assert_eq!((frame.rgba[3], frame.rgba[7]), (0, 160));
         assert!(frame.rgba[4] < frame.rgba[6] && frame.rgba[6] < 250);
         c.mode = Mode::Day;

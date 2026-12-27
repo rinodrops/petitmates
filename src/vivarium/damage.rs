@@ -266,7 +266,7 @@ mod tests {
                         light,
                         clip,
                     );
-                    cycle.finish_region(target, clip);
+                    cycle.finish(target, clip);
                 };
                 for (j, &r) in regions.iter().enumerate() {
                     assert!(regions[..j].iter().all(|s| s.intersection(r).is_none()));

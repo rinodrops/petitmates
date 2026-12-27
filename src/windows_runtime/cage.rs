@@ -936,7 +936,7 @@ impl Cage {
             );
             // The inspector previews its own lighting without changing the live cycle.
             if self.editor.is_none() {
-                self.cycle.finish_region(fb, clip);
+                self.cycle.finish(fb, clip);
             }
         }
         if let Some(e) = &self.editor {
@@ -945,11 +945,7 @@ impl Cage {
         if let Some(t) = self.transfer {
             t.mark_foothold(fb, cfg);
         }
-        let mut screen = layers.glass.expanded(fb, &self.cycle);
-        let fb = if let Some(output) = &mut screen {
-            regions = vec![Rect::full(output)];
-            output
-        } else { fb };
+        let fb = layers.glass.update(fb, &self.cycle, &mut regions);
         let (left, top) = if let Some(r) = self.resize {
             let w = (r.size.0 as f64 * r.scale).round() as u32;
             let h = (r.size.1 as f64 * r.scale).round() as u32;
