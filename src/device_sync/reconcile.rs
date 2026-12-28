@@ -25,6 +25,38 @@ struct State {
     orders: BTreeMap<String, Value>,
     last: u64,
 }
+
+/// Use the local pairing cache even when the shared folder is offline.
+/// Leave the original user.toml intact while a journal may still need to replay it.
+pub(crate) fn profile_bindings(root: &Path, folder: &Path) -> io::Result<Bindings> {
+    if folder.as_os_str().is_empty() {
+        return Ok(Bindings::new());
+    }
+    let path = exchange::checked(root, Path::new("device-sync/connections.json"))?;
+    let links: BTreeMap<PathBuf, Uuid> = exchange::optional(&path, LOCAL_LIMIT)?.unwrap_or_default();
+    let library = links.get(folder);
+    // The pairing scan stores canonical Windows paths, including the verbatim prefix.
+    #[cfg(windows)]
+    let library = library.or_else(|| {
+        let path = folder.to_str()?.replace('/', r"\");
+        let key = match path.strip_prefix(r"\\") {
+            Some(network) => format!(r"\\?\UNC\{network}"),
+            None => format!(r"\\?\{path}"),
+        };
+        links.get(Path::new(&key))
+    });
+    let Some(&lib) = library else {
+        return Ok(Bindings::new());
+    };
+    let dir = exchange::state_dir(lib);
+    if exchange::checked(root, &dir.join("pending.json"))?.try_exists()? {
+        return Err(io::Error::other("Waiting for pending sync recovery"));
+    }
+    let path = exchange::checked(root, &dir.join("state.json"))?;
+    let state: State = exchange::read(&path, LOCAL_LIMIT)?;
+    Ok(state.bindings)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Request {

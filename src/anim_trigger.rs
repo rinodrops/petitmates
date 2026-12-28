@@ -259,6 +259,8 @@ pub struct BehaviorEngine {
     elapsed:  Vec<f64>,
     /// Post-fire cooldown: prevents two animations from firing in rapid succession.
     cooldown: f64,
+    // The engine stays with the pet across cage, wallpaper and desktop transitions.
+    individual: Traits,
     vivarium_effects: Effects,
     /// Path watched for personality hot-reload (typically `{char_dir}/behavior.toml`).
     personality_path: Option<std::path::PathBuf>,
@@ -267,13 +269,22 @@ pub struct BehaviorEngine {
 }
 
 impl BehaviorEngine {
+    pub fn for_pet(
+        pet: &crate::user_config::Spawn,
+        data: BehaviorData,
+        animations: &std::collections::HashMap<String, crate::manifest::AnimationDef>,
+    ) -> Self {
+        Self::new(pet.species, data, animations, pet.individual)
+    }
+
     /// Create a new engine for `data`, filtered to animations present in `animations`.
     pub fn new(
         species: &str,
         data: BehaviorData,
         animations: &std::collections::HashMap<String, crate::manifest::AnimationDef>,
+        individual: Traits,
     ) -> Self {
-        let vivarium_effects = data.vivarium.effects(species, Traits::default());
+        let vivarium_effects = data.vivarium.effects(species, individual);
         let entries: Vec<BehaviorEntry> = data.entries.into_iter()
             .filter(|e| animations.contains_key(&e.animation))
             .collect();
@@ -296,6 +307,7 @@ impl BehaviorEngine {
             last_tick: Instant::now(),
             elapsed,
             cooldown,
+            individual,
             vivarium_effects,
             personality_path: None,
             personality_mtime: None,
@@ -309,9 +321,15 @@ impl BehaviorEngine {
         self
     }
 
-    /// Current personality parameters.
-    pub fn personality(&self) -> &crate::config::PersonalityConfig {
-        &self.data.personality
+    /// Always derive Free Roam from the unadjusted species settings.
+    pub fn personality(&self) -> crate::config::PersonalityConfig {
+        let base = &self.data.personality;
+        crate::config::PersonalityConfig {
+            restlessness: (base.restlessness + self.individual.activity).clamp(0., 1.),
+            curiosity: (base.curiosity + self.individual.curiosity).clamp(0., 1.),
+            agility: (base.agility + self.individual.agility).clamp(0., 1.),
+            sleepiness: base.sleepiness,
+        }
     }
 
     pub fn vivarium_effects(&self) -> Effects {
@@ -329,9 +347,18 @@ impl BehaviorEngine {
         if mtime.is_some() && file.is_none() {
             return false;
         }
-        let layers = load_layers(species, crate::user_config::app_support_dir().as_deref(), file.as_ref());
+        self.refresh_personality(species, crate::user_config::app_support_dir().as_deref(), file)
+    }
+
+    fn refresh_personality(
+        &mut self,
+        species: &str,
+        app_dir: Option<&std::path::Path>,
+        file: Option<BehaviorFile>,
+    ) -> bool {
+        let layers = load_layers(species, app_dir, file.as_ref());
         self.data.vivarium = layers.vivarium;
-        self.vivarium_effects = self.data.vivarium.effects(species, Traits::default());
+        self.vivarium_effects = self.data.vivarium.effects(species, self.individual);
         if let Some(p) = file.and_then(|f| f.personality) {
             self.data.personality = p;
             return true;
@@ -473,13 +500,59 @@ mod tests {
         assert_eq!(data.vivarium, Traits {
             activity: 0.75, curiosity: 0.4, boldness: 1.0, agility: 0.69,
         });
-        let engine = BehaviorEngine::new(species, data, &HashMap::new());
+        let engine = BehaviorEngine::new(species, data, &HashMap::new(), Traits::default());
         assert_eq!(engine.personality().curiosity, 0.42);
         let effects = engine.vivarium_effects();
         assert!((effects.rest() - 0.95).abs() < 1e-12);
         assert_eq!(effects.curiosity, -0.2);
         assert_eq!(effects.exposed(), 1.1);
         assert!((effects.pace() - 1.036).abs() < 1e-12);
+    }
+
+    #[test]
+    fn free_roam_uses_three_axes_and_keeps_species_sleepiness() {
+        for (species, restlessness, curiosity, agility, sleepiness) in [
+            ("bearded_dragon", 0.60, 0.50, 0.65, 0.25),
+            ("pond_turtle", 0.15, 0.25, 0.35, 0.65),
+            ("leopard_gecko", 0.70, 0.75, 0.60, 0.30),
+        ] {
+            for offset in [Traits::default(), Traits { boldness: 0.2, ..Default::default() },
+                Traits { activity: -0.2, curiosity: 0.12, boldness: -0.1, agility: -0.07 }] {
+                let engine = BehaviorEngine::new(species, builtins(species), &HashMap::new(), offset);
+                let mut cfg = Config::default();
+                crate::config::apply_personality(&mut cfg, &engine.personality());
+                let r = (restlessness + offset.activity).clamp(0., 1.);
+                let c = curiosity + offset.curiosity;
+                let a = agility + offset.agility;
+                assert!((cfg.corner.corner_jump_prob - (0.04 + 0.32 * r)).abs() < 1e-12);
+                assert!((cfg.floor.peek_prob - (0.05 + 0.30 * c)).abs() < 1e-12);
+                assert!((cfg.floor.walk_speed - (16. + 48. * a)).abs() < 1e-12);
+                assert_eq!(engine.personality().sleepiness, sleepiness);
+                assert_eq!(cfg.floor.sleep_duration, [20. + 90. * sleepiness, 55. + 275. * sleepiness]);
+                assert_eq!(engine.vivarium_effects(), Traits::reference(species).effects(species, offset));
+            }
+        }
+    }
+
+    #[test]
+    fn reloading_species_settings_never_compounds_individual_offsets() {
+        let species = "leopard_gecko";
+        let offset = Traits { activity: 0.1, curiosity: -0.1, boldness: 0.08, agility: 0.15 };
+        let mut engine = BehaviorEngine::new(species, builtins(species), &HashMap::new(), offset);
+        let file = b"[personality]\nrestlessness=0.6\ncuriosity=0.03\nsleepiness=0.27\nagility=0.9\n\
+                     [vivarium_personality]\nactivity=0.62\ncuriosity=0.8\nboldness=0.25\nagility=0.5";
+        let base = Traits { activity: 0.62, curiosity: 0.8, boldness: 0.25, agility: 0.5 };
+        for _ in 0..3 {
+            assert!(engine.refresh_personality(species, None, parse_bytes(file)));
+            let p = engine.personality();
+            assert_eq!((p.restlessness, p.curiosity, p.agility, p.sleepiness), (0.7, 0., 1., 0.27));
+            assert_eq!(engine.vivarium_effects(), base.effects(species, offset));
+        }
+        let partial = parse_bytes(b"[vivarium_personality]\nactivity=0.68");
+        assert!(!engine.refresh_personality(species, None, partial));
+        let next = Traits { activity: 0.68, ..Traits::reference(species) };
+        assert_eq!(engine.vivarium_effects(), next.effects(species, offset));
+        assert_eq!(engine.personality().restlessness, 0.7);
     }
 
     #[test]
@@ -525,7 +598,7 @@ mod tests {
                 personality: Default::default(),
                 vivarium: Traits::default(),
             };
-            let engine = BehaviorEngine::new("bearded_dragon", data, &animations);
+            let engine = BehaviorEngine::new("bearded_dragon", data, &animations, Traits::default());
             for surface in [
                 Surface::WindowTop {
                     win_id: 1,
