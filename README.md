@@ -48,6 +48,8 @@
 </tr>
 </table>
 
+Even pets of the same species have [individual personalities](#personality). One leopard gecko may peek out of its shelter more often, while another stays out longer each time it explores.
+
 ## What They Do
 
 All three characters live system-wide — on top of your app windows and the desktop, not inside any one application.
@@ -212,7 +214,11 @@ In the habitat layouts (`assets/vivarium/dry.toml` and `pond.toml`), use `mount 
 
 ### Sync vivariums and pet profiles between devices
 
-In **Settings → Sync**, enable sync and choose a dedicated local folder on each device. Use a file synchronization service such as Syncthing to replicate those folders. The first device starts with an empty folder. Select **Open Sync Status** in the Sync tab (also available from the menu bar or tray), review the preview, and confirm. Once the library reaches the second device, connect it the same way. You can match existing pets individually or keep same-name pets separate.
+Use a file synchronization service such as Syncthing to replicate a dedicated local folder between devices.
+
+1. On the first device, open **Settings → Sync**, enable sync, and choose an empty folder. Select **Apply** to save the connection settings.
+2. Select **Open Sync Status**, review the preview, and confirm. You can also open Sync Status from the menu bar or tray.
+3. Wait for the library to reach the second device. Repeat these steps there, choosing the folder that now contains the library. You can match existing pets individually or keep same-name pets separate.
 
 **Settings → Sync** shows the connection, last successful sync, pending items, and conflicts. **Sync now** uses the saved connection. Incoming changes to pet profiles wait until Settings closes so your edits are preserved.
 
@@ -234,12 +240,18 @@ Choose **Original** to restore the artwork, or open **Custom…** to edit hue, s
 
 #### Personality
 
-Expand a pet's row in **Settings → Pets**. A new profile gets its own personality once. Values near the center are more common. The center (0) is the species default, even for a species that is naturally active or cautious.
+Expand a pet's row in **Settings → Pets**. Each new profile gets a personality automatically. Existing profiles get one the first time you launch the app after upgrading. Values tend to fall near the center. The center (0) is the species default, so a naturally active species will still be active at 0.
 
-- **Activity**, **Curiosity**, and **Agility** influence how often the pet moves, where it explores, and how quickly it moves in both Vivarium and Free Roam.
-- **Boldness** affects Vivarium only. It influences how long a pet stays out of its shelter. Sleepiness in Free Roam follows the species setting.
+- **Activity** affects how often a pet gets moving. A more active gecko tends to take shorter rests in its shelter.
+- **Curiosity** influences where a pet explores. A more curious pond turtle is more likely to try a different landing when it has a choice.
+- **Boldness** affects Vivarium only. Bolder geckos tend to stay out longer, and bolder dragons and turtles spend more time basking.
+- **Agility** affects how quickly a pet moves.
 
-Use **↺** to reset one slider, **Randomize** to generate a new combination, or **Restore species defaults** to set all four sliders to 0. These controls affect only the expanded pet. Saving keeps those choices across renames, reordering, and restarts, even when two pets have the same name. Anonymous pets get a personality when they appear and keep it while moving between Vivarium and Free Roam. Removing an anonymous pet discards that personality.
+Activity, Curiosity, and Agility also apply in Free Roam. Sleepiness follows the species setting. The same pet can take a different route or rest for a different length of time on each trip.
+
+Use **↺** to reset one slider, **Randomize** to generate a new combination, or **Restore species defaults** to set all four sliders to 0. These controls affect only the expanded pet. Choose **OK** or **Apply** to save. A reset stays at 0 when you reopen Settings.
+
+Named pets keep their personalities through renames, reordering, and restarts, even when two pets have the same name. An unnamed pet gets a personality when it appears and keeps it as it moves between Vivarium and Free Roam. Removing that pet discards its personality.
 
 ## Customization
 
@@ -284,6 +296,15 @@ leopard_gecko_params.toml    ← optional override
 If no override file is present, built-in defaults derived from personality are used.
 
 ## Release Notes
+
+### v2.2.0
+
+**Each pet has its own personality.** If you have two leopard geckos in the same vivarium, compare how soon each one comes out of its shelter and how long it stays outside.
+
+- **Get to know your pets.** Existing profiles receive a personality automatically. Named pets keep theirs across restarts. Unnamed pets keep theirs while they move between Vivarium and Free Roam.
+- **Adjust one pet.** Open **Settings → Pets** to change Activity, Curiosity, Boldness, and Agility. Boldness applies only in Vivarium. Choose **Randomize** for a new combination or **Restore species defaults** to return all four sliders to the center.
+- **Save changes on macOS.** Settings now waits for you to save. **OK** saves and closes the window. **Apply** saves all tabs and keeps the window open. **Cancel** discards changes since the last save.
+- **Update both devices before syncing.** Personalities now sync with named profiles. Version 2.1.0 puts profiles with personality adjustments on hold.
 
 ### v2.1.0
 
