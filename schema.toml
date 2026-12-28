@@ -5,7 +5,8 @@ icon_style = "rounded"
 theme      = "os"
 lang       = "os"
 lang_key   = "display.language"
-save_button = "os"
+# Keep draft edits reversible on both platforms.
+save_button = "show"
 
 schema_version = 1
 
@@ -178,6 +179,12 @@ widget           = "record_list"
 record_title_key = "name"
 record_id_key    = "id"
 on_change        = "pet_preview"
+on_add           = "initialize_personality"
+hint             = { en = "The center (0) of each slider is the species default.", ja = "各スライダーの中央（0）がこの種の標準です。" }
+record_actions   = [
+    { callback = "randomize_personality", label = { en = "Randomize", ja = "ランダムに生成" } },
+    { callback = "restore_personality", label = { en = "Restore species defaults", ja = "種の標準に戻す" } },
+]
 
 [[tabs.fields.item_fields]]
 key    = "name"
@@ -203,6 +210,54 @@ colors         = [
     { id = "white_sand", label = { en = "White Sand", ja = "白砂" }, hsv = [45, 12, 94] },
 ]
 
+[[tabs.fields.item_fields]]
+key     = "activity_offset"
+label   = { en = "Activity", ja = "活動性" }
+hint    = { en = "Calm ↔ Active", ja = "おっとり ↔ 活発" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "curiosity_offset"
+label   = { en = "Curiosity", ja = "探索欲" }
+hint    = { en = "Familiar places ↔ New places", ja = "慣れた場所 ↔ 新しい場所" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "boldness_offset"
+label   = { en = "Boldness", ja = "大胆さ" }
+hint    = { en = "Cautious ↔ Bold (Vivarium only)", ja = "慎重 ↔ 大胆（ケージのみ）" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "agility_offset"
+label   = { en = "Agility", ja = "敏捷性" }
+hint    = { en = "Slow ↔ Quick", ja = "ゆっくり ↔ すばやい" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
 [[tabs.fields]]
 key              = "pets.pond_turtle"
 label            = { en = "Pond turtles", ja = "クサガメ" }
@@ -210,6 +265,12 @@ widget           = "record_list"
 record_title_key = "name"
 record_id_key    = "id"
 on_change        = "pet_preview"
+on_add           = "initialize_personality"
+hint             = { en = "The center (0) of each slider is the species default.", ja = "各スライダーの中央（0）がこの種の標準です。" }
+record_actions   = [
+    { callback = "randomize_personality", label = { en = "Randomize", ja = "ランダムに生成" } },
+    { callback = "restore_personality", label = { en = "Restore species defaults", ja = "種の標準に戻す" } },
+]
 
 [[tabs.fields.item_fields]]
 key    = "name"
@@ -252,6 +313,54 @@ colors         = [
     { id = "deep_olive", label = { en = "Deep olive", ja = "深いオリーブ" }, hsv = [66, 48, 41] },
 ]
 
+[[tabs.fields.item_fields]]
+key     = "activity_offset"
+label   = { en = "Activity", ja = "活動性" }
+hint    = { en = "Calm ↔ Active", ja = "おっとり ↔ 活発" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "curiosity_offset"
+label   = { en = "Curiosity", ja = "探索欲" }
+hint    = { en = "Familiar places ↔ New places", ja = "慣れた場所 ↔ 新しい場所" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "boldness_offset"
+label   = { en = "Boldness", ja = "大胆さ" }
+hint    = { en = "Cautious ↔ Bold (Vivarium only)", ja = "慎重 ↔ 大胆（ケージのみ）" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "agility_offset"
+label   = { en = "Agility", ja = "敏捷性" }
+hint    = { en = "Slow ↔ Quick", ja = "ゆっくり ↔ すばやい" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
 [[tabs.fields]]
 key              = "pets.leopard_gecko"
 label            = { en = "Leopard geckos", ja = "レオパードゲッコー" }
@@ -259,11 +368,65 @@ widget           = "record_list"
 record_title_key = "name"
 record_id_key    = "id"
 on_change        = "pet_preview"
+on_add           = "initialize_personality"
+hint             = { en = "The center (0) of each slider is the species default.", ja = "各スライダーの中央（0）がこの種の標準です。" }
+record_actions   = [
+    { callback = "randomize_personality", label = { en = "Randomize", ja = "ランダムに生成" } },
+    { callback = "restore_personality", label = { en = "Restore species defaults", ja = "種の標準に戻す" } },
+]
 
 [[tabs.fields.item_fields]]
 key    = "name"
 label  = { en = "Name", ja = "名前" }
 widget = "text_input"
+
+[[tabs.fields.item_fields]]
+key     = "activity_offset"
+label   = { en = "Activity", ja = "活動性" }
+hint    = { en = "Calm ↔ Active", ja = "おっとり ↔ 活発" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "curiosity_offset"
+label   = { en = "Curiosity", ja = "探索欲" }
+hint    = { en = "Familiar places ↔ New places", ja = "慣れた場所 ↔ 新しい場所" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "boldness_offset"
+label   = { en = "Boldness", ja = "大胆さ" }
+hint    = { en = "Cautious ↔ Bold (Vivarium only)", ja = "慎重 ↔ 大胆（ケージのみ）" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
+
+[[tabs.fields.item_fields]]
+key     = "agility_offset"
+label   = { en = "Agility", ja = "敏捷性" }
+hint    = { en = "Slow ↔ Quick", ja = "ゆっくり ↔ すばやい" }
+type    = "number"
+widget  = "slider"
+min     = -20
+max     = 20
+step    = 1
+initial = 0
+reset   = true
 
 # ── Speech ───────────────────────────────────────────────────────────────────
 
