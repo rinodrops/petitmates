@@ -96,6 +96,8 @@ enum Activity {
 
 #[derive(Default)]
 pub struct Resident {
+    pub(crate) effects: super::personality::Effects,
+    last_lamp: Option<f64>,
     activity: Activity,
     target: Option<f64>,
     remaining: f64,
@@ -198,18 +200,13 @@ impl Resident {
         if self.target.is_none() {
             let submerged = species == "pond_turtle" && cage.occupancy.skyline_y(*x)
                 .is_some_and(|floor| cage.depth_at(*x, floor) > 1.0);
+            let breathing_due = self.breathing_due(cage);
             self.activity = match (species, self.activity) {
                 ("pond_turtle", Activity::Sleep) if !daylight && submerged => Activity::Breathe,
                 ("pond_turtle" | "bearded_dragon", Activity::Sleep | Activity::Breathe)
                     if !daylight && rng.random_bool(0.4) => Activity::Stir,
                 ("pond_turtle" | "bearded_dragon", _) if !daylight => Activity::Sleep,
-                ("pond_turtle", Activity::Rest)
-                    if !cage.water_bounds.is_empty()
-                        && cage.waterline < (cage.inner.y + cage.inner.h) as f64
-                        && self.breaths < 2 =>
-                {
-                    Activity::Breathe
-                }
+                ("pond_turtle", Activity::Rest) if breathing_due => Activity::Breathe,
                 ("pond_turtle", Activity::Breathe) => {
                     self.breaths += 1;
                     Activity::Rest
@@ -265,6 +262,9 @@ impl Resident {
                 landing
             };
             let mut goal = landing.unwrap_or_else(|| self.destination(species, cage, *x, None));
+            if species == "bearded_dragon" && self.activity == Activity::Bask {
+                goal = self.choose_lamp(cage, *x, goal, rng);
+            }
             if species == "leopard_gecko" && self.activity == Activity::Cool && daylight {
                 goal = *x + (goal - *x).clamp(-110.0, 110.0);
             }
@@ -284,7 +284,7 @@ impl Resident {
                 ("leopard_gecko", Activity::Cool) if daylight => rng.random_range(3.0..6.0),
                 ("leopard_gecko", Activity::Cool) => rng.random_range(6.0..12.0),
                 _ => rng.random_range(5.0..11.0),
-            };
+            } * self.dwell_factor(species, cage);
         }
         let distance = self.target.unwrap_or(*x) - *x;
         self.walking = distance.abs() > 1.0;
@@ -294,7 +294,13 @@ impl Resident {
             } else {
                 Dir::Left
             };
-            let speed = if species == "pond_turtle" { 31.0 } else { 44.0 };
+            let pace = match self.activity {
+                Activity::Breathe | Activity::Sleep | Activity::Stir => 1.0,
+                _ => self.effects.pace(),
+            };
+            // Only advance the gait faster during ordinary travel.
+            self.elapsed += dt * (pace - 1.0);
+            let speed = pace * if species == "pond_turtle" { 31.0 } else { 44.0 };
             *x += distance.signum() * distance.abs().min(speed * dt);
         } else {
             *x += distance;
@@ -327,6 +333,46 @@ impl Resident {
         }
     }
 
+    fn breathing_due(&self, cage: &CageLayout) -> bool {
+        !cage.water_bounds.is_empty()
+            && cage.waterline < (cage.inner.y + cage.inner.h) as f64
+            && self.breaths < 2
+    }
+
+    fn dwell_factor(&self, species: &str, cage: &CageLayout) -> f64 {
+        match (species, self.activity) {
+            ("bearded_dragon", Activity::Cool | Activity::Rest)
+            | ("leopard_gecko", Activity::Hide) => self.effects.rest(),
+            ("pond_turtle", Activity::Rest) if !self.breathing_due(cage) => self.effects.rest(),
+            ("bearded_dragon" | "pond_turtle", Activity::Bask)
+            | ("leopard_gecko", Activity::Cool) => self.effects.exposed(),
+            _ => 1.0,
+        }
+    }
+
+    fn choose_lamp(&mut self, cage: &CageLayout, x: f64, usual: f64, rng: &mut impl Rng) -> f64 {
+        let curiosity = self.effects.curiosity;
+        let mut goal = usual;
+        if curiosity != 0.0 && cage.lamps.len() > 1 && rng.random_bool(curiosity.abs()) {
+            let previous = self.last_lamp.unwrap_or(usual);
+            for lamp in &cage.lamps {
+                let at = lamp.origin.0;
+                let same = (at - previous).abs() < 92.0;
+                if same != (curiosity < 0.0) {
+                    continue;
+                }
+                // Use the same connected route as the default basking trip.
+                let reachable = self.destination("bearded_dragon", cage, x, Some(at));
+                if (at - reachable).abs() < 92.0 {
+                    goal = reachable;
+                    break;
+                }
+            }
+        }
+        self.last_lamp = Some(goal);
+        goal
+    }
+
     fn choose_shelter(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
         let mut doors = Vec::new();
         for part in &cage.placed {
@@ -345,7 +391,21 @@ impl Resident {
             }
         }
         doors.retain(|(id, _, _)| !self.visited_shelters.contains(id));
-        let &(id, goal, rise) = doors.choose(rng)?;
+        let curiosity = self.effects.curiosity;
+        let &(id, goal, rise) = if curiosity == 0.0 || doors.len() < 2 {
+            doors.choose(rng)?
+        } else {
+            // Rank only unvisited reachable doors. Ties share the mean rank.
+            let distance = |door: &(usize, f64, f64)| (door.1 - x).abs();
+            doors.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            doors.choose_weighted(rng, |door| {
+                let d = distance(door);
+                let first = doors.partition_point(|other| distance(other) < d);
+                let end = doors.partition_point(|other| distance(other) <= d);
+                let rank = (first + end - 1) as f64 / (doors.len() - 1) as f64 - 1.0;
+                1.0 + 2.0 * curiosity * rank
+            }).ok()?
+        };
         self.visited_shelters.push(id);
         self.shelter_rise = rise;
         Some(goal)
@@ -370,15 +430,16 @@ impl Resident {
 
     fn choose_landing(&mut self, cage: &CageLayout, x: f64, rng: &mut impl Rng) -> Option<f64> {
         let reachable = self.reachable_landings(cage, x);
-        let &(spot, foot) = reachable
-            .choose_weighted(rng, |&(spot, _)| {
-                if self.last_landing == Some(spot) {
-                    1
-                } else {
-                    4
-                }
-            })
-            .ok()?;
+        // Retain the integer sampler at the reference setting for seeded replay.
+        let &(spot, foot) = if self.effects.curiosity == 0.0 {
+            reachable.choose_weighted(rng, |&(spot, _)| {
+                if self.last_landing == Some(spot) { 1 } else { 4 }
+            }).ok()?
+        } else {
+            reachable.choose_weighted(rng, |&(spot, _)| {
+                if self.last_landing == Some(spot) { 1.0 } else { 4.0 + 10.0 * self.effects.curiosity }
+            }).ok()?
+        };
         self.last_landing = Some(spot);
         Some(foot)
     }
@@ -936,3 +997,6 @@ mod tests {
         panic!("turtle did not complete a breath and haul-out in {cm} cm at x={x}, y={y}");
     }
 }
+
+#[cfg(test)]
+mod personality_tests;

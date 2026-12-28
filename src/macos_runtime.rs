@@ -1796,6 +1796,7 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
         if ch.affiliation == Affiliation::Vivarium
             && v.residents.captured() != Some(ch.resident_id())
         {
+            ch.resident.effects = ch.behavior_engine.vivarium_effects();
             ch.resident.tick(
                 ch.species,
                 &cage,
@@ -2314,7 +2315,7 @@ fn compute_effective_config(
     engine: &crate::anim_trigger::BehaviorEngine,
 ) -> Config {
     let mut cfg = config.lock().unwrap().current.clone();
-    crate::config::apply_personality(&mut cfg, engine.personality());
+    crate::config::apply_personality(&mut cfg, &engine.personality());
     cfg
 }
 
@@ -2332,7 +2333,8 @@ fn assets_for_species(
     })
 }
 
-fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, mt: MainThreadMarker, demo: bool, char_name: &str) -> CharState {
+fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, mt: MainThreadMarker, demo: bool, spawn: crate::user_config::Spawn) -> CharState {
+    let char_name = spawn.species;
     let (start_cx, start_cy) = physics::startup_drop(&si.physics_screen(), assets.size("s-stand").0, si.menu_bar_height);
     let init_sz = assets.dimensions("s-stand").expect("s-stand.png missing");
     let (panel, image_view) = make_char_panel(init_sz, mt);
@@ -2343,7 +2345,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
     let behavior_engine = {
         let behavior_data = crate::anim_trigger::load(char_name);
         let watch_path = char_dir_for(char_name).map(|d| d.join("behavior.toml"));
-        let engine = crate::anim_trigger::BehaviorEngine::new(behavior_data, &assets.animations);
+        let engine = crate::anim_trigger::BehaviorEngine::for_pet(&spawn, behavior_data, &assets.animations);
         if let Some(p) = watch_path { engine.with_personality_path(p) } else { engine }
     };
     let speech_engine = crate::speech::SpeechEngine::new(crate::speech::load(char_name));
@@ -2382,14 +2384,10 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         landing: false,
         aquatic: None,
         menu_id: crate::vivarium::pet_menu::new_id(),
-        pet_name: None,
+        pet_name: spawn.name,
         startup_key: None,
-        pet_profile: None,
-        species: match char_name {
-            "pond_turtle" => "pond_turtle",
-            "leopard_gecko" => "leopard_gecko",
-            _ => "bearded_dragon",
-        },
+        pet_profile: spawn.profile_id.map(|id| (char_name, id)),
+        species: char_name,
         resident: Resident::default(),
         affiliation: Affiliation::Desktop,
         vivi_x: 0.0,
@@ -3675,7 +3673,7 @@ fn tick() {
             // reused (a cheap stack copy — `Config` holds no heap data).
             if full_refresh {
                 let params_changed = ch.config.lock().unwrap().reload_if_changed();
-                let pers_changed = ch.behavior_engine.reload_personality_if_changed();
+                let pers_changed = ch.behavior_engine.reload_personality_if_changed(ch.species);
                 if params_changed || pers_changed {
                     ch.effective_config =
                         compute_effective_config(&ch.config, &ch.behavior_engine);
@@ -3949,7 +3947,11 @@ pub fn run() {
     let demo_mode = std::env::args().any(|a| a == "--demo");
     let initial_chars: Vec<CharState> = if demo_mode {
         // Demo mode: one bearded dragon with deterministic scripted behavior.
-        vec![spawn_char(Rc::clone(&bd_assets), bd_config.clone(), &si, mt, true, "bearded_dragon")]
+        let spawn = crate::user_config::Spawn {
+            species: "bearded_dragon", profile_id: None, name: None, coat: None,
+            individual: Default::default(),
+        };
+        vec![spawn_char(Rc::clone(&bd_assets), bd_config.clone(), &si, mt, true, spawn)]
     } else {
         user_cfg.keyed_startup_spawns().into_iter().map(|(key, spawn)| {
             let (assets, config) = match spawn.species {
@@ -3963,10 +3965,8 @@ pub fn run() {
                     bd_config.clone(),
                 ),
             };
-            let mut ch = spawn_char(assets, config, &si, mt, false, spawn.species);
+            let mut ch = spawn_char(assets, config, &si, mt, false, spawn);
             ch.startup_key = Some(key);
-            ch.pet_name = spawn.name;
-            ch.pet_profile = spawn.profile_id.map(|id| (spawn.species, id));
             ch
         }).collect()
     };

@@ -8,6 +8,7 @@
 //! 4. User common     (`{AppSupport}/common/behavior.toml`,    optional file)
 
 use crate::behavior::State;
+use crate::vivarium::personality::{Effects, Traits};
 
 // ---- Embedded builtin data ----
 
@@ -77,6 +78,7 @@ pub struct BehaviorData {
     pub reactions:   Vec<ReactionEntry>,
     /// Personality from the last `[personality]` section found across all layers.
     pub personality: crate::config::PersonalityConfig,
+    vivarium: Traits,
 }
 
 // ---- Internal TOML file structure ----
@@ -89,6 +91,7 @@ struct BehaviorFile {
     reactions: Vec<ReactionEntry>,
     /// Optional `[personality]` section; last non-None layer wins.
     personality: Option<crate::config::PersonalityConfig>,
+    vivarium_personality: Option<toml::Value>,
 }
 
 // ---- Parsing helpers ----
@@ -109,6 +112,19 @@ fn parse_path(path: &std::path::Path) -> Option<BehaviorFile> {
 ///
 /// Always returns a valid `BehaviorData`; missing or malformed files are silently skipped.
 pub fn load(char_name: &str) -> BehaviorData {
+    load_layers(char_name, crate::user_config::app_support_dir().as_deref(), None)
+}
+
+#[cfg(test)]
+pub(crate) fn builtins(species: &str) -> BehaviorData {
+    load_layers(species, None, None)
+}
+
+fn load_layers(
+    char_name: &str,
+    app_dir: Option<&std::path::Path>,
+    watched: Option<&BehaviorFile>,
+) -> BehaviorData {
     let builtin_char: &[u8] = match char_name {
         "bearded_dragon" => BUILTIN_BD,
         "pond_turtle"    => BUILTIN_PT,
@@ -120,19 +136,26 @@ pub fn load(char_name: &str) -> BehaviorData {
     let mut reactions:   Vec<ReactionEntry>  = Vec::new();
     let mut personality: crate::config::PersonalityConfig = Default::default();
 
+    let mut vivarium = Traits::reference(char_name);
     for bytes in [BUILTIN_COMMON, builtin_char] {
         if let Some(file) = parse_bytes(bytes) {
+            vivarium.overlay(file.vivarium_personality.as_ref());
             entries.extend(file.entries);
             reactions.extend(file.reactions);
             if let Some(p) = file.personality { personality = p; }
         }
     }
 
-    if let Some(app_dir) = crate::user_config::app_support_dir() {
+    // A watched asset replaces species defaults, never the user's higher-priority fields.
+    if let Some(file) = watched {
+        vivarium.overlay(file.vivarium_personality.as_ref());
+    }
+    if let Some(app_dir) = app_dir {
         let user_char   = app_dir.join(char_name).join("behavior.toml");
         let user_common = app_dir.join("common").join("behavior.toml");
         for path in [user_char.as_path(), user_common.as_path()] {
             if let Some(file) = parse_path(path) {
+                vivarium.overlay(file.vivarium_personality.as_ref());
                 entries.extend(file.entries);
                 reactions.extend(file.reactions);
                 if let Some(p) = file.personality { personality = p; }
@@ -140,7 +163,7 @@ pub fn load(char_name: &str) -> BehaviorData {
         }
     }
 
-    BehaviorData { entries, reactions, personality }
+    BehaviorData { entries, reactions, personality, vivarium }
 }
 
 // ---- Trigger evaluation helpers ----
@@ -236,8 +259,9 @@ pub struct BehaviorEngine {
     elapsed:  Vec<f64>,
     /// Post-fire cooldown: prevents two animations from firing in rapid succession.
     cooldown: f64,
-    /// Current personality (may change on hot-reload).
-    personality: crate::config::PersonalityConfig,
+    // The engine stays with the pet across cage, wallpaper and desktop transitions.
+    individual: Traits,
+    vivarium_effects: Effects,
     /// Path watched for personality hot-reload (typically `{char_dir}/behavior.toml`).
     personality_path: Option<std::path::PathBuf>,
     /// mtime of `personality_path` at last successful read.
@@ -245,19 +269,29 @@ pub struct BehaviorEngine {
 }
 
 impl BehaviorEngine {
-    /// Create a new engine for `data`, filtered to animations present in `animations`.
-    pub fn new(
+    pub fn for_pet(
+        pet: &crate::user_config::Spawn,
         data: BehaviorData,
         animations: &std::collections::HashMap<String, crate::manifest::AnimationDef>,
     ) -> Self {
-        let personality = data.personality.clone();
+        Self::new(pet.species, data, animations, pet.individual)
+    }
+
+    /// Create a new engine for `data`, filtered to animations present in `animations`.
+    pub fn new(
+        species: &str,
+        data: BehaviorData,
+        animations: &std::collections::HashMap<String, crate::manifest::AnimationDef>,
+        individual: Traits,
+    ) -> Self {
+        let vivarium_effects = data.vivarium.effects(species, individual);
         let entries: Vec<BehaviorEntry> = data.entries.into_iter()
             .filter(|e| animations.contains_key(&e.animation))
             .collect();
         let reactions: Vec<ReactionEntry> = data.reactions.into_iter()
             .filter(|r| animations.contains_key(&r.animation))
             .collect();
-        let filtered = BehaviorData { entries, reactions, personality: Default::default() };
+        let filtered = BehaviorData { entries, reactions, ..data };
 
         let mut rng = SmallRng::from_os_rng();
         // Randomize initial elapsed so multiple characters don't sync up.
@@ -273,7 +307,8 @@ impl BehaviorEngine {
             last_tick: Instant::now(),
             elapsed,
             cooldown,
-            personality,
+            individual,
+            vivarium_effects,
             personality_path: None,
             personality_mtime: None,
         }
@@ -286,25 +321,47 @@ impl BehaviorEngine {
         self
     }
 
-    /// Current personality parameters.
-    pub fn personality(&self) -> &crate::config::PersonalityConfig {
-        &self.personality
+    /// Always derive Free Roam from the unadjusted species settings.
+    pub fn personality(&self) -> crate::config::PersonalityConfig {
+        let base = &self.data.personality;
+        crate::config::PersonalityConfig {
+            restlessness: (base.restlessness + self.individual.activity).clamp(0., 1.),
+            curiosity: (base.curiosity + self.individual.curiosity).clamp(0., 1.),
+            agility: (base.agility + self.individual.agility).clamp(0., 1.),
+            sleepiness: base.sleepiness,
+        }
+    }
+
+    pub fn vivarium_effects(&self) -> Effects {
+        self.vivarium_effects
     }
 
     /// Re-read personality from `personality_path` if the file has changed.
-    /// Returns `true` if the personality was updated.
-    pub fn reload_personality_if_changed(&mut self) -> bool {
+    /// Returns `true` when the caller needs to refresh the Free Roam config.
+    pub fn reload_personality_if_changed(&mut self, species: &str) -> bool {
         let Some(path) = self.personality_path.clone() else { return false; };
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if mtime == self.personality_mtime { return false; }
         self.personality_mtime = mtime;
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(file) = toml::from_str::<BehaviorFile>(&text) {
-                if let Some(p) = file.personality {
-                    self.personality = p;
-                    return true;
-                }
-            }
+        let file = parse_path(&path);
+        if mtime.is_some() && file.is_none() {
+            return false;
+        }
+        self.refresh_personality(species, crate::user_config::app_support_dir().as_deref(), file)
+    }
+
+    fn refresh_personality(
+        &mut self,
+        species: &str,
+        app_dir: Option<&std::path::Path>,
+        file: Option<BehaviorFile>,
+    ) -> bool {
+        let layers = load_layers(species, app_dir, file.as_ref());
+        self.data.vivarium = layers.vivarium;
+        self.vivarium_effects = self.data.vivarium.effects(species, self.individual);
+        if let Some(p) = file.and_then(|f| f.personality) {
+            self.data.personality = p;
+            return true;
         }
         false
     }
@@ -424,6 +481,92 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn vivarium_fields_merge_individually_and_preserve_free_roam() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let species = "leopard_gecko";
+        std::fs::create_dir_all(root.join(species)).unwrap();
+        std::fs::create_dir_all(root.join("common")).unwrap();
+        std::fs::write(
+            root.join(species).join("behavior.toml"),
+            "[personality]\ncuriosity=0.42\n[vivarium_personality]\nactivity=0.55\ncuriosity=0.4\n",
+        ).unwrap();
+        std::fs::write(
+            root.join("common/behavior.toml"),
+            "[vivarium_personality]\nactivity=0.75\ncuriosity='invalid'\nagility=inf\nboldness=1",
+        ).unwrap();
+        let watched = parse_bytes(b"[vivarium_personality]\nagility=0.69\nactivity=0.2").unwrap();
+        let data = load_layers(species, Some(&root), Some(&watched));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(data.vivarium, Traits {
+            activity: 0.75, curiosity: 0.4, boldness: 1.0, agility: 0.69,
+        });
+        let engine = BehaviorEngine::new(species, data, &HashMap::new(), Traits::default());
+        assert_eq!(engine.personality().curiosity, 0.42);
+        let effects = engine.vivarium_effects();
+        assert!((effects.rest() - 0.95).abs() < 1e-12);
+        assert_eq!(effects.curiosity, -0.2);
+        assert_eq!(effects.exposed(), 1.1);
+        assert!((effects.pace() - 1.036).abs() < 1e-12);
+    }
+
+    #[test]
+    fn free_roam_uses_three_axes_and_keeps_species_sleepiness() {
+        for (species, restlessness, curiosity, agility, sleepiness) in [
+            ("bearded_dragon", 0.60, 0.50, 0.65, 0.25),
+            ("pond_turtle", 0.15, 0.25, 0.35, 0.65),
+            ("leopard_gecko", 0.70, 0.75, 0.60, 0.30),
+        ] {
+            for offset in [Traits::default(), Traits { boldness: 0.2, ..Default::default() },
+                Traits { activity: -0.2, curiosity: 0.12, boldness: -0.1, agility: -0.07 }] {
+                let engine = BehaviorEngine::new(species, builtins(species), &HashMap::new(), offset);
+                let mut cfg = Config::default();
+                crate::config::apply_personality(&mut cfg, &engine.personality());
+                let r = (restlessness + offset.activity).clamp(0., 1.);
+                let c = curiosity + offset.curiosity;
+                let a = agility + offset.agility;
+                assert!((cfg.corner.corner_jump_prob - (0.04 + 0.32 * r)).abs() < 1e-12);
+                assert!((cfg.floor.peek_prob - (0.05 + 0.30 * c)).abs() < 1e-12);
+                assert!((cfg.floor.walk_speed - (16. + 48. * a)).abs() < 1e-12);
+                assert_eq!(engine.personality().sleepiness, sleepiness);
+                assert_eq!(cfg.floor.sleep_duration, [20. + 90. * sleepiness, 55. + 275. * sleepiness]);
+                assert_eq!(engine.vivarium_effects(), Traits::reference(species).effects(species, offset));
+            }
+        }
+    }
+
+    #[test]
+    fn reloading_species_settings_never_compounds_individual_offsets() {
+        let species = "leopard_gecko";
+        let offset = Traits { activity: 0.1, curiosity: -0.1, boldness: 0.08, agility: 0.15 };
+        let mut engine = BehaviorEngine::new(species, builtins(species), &HashMap::new(), offset);
+        let file = b"[personality]\nrestlessness=0.6\ncuriosity=0.03\nsleepiness=0.27\nagility=0.9\n\
+                     [vivarium_personality]\nactivity=0.62\ncuriosity=0.8\nboldness=0.25\nagility=0.5";
+        let base = Traits { activity: 0.62, curiosity: 0.8, boldness: 0.25, agility: 0.5 };
+        for _ in 0..3 {
+            assert!(engine.refresh_personality(species, None, parse_bytes(file)));
+            let p = engine.personality();
+            assert_eq!((p.restlessness, p.curiosity, p.agility, p.sleepiness), (0.7, 0., 1., 0.27));
+            assert_eq!(engine.vivarium_effects(), base.effects(species, offset));
+        }
+        let partial = parse_bytes(b"[vivarium_personality]\nactivity=0.68");
+        assert!(!engine.refresh_personality(species, None, partial));
+        let next = Traits { activity: 0.68, ..Traits::reference(species) };
+        assert_eq!(engine.vivarium_effects(), next.effects(species, offset));
+        assert_eq!(engine.personality().restlessness, 0.7);
+    }
+
+    #[test]
+    fn legacy_and_malformed_vivarium_sections_leave_triggers_intact() {
+        for extra in ["", "vivarium_personality=false", "vivarium_personality={activity=nan, agility=-1}"] {
+            let bytes = format!("{extra}\n[[reaction]]\ntrigger='dropped'\nanimation='walk'");
+            let file = parse_bytes(bytes.as_bytes()).unwrap();
+            let data = load_layers("pond_turtle", None, Some(&file));
+            assert_eq!(data.vivarium, Traits::reference("pond_turtle"));
+            assert_eq!(file.reactions.len(), 1);
+        }
+    }
+
+    #[test]
     fn drop_reaction_resumes_the_landing_state_for_each_surface() {
         let behavior = TerrestrialBehavior::new();
         let config = Config::default();
@@ -453,8 +596,9 @@ mod tests {
                 reactions: parse_bytes(settings.as_bytes()).unwrap().reactions,
                 entries: Vec::new(),
                 personality: Default::default(),
+                vivarium: Traits::default(),
             };
-            let engine = BehaviorEngine::new(data, &animations);
+            let engine = BehaviorEngine::new("bearded_dragon", data, &animations, Traits::default());
             for surface in [
                 Surface::WindowTop {
                     win_id: 1,

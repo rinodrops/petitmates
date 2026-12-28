@@ -7,6 +7,7 @@ pub(crate) mod wallpaper;
 pub(crate) mod startup;
 pub(crate) mod pet_menu;
 pub mod habitat;
+pub(crate) mod personality;
 pub(crate) mod drag;
 pub(crate) mod transfer;
 pub(crate) mod sprites;

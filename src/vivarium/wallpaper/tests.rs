@@ -353,3 +353,71 @@ fn extra_room_adds_boundary_plants_only_when_they_fit() {
         .count();
     assert!((2..20).contains(&wires));
 }
+
+#[test]
+fn named_and_anonymous_pets_keep_their_traits_across_cage_and_desktop_visits() {
+    use crate::anim_trigger::{BehaviorEngine, builtins};
+    use crate::behavior::Dir;
+    use crate::vivarium::{
+        Affiliation,
+        habitat::Resident,
+        personality::Traits,
+        transfer::{Destination, Transfer},
+    };
+    use rand::{SeedableRng, rngs::SmallRng};
+
+    let pets: crate::user_config::UserConfig = toml::from_str(r#"
+        [pets]
+        leopard_gecko = [
+            {id="kai", name="Kai", activity_offset=9, curiosity_offset=-4, boldness_offset=12, agility_offset=3}
+        ]
+    "#).unwrap();
+    let species = "leopard_gecko";
+    let named = pets.next_spawn(species, &[]);
+    let anonymous = pets.next_spawn(species, &["kai"]);
+    assert_eq!(named.individual.activity, 0.09);
+    assert!(anonymous.profile_id.is_none());
+
+    for pet in [named, anonymous] {
+        let engine = BehaviorEngine::for_pet(&pet, builtins(species), &Default::default());
+        let expected = Traits::reference(species).effects(species, pet.individual);
+        let mut rng = SmallRng::seed_from_u64(27);
+        let mut facing = Dir::Left;
+        for width in [90, 120] {
+            let mut cfg = config(width);
+            let cage = LayoutLoader::preset(Habitat::Shelters)
+                .cage(inner_rect(cfg.logical_w, cfg.logical_h));
+            let mut carry = Transfer::new(1, Affiliation::Desktop, (0.5, 0.5));
+            carry.update(&cfg, &cage, species, (440., 250.), true, 440.);
+            let Destination::Cage(Some((mut x, mut y))) = carry.destination else {
+                panic!("Expected a reachable foothold")
+            };
+            let mut resident = Resident::default();
+            let mut mode = Mode::default();
+            for wallpaper in [false, true, false] {
+                mode.selected = wallpaper.then(|| "external".into());
+                mode.refresh(&mut cfg, (0., 0.), || vec![screen(1920, 1080)]);
+                assert_eq!(mode.active(), wallpaper);
+                resident.effects = engine.vivarium_effects();
+                resident.tick(
+                    species,
+                    &cage,
+                    &mut x,
+                    &mut y,
+                    &mut facing,
+                    0.1,
+                    true,
+                    &mut rng,
+                );
+                assert_eq!(resident.effects, expected);
+            }
+            let mut carry = Transfer::new(1, Affiliation::Vivarium, (0.5, 0.5));
+            carry.update(&cfg, &cage, species, (-50., 250.), true, x);
+            assert_eq!(carry.destination, Destination::Desktop);
+            let p = engine.personality();
+            assert_eq!(p.restlessness, 0.70 + pet.individual.activity);
+            assert_eq!(p.curiosity, 0.75 + pet.individual.curiosity);
+            assert_eq!(p.agility, 0.60 + pet.individual.agility);
+        }
+    }
+}

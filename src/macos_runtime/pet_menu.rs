@@ -180,9 +180,7 @@ pub(super) fn add(app: &mut AppState, tag: isize, mt: MainThreadMarker) {
         ),
         _ => (app.lg_assets.clone(), app.lg_config.clone()),
     };
-    let mut ch = spawn_char(assets, cfg, &si, mt, false, species);
-    ch.pet_name = spawn.name;
-    ch.pet_profile = spawn.profile_id.map(|id| (species, id));
+    let mut ch = spawn_char(assets, cfg, &si, mt, false, spawn);
     if let Some(point) = place {
         house_pet(&mut ch, point);
         show_cage(app);

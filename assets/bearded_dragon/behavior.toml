@@ -24,3 +24,10 @@ agility      = 0.65   # moves faster than average
 # [[reaction]]
 # trigger   = "dropped"
 # animation = "surprised"
+
+# Vivarium species defaults. Override individual fields in a user behavior file.
+[vivarium_personality]
+activity = 0.50
+curiosity = 0.50
+boldness = 0.65
+agility = 0.65

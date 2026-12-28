@@ -8,12 +8,41 @@ mod coat;
 mod coat_mask;
 #[path = "../coat_palette.rs"]
 mod coat_palette;
+#[path = "../pet_traits/generation.rs"]
+mod generation;
 
 use std::collections::HashMap;
 
 use coat_mask::TintPreview;
 
+fn personality_edits(draft: &settings::RecordDraft) -> Vec<(String, settings::RecordValue)> {
+    let Some((species, _)) = draft
+        .record
+        .strip_prefix("pets.")
+        .and_then(|path| path.split_once('['))
+    else {
+        return Vec::new();
+    };
+    let offsets = match draft.callback.as_str() {
+        "initialize_personality" => generation::initial_offsets(species, &draft.id),
+        "randomize_personality" => generation::random_offsets(&mut rand::rng()),
+        "restore_personality" => [0; 4],
+        _ => return Vec::new(),
+    };
+    generation::FIELDS
+        .into_iter()
+        .zip(offsets)
+        .map(|(key, value)| {
+            (
+                key.to_owned(),
+                settings::RecordValue::Number(f64::from(value)),
+            )
+        })
+        .collect()
+}
+
 fn main() {
+    settings::set_record_hook(personality_edits);
     settings::set_legacy_color_resolver(coat::legacy_editor_color);
     let mut previews = HashMap::new();
     settings::set_on_change(move |change| {
@@ -64,4 +93,102 @@ fn main() {
         })
     });
     settings::run().expect("settings window failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use settings::{RecordDraft, RecordValue::Number};
+
+    #[test]
+    fn profiles_share_generation_and_only_edit_the_four_offsets() {
+        for species in ["bearded_dragon", "pond_turtle", "leopard_gecko"] {
+            let mut draft = RecordDraft {
+                callback: "initialize_personality".into(),
+                record: format!("pets.{species}[1]"),
+                id: "profile-42".into(),
+                values: vec![
+                    ("name".into(), "Pip".into()),
+                    ("skin_color".into(), "moss".into()),
+                ],
+            };
+            let expected = |offsets: [i8; 4]| {
+                generation::FIELDS
+                    .into_iter()
+                    .zip(offsets)
+                    .map(|(key, value)| (key.to_owned(), Number(f64::from(value))))
+                    .collect::<Vec<_>>()
+            };
+            let initial = expected(generation::initial_offsets(species, &draft.id));
+            assert_eq!(personality_edits(&draft), initial);
+            draft.record = format!("pets.{species}[0]");
+            draft.values[0].1 = "Momo".into();
+            assert_eq!(personality_edits(&draft), initial);
+            draft.callback = "randomize_personality".into();
+            let edits = personality_edits(&draft);
+            assert_eq!(edits.len(), 4);
+            for ((name, value), key) in edits.into_iter().zip(generation::FIELDS) {
+                assert_eq!(key, name);
+                assert!(
+                    matches!(value, Number(n) if n.fract() == 0.0 && (-15.0..=15.0).contains(&n))
+                );
+            }
+            draft.callback = "restore_personality".into();
+            assert_eq!(personality_edits(&draft), expected([0; 4]));
+            draft.callback = "pet_preview".into();
+            assert!(personality_edits(&draft).is_empty());
+        }
+    }
+
+    #[test]
+    fn every_pet_editor_has_bilingual_actions_and_centered_sliders() {
+        let schema: toml::Value = toml::from_str(include_str!("../../schema.toml")).unwrap();
+        assert_eq!(schema["save_button"].as_str(), Some("show"));
+        let pets = schema["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"].as_str() == Some("pets"))
+            .unwrap();
+        let lists: Vec<_> = pets["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|field| field["widget"].as_str() == Some("record_list"))
+            .collect();
+        assert_eq!(lists.len(), 3);
+        for list in lists {
+            assert_eq!(list["on_add"].as_str(), Some("initialize_personality"));
+            assert_eq!(list["on_change"].as_str(), Some("pet_preview"));
+            assert_eq!(list["record_id_key"].as_str(), Some("id"));
+            let actions = list["record_actions"].as_array().unwrap();
+            assert_eq!(actions.len(), 2);
+            for (action, callback) in actions
+                .iter()
+                .zip(["randomize_personality", "restore_personality"])
+            {
+                assert_eq!(action["callback"].as_str(), Some(callback));
+                for lang in ["en", "ja"] {
+                    assert!(!action["label"][lang].as_str().unwrap().is_empty());
+                    assert!(list["hint"][lang].as_str().unwrap().contains('0'));
+                }
+            }
+            let items = list["item_fields"].as_array().unwrap();
+            for key in generation::FIELDS {
+                let item = items
+                    .iter()
+                    .find(|item| item["key"].as_str() == Some(key))
+                    .unwrap();
+                assert_eq!(item["widget"].as_str(), Some("slider"));
+                for (attr, n) in [("min", -20), ("max", 20), ("step", 1), ("initial", 0)] {
+                    assert_eq!(item[attr].as_integer(), Some(n));
+                }
+                assert_eq!(item["reset"].as_bool(), Some(true));
+                for lang in ["en", "ja"] {
+                    assert!(!item["label"][lang].as_str().unwrap().is_empty());
+                    assert!(!item["hint"][lang].as_str().unwrap().is_empty());
+                }
+            }
+        }
+    }
 }
