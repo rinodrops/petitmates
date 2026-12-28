@@ -10,3 +10,10 @@ restlessness = 0.70   # restless explorer; frequently moves between windows
 curiosity    = 0.75   # highly curious; often peeks over edges
 sleepiness   = 0.30   # alert and active; rarely sleeps for long
 agility      = 0.60   # slightly faster than average
+
+# Vivarium species defaults. Override individual fields in a user behavior file.
+[vivarium_personality]
+activity = 0.65
+curiosity = 0.75
+boldness = 0.30
+agility = 0.60

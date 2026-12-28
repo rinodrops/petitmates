@@ -1796,6 +1796,7 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
         if ch.affiliation == Affiliation::Vivarium
             && v.residents.captured() != Some(ch.resident_id())
         {
+            ch.resident.effects = ch.behavior_engine.vivarium_effects();
             ch.resident.tick(
                 ch.species,
                 &cage,
@@ -2343,7 +2344,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
     let behavior_engine = {
         let behavior_data = crate::anim_trigger::load(char_name);
         let watch_path = char_dir_for(char_name).map(|d| d.join("behavior.toml"));
-        let engine = crate::anim_trigger::BehaviorEngine::new(behavior_data, &assets.animations);
+        let engine = crate::anim_trigger::BehaviorEngine::new(char_name, behavior_data, &assets.animations);
         if let Some(p) = watch_path { engine.with_personality_path(p) } else { engine }
     };
     let speech_engine = crate::speech::SpeechEngine::new(crate::speech::load(char_name));
@@ -3675,7 +3676,7 @@ fn tick() {
             // reused (a cheap stack copy — `Config` holds no heap data).
             if full_refresh {
                 let params_changed = ch.config.lock().unwrap().reload_if_changed();
-                let pers_changed = ch.behavior_engine.reload_personality_if_changed();
+                let pers_changed = ch.behavior_engine.reload_personality_if_changed(ch.species);
                 if params_changed || pers_changed {
                     ch.effective_config =
                         compute_effective_config(&ch.config, &ch.behavior_engine);
