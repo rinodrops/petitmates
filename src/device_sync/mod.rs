@@ -4,12 +4,14 @@ mod desktop;
 mod exchange;
 mod format;
 mod local;
+mod profile_traits;
 mod profiles;
 mod reconcile;
 mod settings;
 #[cfg(test)]
 mod tests;
 pub(crate) use desktop::Desktop;
+pub(crate) use reconcile::profile_bindings;
 
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]

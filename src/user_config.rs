@@ -216,6 +216,8 @@ pub struct PetProfile {
     pub hue: Option<f64>,
     pub shell_hue: Option<f64>,
     pub skin_hue: Option<f64>,
+    #[serde(flatten)]
+    offsets: crate::pet_traits::Offsets,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
@@ -233,6 +235,7 @@ pub struct Spawn {
     pub profile_id: Option<String>,
     pub name: Option<String>,
     pub coat: Option<crate::coat::Coat>,
+    pub(crate) individual: crate::vivarium::personality::Traits,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default)]
@@ -251,14 +254,18 @@ pub struct UserConfig {
 }
 
 impl PetsConfig {
-    /// Use the same legacy IDs as Settings and reserve every explicit ID before allocating one.
-    fn repair_ids(&mut self) -> Vec<(&'static str, usize, String)> {
-        let mut repairs = Vec::new();
-        for (species, profiles) in [
+    fn species_mut(&mut self) -> [(&'static str, &mut Vec<PetProfile>); 3] {
+        [
             ("bearded_dragon", &mut self.bearded_dragon),
             ("pond_turtle", &mut self.pond_turtle),
             ("leopard_gecko", &mut self.leopard_gecko),
-        ] {
+        ]
+    }
+
+    /// Use the same legacy IDs as Settings and reserve every explicit ID before allocating one.
+    fn repair_ids(&mut self) -> Vec<(&'static str, usize, String)> {
+        let mut repairs = Vec::new();
+        for (species, profiles) in self.species_mut() {
             let mut reserved: std::collections::HashSet<_> = profiles.iter().map(|p| p.id.clone()).collect();
             let mut seen = std::collections::HashSet::new();
             for (index, profile) in profiles.iter_mut().enumerate() {
@@ -349,6 +356,7 @@ impl UserConfig {
                     species,
                     profile_id: Some(id),
                     name: Some(profile.name.clone()),
+                    individual: profile.offsets.traits(),
                     coat,
                 })
             })
@@ -367,7 +375,8 @@ fn random_spawn(species: &'static str, rng: &mut impl rand::Rng) -> Spawn {
         }),
         _ => None,
     };
-    Spawn { species, profile_id: None, name: None, coat }
+    let individual = crate::pet_traits::Offsets::anonymous(rng);
+    Spawn { species, profile_id: None, name: None, coat, individual }
 }
 
 // ---- Path resolution ----
@@ -564,12 +573,8 @@ pub fn load() -> UserConfig {
 
     match toml::from_str::<UserConfig>(&text) {
         Ok(mut cfg) => {
-            let repairs = cfg.pets.repair_ids();
-            if !repairs.is_empty() {
-                let result = persist_profile_ids(&path, &text, repairs);
-                if let Err(e) = result {
-                    eprintln!("Cannot save repaired pet profile IDs: {e}");
-                }
+            if let Err(e) = migrate_profiles(&mut cfg, &path, &text) {
+                eprintln!("[user_config] Cannot migrate pet profiles: {e}");
             }
             apply_legacy_mode(&mut cfg, &text);
             cfg.vivarium.clamp();
@@ -583,10 +588,29 @@ pub fn load() -> UserConfig {
     }
 }
 
-fn persist_profile_ids(path: &std::path::Path, text: &str, repairs: Vec<(&str, usize, String)>) -> std::io::Result<()> {
+/// Commit repaired IDs and their missing adjustments together, preserving unrelated edits.
+fn migrate_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::Result<()> {
+    let repairs = cfg.pets.repair_ids();
+    let needs_traits = |p: &PetProfile| !p.name.trim().is_empty() && !p.offsets.complete();
+    if repairs.is_empty()
+        && !cfg.pets.species_mut().into_iter().any(|(_, rows)| rows.iter().any(needs_traits))
+    {
+        return Ok(());
+    }
+    let root = path.parent().ok_or_else(|| std::io::Error::other("Missing profile directory"))?;
+    let bindings = crate::device_sync::profile_bindings(root, &cfg.sync.folder)?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(std::io::Error::other)?;
     for (species, index, id) in repairs {
         doc["pets"][species][index]["id"] = toml_edit::value(id);
+    }
+    for (species, profiles) in cfg.pets.species_mut() {
+        for (index, profile) in profiles.iter_mut().enumerate() {
+            if !needs_traits(profile) {
+                continue;
+            }
+            let defaults = bindings.defaults(species, &profile.id);
+            profile.offsets.initialize(defaults, &mut doc["pets"][species][index]);
+        }
     }
     // Settings may have already migrated or edited the file since this read.
     crate::storage::replace(path, text.as_bytes(), doc.to_string().as_bytes())
@@ -878,6 +902,9 @@ fn escape_applescript_string(s: &str) -> String {
 }
 
 #[cfg(test)]
+mod personality_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -910,11 +937,10 @@ bearded_dragon = 5
 bearded_dragon = [{name="A"}, {name="B", id="legacy-0"}, {name="C", id="legacy-0"}]
 "#;
         let mut cfg: UserConfig = toml::from_str(text).unwrap();
-        let repairs = cfg.pets.repair_ids();
-        assert_eq!(repairs.len(), 2);
+        assert_eq!(cfg.pets.clone().repair_ids().len(), 2);
         let path = std::env::temp_dir().join(format!("pm-profile-{}.toml", rand::random::<u64>()));
         std::fs::write(&path, text).unwrap();
-        persist_profile_ids(&path, text, repairs).unwrap();
+        migrate_profiles(&mut cfg, &path, text).unwrap();
         let mut cfg: UserConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         std::fs::remove_file(path).unwrap();
         assert!(cfg.pets.repair_ids().is_empty());

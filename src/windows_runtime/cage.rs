@@ -804,6 +804,7 @@ impl Cage {
                 continue;
             };
             if self.editor.is_none() && self.residents.captured() != Some(ch.hwnd as usize) {
+                occ.behavior.effects = ch.behavior_engine.vivarium_effects();
                 occ.behavior.tick(
                     ch.species,
                     &cage,

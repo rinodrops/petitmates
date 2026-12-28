@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 use uuid::Uuid;
 
+mod traits;
+
 pub(super) fn fixture(root: &Path, active: u64) {
     let dir = root.join("vivarium/cages");
     fs::create_dir_all(&dir).unwrap();
@@ -213,6 +215,9 @@ fn native_round_trip() {
             )
             .unwrap();
             fs::write(&user,"[characters]\npond_turtle=2\n[pets]\npond_turtle=[{id='local-a',name='Sora',shell_color='olive_brown',skin_color='gold_brown'},{id='local-b',name='Sora',shell_color='olive_brown'}]\n").unwrap();
+            let generated = crate::pet_traits::initial_offsets("pond_turtle", "local-a");
+            traits::edit(&root, 0, generated);
+            traits::edit(&root, 1, [20, -20, 4, -5]);
             connect(&mut e, &root, &folder);
         }
         "receive" => {
@@ -293,8 +298,21 @@ fn native_round_trip() {
             let text = fs::read_to_string(&user).unwrap();
             assert!(!text.contains("local-a"));
             assert_eq!(text.matches("Sora").count(), 2);
-            fs::write(user, text.replacen("olive_brown", "chestnut", 1)).unwrap();
-            run(&mut e, &root, &folder, json!({}));
+            let rows = traits::pets(&root);
+            let generated = crate::pet_traits::initial_offsets("pond_turtle", "local-a");
+            assert_eq!(traits::axes(&rows[0]), generated);
+            assert_eq!(traits::axes(&rows[1]), [20, -20, 4, -5]);
+            fs::write(&user, text.replacen("olive_brown", "chestnut", 1)).unwrap();
+            traits::edit(&root, 0, [-17, 20, -3, 5]);
+            traits::edit(&root, 1, [0; 4]);
+            let mut doc: toml::Value = toml::from_str(&fs::read_to_string(&user).unwrap()).unwrap();
+            doc["pets"]["pond_turtle"].as_array_mut().unwrap().swap(0, 1);
+            fs::write(&user, toml::to_string(&doc).unwrap()).unwrap();
+            let updated = run(&mut e, &root, &folder, json!({}));
+            assert_eq!(updated.view["pending"], json!([]));
+            let reordered = traits::pets(&root);
+            assert_eq!(reordered[0]["id"], rows[1]["id"]);
+            assert_eq!(reordered[1]["id"], rows[0]["id"]);
             assert_eq!(
                 fs::read_to_string(root.join("startup-pets.json")).unwrap(),
                 "local-2"
@@ -303,15 +321,18 @@ fn native_round_trip() {
         "verify" => {
             let v = run(&mut e, &root, &folder, json!({})).view;
             assert_eq!(v["pending"], json!([]));
+            let rows = traits::pets(&root);
+            assert_eq!(traits::axes(&rows[0]), [0; 4]);
+            assert_eq!(traits::axes(&rows[1]), [-17, 20, -3, 5]);
             let cfg: crate::user_config::UserConfig =
                 toml::from_str(&fs::read_to_string(user).unwrap()).unwrap();
             let p = &cfg.pets.pond_turtle;
             assert_eq!(p.len(), 2);
-            assert_eq!(p[0].id, "local-a");
-            assert_eq!(p[1].id, "local-b");
-            assert_eq!(p[0].shell_color.as_deref(), Some("chestnut"));
-            assert_eq!(p[0].skin_color.as_deref(), Some("gold_brown"));
-            assert_eq!(p[1].shell_color.as_deref(), Some("olive_brown"));
+            assert_eq!(p[0].id, "local-b");
+            assert_eq!(p[1].id, "local-a");
+            assert_eq!(p[1].shell_color.as_deref(), Some("chestnut"));
+            assert_eq!(p[1].skin_color.as_deref(), Some("gold_brown"));
+            assert_eq!(p[0].shell_color.as_deref(), Some("olive_brown"));
             assert_eq!(
                 fs::read_to_string(root.join("startup-pets.json")).unwrap(),
                 "local-1"
@@ -650,6 +671,7 @@ fn syncing_with_settings_open_preserves_edits_and_receives_cages() {
             .replace("green", "amber"),
     )
     .unwrap();
+    traits::edit(&mac, 0, [19, 0, -20, 11]);
     let cage = Path::new("vivarium/cages/2.toml");
     fs::write(
         mac.join(cage),
@@ -695,6 +717,7 @@ fn syncing_with_settings_open_preserves_edits_and_receives_cages() {
         settings["pets"]["pond_turtle"][0]["shell_color"].as_str(),
         Some("amber")
     );
+    assert_eq!(traits::axes(&traits::pets(&win)[0]), [19, 0, -20, 11]);
     fs::remove_dir_all(dir).unwrap();
 }
 

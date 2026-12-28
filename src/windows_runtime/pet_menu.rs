@@ -159,9 +159,7 @@ pub(super) fn command(app: &mut AppState, choice: usize, glass: bool) {
                 ),
                 _ => (app.lg_assets.clone(), app.lg_config.clone()),
             };
-            let mut ch = unsafe { spawn_char_hwnd(&windows_wm::screen_info(), assets, config, species) };
-            ch.pet_name = spawn.name;
-            ch.pet_profile = spawn.profile_id.map(|id| (species, id));
+            let mut ch = unsafe { spawn_char_hwnd(&windows_wm::screen_info(), assets, config, spawn) };
             if let Some(point) = place {
                 cage::house_pet(&mut ch, point);
                 if let Some(c) = app.cage.as_mut().filter(|c| !c.visible()) {
