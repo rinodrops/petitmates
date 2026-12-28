@@ -1,14 +1,9 @@
 //! Profile adjustments in hundredths. Missing axes are distinct from explicit zeros.
 use crate::vivarium::personality::Traits;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-pub(crate) const FIELDS: [&str; 4] = [
-    "activity_offset",
-    "curiosity_offset",
-    "boldness_offset",
-    "agility_offset",
-];
+mod generation;
+pub(crate) use generation::{FIELDS, initial_offsets};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Offsets {
@@ -35,22 +30,6 @@ pub(crate) fn valid_offset(n: f64) -> Option<i8> {
     ((-20.0..=20.0).contains(&n) && n.fract() == 0.0).then_some(n as i8)
 }
 
-fn sample(byte: u8) -> i8 {
-    // Two independent uniform draws from 0 through 15 produce a triangular distribution.
-    (byte >> 4) as i8 - (byte & 15) as i8
-}
-
-// Keep this mapping stable across launches, platforms and partial migrations.
-pub(crate) fn initial_offsets(species: &str, id: &str) -> [i8; 4] {
-    let bytes = Sha256::new()
-        .chain_update(b"petitmates/traits/v1\0")
-        .chain_update(species)
-        .chain_update(b"\0")
-        .chain_update(id)
-        .finalize();
-    std::array::from_fn(|axis| sample(bytes[axis]))
-}
-
 impl Offsets {
     pub fn complete(self) -> bool {
         self.activity_offset.is_some()
@@ -60,7 +39,7 @@ impl Offsets {
     }
 
     pub fn anonymous(rng: &mut impl rand::Rng) -> Traits {
-        let [activity, curiosity, boldness, agility] = rng.random::<[u8; 4]>().map(sample);
+        let [activity, curiosity, boldness, agility] = generation::random_offsets(rng);
         Self {
             activity_offset: Some(activity),
             curiosity_offset: Some(curiosity),
@@ -101,17 +80,6 @@ impl Offsets {
 mod tests {
     use super::*;
     use rand::{SeedableRng, rngs::SmallRng};
-
-    #[test]
-    fn each_axis_has_an_exact_centered_triangular_distribution() {
-        let mut counts = [0; 31];
-        for byte in 0..=u8::MAX {
-            counts[(sample(byte) + 15) as usize] += 1;
-        }
-        for (index, count) in counts.into_iter().enumerate() {
-            assert_eq!(count, 16 - index.abs_diff(15));
-        }
-    }
 
     #[test]
     fn named_and_anonymous_populations_stay_centered_and_within_bounds() {

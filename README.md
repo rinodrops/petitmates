@@ -119,7 +119,7 @@ Use **Check for Updates…** to check manually. **Automatically Check for Update
 
 ### Menu Bar / System Tray
 
-- **Settings…** — Edit display, characters, individual pets, speech, and weather. Most saved changes restart Petit Mates when Settings closes. Changing only Vivarium Zoom keeps all current pets in place. On Windows, choose **OK** to save and close.
+- **Settings…** — Edit display, characters, individual pets, speech, and weather. Most saved changes restart Petit Mates when Settings closes. Changing only Vivarium Zoom keeps all current pets in place. On both macOS and Windows, **OK** saves and closes the window. **Apply** saves all tabs and keeps the window open. **Cancel** discards changes since the last save.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
 - **Pets** — Add a pet to Free Roam or move pets together.
 - **Vivarium** — Show or hide the vivarium, choose a display for Wallpaper Mode, or open the Vivarium Library.
@@ -216,7 +216,9 @@ In **Settings → Sync**, enable sync and choose a dedicated local folder on eac
 
 **Settings → Sync** shows the connection, last successful sync, pending items, and conflicts. **Sync now** uses the saved connection. Incoming changes to pet profiles wait until Settings closes so your edits are preserved.
 
-Saved vivariums, layouts, named profiles, colors, and list order travel between devices. Each device keeps its selected vivarium, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current vivarium after its residents’ footholds have been checked. Switch to another vivarium before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
+Update both devices before syncing personalities. Version 2.1.0 holds profiles with personality adjustments as pending. Renaming or recoloring the same pet on that version can cause a conflict.
+
+Saved vivariums, layouts, named profiles, colors, personality adjustments, and list order travel between devices. Each device keeps its selected vivarium, display settings, startup counts, and residents. A received profile is available in Settings and is used on the next launch. Use **Sync Status…** to review concurrent versions or apply an update to the current vivarium after its residents’ footholds have been checked. Switch to another vivarium before accepting deletion of the current one. You can disable sync in Settings and continue using your local library.
 
 ### Moving pets on Windows 11
 
@@ -230,6 +232,15 @@ For a bearded dragon, choose **White Sand** for an ivory coat with sand markings
 
 Choose **Original** to restore the artwork, or open **Custom…** to edit hue, saturation, and value and watch the preview. Pond turtles have separate shell and skin colors.
 
+#### Personality
+
+Expand a pet's row in **Settings → Pets**. A new profile gets its own personality once. Values near the center are more common. The center (0) is the species default, even for a species that is naturally active or cautious.
+
+- **Activity**, **Curiosity**, and **Agility** influence how often the pet moves, where it explores, and how quickly it moves in both Vivarium and Free Roam.
+- **Boldness** affects Vivarium only. It influences how long a pet stays out of its shelter. Sleepiness in Free Roam follows the species setting.
+
+Use **↺** to reset one slider, **Randomize** to generate a new combination, or **Restore species defaults** to set all four sliders to 0. These controls affect only the expanded pet. Saving keeps those choices across renames, reordering, and restarts, even when two pets have the same name. Anonymous pets get a personality when they appear and keep it while moving between Vivarium and Free Roam. Removing an anonymous pet discards that personality.
+
 ## Customization
 
 ### User settings (`user.toml`)
@@ -239,7 +250,7 @@ Open **Settings…** from the menu bar / system tray. The settings window edits 
 - macOS: `~/Library/Application Support/PetitMates/user.toml`
 - Windows: `%LOCALAPPDATA%\PetitMates\user.toml`
 
-You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. **Close the settings window to restart Petit Mates** — settings load on the next launch.
+You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. Choose **OK** to save your settings and close the window.
 
 The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Adding a pet from **Pets** or choosing **Remove This Character…** leaves startup counts unchanged.
 
@@ -247,7 +258,7 @@ If you edit `user.toml` in a text editor (Option/Alt + menu), restart the app yo
 
 ### Character behavior (`behavior.toml`)
 
-Character behavior is controlled by the `[personality]` section in each character's `behavior.toml` (included in the app bundle). Speed, activity level, curiosity, and sleep patterns are all derived from four values in `[0.0, 1.0]`.
+Each species has separate defaults for Free Roam (`[personality]`) and Vivarium (`[vivarium_personality]`) in its bundled `behavior.toml`. Each slider step adjusts the corresponding default by 0.01. Individual adjustments are saved with the pet, while species overrides stay on the device.
 
 To give bearded dragons a drop reaction on Windows, open or create `%LOCALAPPDATA%\PetitMates\bearded_dragon\behavior.toml` and add the following entry. Create the `bearded_dragon` folder if needed.
 
