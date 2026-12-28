@@ -3,6 +3,13 @@ use crate::vivarium::personality::Traits;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub(crate) const FIELDS: [&str; 4] = [
+    "activity_offset",
+    "curiosity_offset",
+    "boldness_offset",
+    "agility_offset",
+];
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Offsets {
     #[serde(default, deserialize_with = "read_offset")]
@@ -21,9 +28,11 @@ fn read_offset<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i8>, D::
     let number = value
         .as_float()
         .or_else(|| value.as_integer().map(|i| i as f64));
-    Ok(number
-        .filter(|n| (-20.0..=20.0).contains(n) && n.fract() == 0.0)
-        .map(|n| n as i8))
+    Ok(number.and_then(valid_offset))
+}
+
+pub(crate) fn valid_offset(n: f64) -> Option<i8> {
+    ((-20.0..=20.0).contains(&n) && n.fract() == 0.0).then_some(n as i8)
 }
 
 fn sample(byte: u8) -> i8 {
@@ -32,7 +41,7 @@ fn sample(byte: u8) -> i8 {
 }
 
 // Keep this mapping stable across launches, platforms and partial migrations.
-fn initial_offsets(species: &str, id: &str) -> [i8; 4] {
+pub(crate) fn initial_offsets(species: &str, id: &str) -> [i8; 4] {
     let bytes = Sha256::new()
         .chain_update(b"petitmates/traits/v1\0")
         .chain_update(species)
@@ -62,16 +71,14 @@ impl Offsets {
     }
 
     /// Derive the same missing axes on retry, even if only some were saved.
-    pub fn initialize(&mut self, species: &str, id: &str, row: &mut toml_edit::Item) {
-        for ((key, offset), value) in [
-            ("activity_offset", &mut self.activity_offset),
-            ("curiosity_offset", &mut self.curiosity_offset),
-            ("boldness_offset", &mut self.boldness_offset),
-            ("agility_offset", &mut self.agility_offset),
-        ]
-        .into_iter()
-        .zip(initial_offsets(species, id))
-        {
+    pub fn initialize(&mut self, defaults: [i8; 4], row: &mut toml_edit::Item) {
+        let slots = [
+            &mut self.activity_offset,
+            &mut self.curiosity_offset,
+            &mut self.boldness_offset,
+            &mut self.agility_offset,
+        ];
+        for ((key, offset), value) in FIELDS.into_iter().zip(slots).zip(defaults) {
             if offset.is_none() {
                 *offset = Some(value);
                 row[key] = toml_edit::value(i64::from(value));

@@ -155,5 +155,29 @@ fn paired_profiles_use_the_cached_shared_identity_while_offline() {
     let a = load("local-mac");
     assert_eq!(a, load("local-windows"));
     assert_eq!(a, load(&shared.to_string()));
+
+    // The last synced values take priority over generated ones, even offline.
+    let key = format!("pond_turtle/{shared}");
+    let state = serde_json::json!({
+        "bindings": { (key.clone()): "local-mac" },
+        "offsets": { (key): [20, -18, 0, 11] },
+        "base": {}, "seen": {}, "last": 0
+    });
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    fs::write(
+        &path,
+        old.replace("name='Kai'", "name='Kai', agility_offset=0"),
+    )
+    .unwrap();
+    let cached = migrate(&path).next_spawn("pond_turtle", &[]).individual;
+    assert_eq!(
+        cached,
+        Traits {
+            activity: 0.20,
+            curiosity: -0.18,
+            boldness: 0.,
+            agility: 0.
+        }
+    );
     fs::remove_dir_all(root).unwrap();
 }

@@ -608,11 +608,8 @@ fn migrate_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::R
             if !needs_traits(profile) {
                 continue;
             }
-            let id = bindings.iter().find_map(|(key, local)| {
-                let (kind, shared) = key.split_once('/')?;
-                (kind == species && local == &profile.id).then_some(shared)
-            }).unwrap_or(&profile.id);
-            profile.offsets.initialize(species, id, &mut doc["pets"][species][index]);
+            let defaults = bindings.defaults(species, &profile.id);
+            profile.offsets.initialize(defaults, &mut doc["pets"][species][index]);
         }
     }
     // Settings may have already migrated or edited the file since this read.

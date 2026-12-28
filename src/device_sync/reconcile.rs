@@ -3,7 +3,7 @@ use super::{
     exchange::{self, Journal},
     format::{History, Revision, invalid},
     local::{Bindings, Files},
-    profiles,
+    profile_traits, profiles,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,17 +23,45 @@ struct State {
     seen: BTreeMap<Uuid, String>,
     #[serde(default)]
     orders: BTreeMap<String, Value>,
+    // Recover missing local axes even before the shared folder becomes available.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    offsets: BTreeMap<String, [i8; 4]>,
     last: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct ProfileBindings {
+    bindings: Bindings,
+    offsets: BTreeMap<String, [i8; 4]>,
+}
+
+impl ProfileBindings {
+    pub fn defaults(&self, species: &str, local: &str) -> [i8; 4] {
+        let paired = self.bindings.iter().find_map(|(key, id)| {
+            let (kind, shared) = key.split_once('/')?;
+            (kind == species && local == id).then_some((key, shared))
+        });
+        if let Some((key, shared)) = paired {
+            if let Some(&saved) = self.offsets.get(key)
+                && saved.iter().all(|n| (-20..=20).contains(n))
+            {
+                return saved;
+            }
+            return crate::pet_traits::initial_offsets(species, shared);
+        }
+        crate::pet_traits::initial_offsets(species, local)
+    }
 }
 
 /// Use the local pairing cache even when the shared folder is offline.
 /// Leave the original user.toml intact while a journal may still need to replay it.
-pub(crate) fn profile_bindings(root: &Path, folder: &Path) -> io::Result<Bindings> {
+pub(crate) fn profile_bindings(root: &Path, folder: &Path) -> io::Result<ProfileBindings> {
     if folder.as_os_str().is_empty() {
-        return Ok(Bindings::new());
+        return Ok(ProfileBindings::default());
     }
     let path = exchange::checked(root, Path::new("device-sync/connections.json"))?;
-    let links: BTreeMap<PathBuf, Uuid> = exchange::optional(&path, LOCAL_LIMIT)?.unwrap_or_default();
+    let links: BTreeMap<PathBuf, Uuid> =
+        exchange::optional(&path, LOCAL_LIMIT)?.unwrap_or_default();
     let library = links.get(folder);
     // The pairing scan stores canonical Windows paths, including the verbatim prefix.
     #[cfg(windows)]
@@ -46,7 +74,7 @@ pub(crate) fn profile_bindings(root: &Path, folder: &Path) -> io::Result<Binding
         links.get(Path::new(&key))
     });
     let Some(&lib) = library else {
-        return Ok(Bindings::new());
+        return Ok(ProfileBindings::default());
     };
     let dir = exchange::state_dir(lib);
     if exchange::checked(root, &dir.join("pending.json"))?.try_exists()? {
@@ -54,7 +82,10 @@ pub(crate) fn profile_bindings(root: &Path, folder: &Path) -> io::Result<Binding
     }
     let path = exchange::checked(root, &dir.join("state.json"))?;
     let state: State = exchange::read(&path, LOCAL_LIMIT)?;
-    Ok(state.bindings)
+    Ok(ProfileBindings {
+        bindings: state.bindings,
+        offsets: state.offsets,
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -432,15 +463,40 @@ impl Engine {
             }
             let base = state.base.get(&key).copied();
             let mut tips = heads.get(&key).cloned().unwrap_or_default();
-            let remote = tips
-                .first()
-                .and_then(|id| graph.revisions[id].value.clone());
+            if let Some(id) = base
+                && graph.revisions.get(&id).is_none_or(|r| r.object != key)
+            {
+                return Err(invalid("Missing local base revision"));
+            }
+            let profile = profile_traits::is_profile(&key);
+            let mut versions = if profile {
+                match profile_traits::Versions::read(&graph, &key, base, &tips, local.as_ref()) {
+                    Ok(versions) => versions,
+                    Err(error) => {
+                        pending.push(json!({"kind":"unsupported","key":key,"name":label(&key,local.as_ref()),"reason":error.to_string()}));
+                        continue;
+                    }
+                }
+            } else {
+                profile_traits::Versions::default()
+            };
+            let remote = tips.first().and_then(|id| versions.value(&graph, id));
             let initial = base.is_none();
             let mut proposal = local.clone();
             let mut parents: BTreeSet<_> = base.into_iter().collect();
+            if profile && let Some(row) = proposal.as_mut() {
+                let prior = match base {
+                    Some(id) => versions.value(&graph, &id),
+                    None if tips.len() == 1 => remote,
+                    None => None,
+                };
+                profile_traits::complete(&key, row, prior);
+                if versions.adopt_local {
+                    parents = tips.clone();
+                }
+            }
             if initial && key.starts_with("order/") && tips.len() == 1 {
                 let mut joined = remote
-                    .as_ref()
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
@@ -456,21 +512,16 @@ impl Engine {
                 }
                 proposal = Some(json!(joined));
                 parents = tips.clone();
-            } else if initial && tips.len() == 1 && pristine(&key, remote.as_ref(), assets) {
+            } else if initial && tips.len() == 1 && pristine(&key, remote, assets) {
                 parents = tips.clone();
             }
             let publish = if let Some(observed) = state.orders.get(&key) {
                 Some(observed) != local.as_ref()
             } else if let Some(base) = base {
-                graph
-                    .revisions
-                    .get(&base)
-                    .ok_or_else(|| invalid("Missing local base revision"))?
-                    .value
-                    != local
+                versions.value(&graph, &base) != proposal.as_ref()
             } else {
                 proposal.is_some()
-                    && (tips.is_empty() || proposal != remote)
+                    && (tips.is_empty() || proposal.as_ref() != remote)
                     && !(tips.len() == 1 && pristine(&key, local.as_ref(), assets))
             };
             if publish {
@@ -489,7 +540,7 @@ impl Engine {
                 )?;
                 tips.retain(|id| !parents.contains(id));
                 tips.insert(id);
-                if proposal == local {
+                if profile || proposal == local {
                     state.base.insert(key.clone(), id);
                 }
             }
@@ -498,16 +549,30 @@ impl Engine {
             }
             let mut chosen = *tips.first().unwrap();
             if tips.len() > 1 {
+                versions.preserve_concurrent_offsets(&graph, &tips);
                 let same = tips
                     .iter()
-                    .all(|id| graph.revisions[id].value == graph.revisions[&chosen].value);
+                    .all(|id| versions.value(&graph, id) == versions.value(&graph, &chosen));
                 let combined = if !same && key.starts_with("order/") {
                     merge_membership_order(&graph, &tips)
                 } else {
                     None
                 };
                 if !same && combined.is_none() {
-                    let alternatives:Vec<_>=tips.iter().map(|id|json!({"id":id,"value":graph.revisions[id].value,"local":graph.revisions[id].value==local})).collect();
+                    let alternatives: Vec<_> = tips
+                        .iter()
+                        .map(|id| {
+                            let value = versions.value(&graph, id);
+                            let saved = if profile {
+                                proposal.as_ref()
+                            } else {
+                                local.as_ref()
+                            };
+                            let is_local =
+                                value == saved || (profile && !publish && base == Some(*id));
+                            json!({"id":id,"value":value,"local":is_local})
+                        })
+                        .collect();
                     if editing_profiles
                         || req.action != "resolve"
                         || req.key != key
@@ -520,7 +585,7 @@ impl Engine {
                     chosen = req.choice.unwrap();
                     if req.copies && !key.starts_with("order/") {
                         for id in tips.iter().filter(|id| **id != chosen) {
-                            if let Some(mut copy) = graph.revisions[id].value.clone() {
+                            if let Some(mut copy) = versions.value(&graph, id).cloned() {
                                 let new_key = format!(
                                     "{}/{}",
                                     key.split('/').next().unwrap(),
@@ -562,10 +627,10 @@ impl Engine {
                         }
                     }
                 }
-                let value = combined.or_else(|| graph.revisions[&chosen].value.clone());
+                let value = combined.or_else(|| versions.value(&graph, &chosen).cloned());
                 chosen = revision(lib, &key, tips.clone(), value, &mut out, &mut graph)?;
             }
-            let v = graph.revisions[&chosen].value.as_ref();
+            let v = versions.value(&graph, &chosen);
             if local.as_ref() != v {
                 if editing_profiles {
                     pending.push(json!({"kind":"settings","key":key,"name":label(&key,v.or(local.as_ref()))}));
@@ -627,6 +692,18 @@ impl Engine {
         // Compare future edits to the actual local order after this import.
         let mut applied = cages::snapshot(root, &mut files, &mut state.bindings)?;
         profiles::snapshot(root, &mut files, &mut state.bindings, &mut applied.records)?;
+        state.offsets = applied
+            .records
+            .iter()
+            .filter_map(|(key, value)| {
+                if !profile_traits::is_profile(key) {
+                    return None;
+                }
+                let saved =
+                    profile_traits::offsets(value).or_else(|| state.offsets.get(key).copied())?;
+                Some((key.clone(), saved))
+            })
+            .collect();
         state.orders = applied
             .records
             .into_iter()

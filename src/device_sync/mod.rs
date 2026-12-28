@@ -4,6 +4,7 @@ mod desktop;
 mod exchange;
 mod format;
 mod local;
+mod profile_traits;
 mod profiles;
 mod reconcile;
 mod settings;
