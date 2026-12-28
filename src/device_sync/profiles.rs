@@ -2,6 +2,7 @@ use super::{
     format::{Records, SPECIES, invalid},
     local::{Bindings, Files, bind, order},
 };
+use crate::pet_traits::{FIELDS as OFFSETS, valid_offset};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io, path::Path};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
@@ -50,12 +51,15 @@ pub(super) fn validate(v: &Value) -> io::Result<()> {
         .as_str()
         .is_none_or(|n| n.trim().is_empty() || n.chars().count() > 256)
         || obj.iter().any(|(k, v)| {
-            !FIELDS.contains(&k.as_str())
-                || if k.ends_with("hue") {
-                    v.as_f64().is_none_or(|h| !h.is_finite())
-                } else {
-                    v.as_str().is_none_or(|s| s.len() > 1024)
-                }
+            if OFFSETS.contains(&k.as_str()) {
+                v.as_i64().and_then(|n| valid_offset(n as f64)).is_none()
+            } else if !FIELDS.contains(&k.as_str()) {
+                true
+            } else if k.ends_with("hue") {
+                v.as_f64().is_none_or(|h| !h.is_finite())
+            } else {
+                v.as_str().is_none_or(|s| s.len() > 1024)
+            }
         })
     {
         return Err(invalid("Unsupported profile field or value"));
@@ -96,6 +100,17 @@ pub(super) fn snapshot(
                                 .ok_or_else(|| invalid("Invalid profile text"))?
                         )
                     };
+                }
+            }
+            // Keep missing axes absent until the final shared identity is known.
+            for field in OFFSETS {
+                if let Some(item) = row.get(field)
+                    && let Some(n) = item
+                        .as_float()
+                        .or_else(|| item.as_integer().map(|i| i as f64))
+                    && let Some(offset) = valid_offset(n)
+                {
+                    value[field] = json!(offset);
                 }
             }
             validate(&value)?;
@@ -167,6 +182,11 @@ pub(super) fn apply(
                 }
                 Some(v) if k.ends_with("hue") => row[k] = toml_edit::value(v.as_f64().unwrap()),
                 Some(v) => row[k] = toml_edit::value(v.as_str().unwrap()),
+            }
+        }
+        for field in OFFSETS {
+            if let Some(offset) = v[field].as_i64() {
+                row[field] = toml_edit::value(offset);
             }
         }
         if let Some(i) = index {
