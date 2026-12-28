@@ -639,7 +639,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         let exe_dir = std::env::current_exe().ok()
             .and_then(|e| e.parent().map(|p| p.to_path_buf()));
         let watch_path = exe_dir.map(|d| d.join(format!("{char_name}_behavior.toml")));
-        let engine = crate::anim_trigger::BehaviorEngine::new(behavior_data, &assets.animations);
+        let engine = crate::anim_trigger::BehaviorEngine::new(char_name, behavior_data, &assets.animations);
         if let Some(p) = watch_path { engine.with_personality_path(p) } else { engine }
     };
     let speech_engine = crate::speech::SpeechEngine::new(crate::speech::load(char_name));
@@ -1145,7 +1145,8 @@ fn tick_all() {
             // reused (a cheap stack copy — `Config` holds no heap data).
             if full_refresh {
                 let params_changed = app.chars[i].config.lock().unwrap().reload_if_changed();
-                let pers_changed = app.chars[i].behavior_engine.reload_personality_if_changed();
+                let ch = &mut app.chars[i];
+                let pers_changed = ch.behavior_engine.reload_personality_if_changed(ch.species);
                 if params_changed || pers_changed {
                     app.chars[i].effective_config =
                         compute_effective_config(&app.chars[i].config, &app.chars[i].behavior_engine);

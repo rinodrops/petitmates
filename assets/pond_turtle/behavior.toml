@@ -20,3 +20,10 @@ agility      = 0.35   # slow and deliberate
 # interval_min = 90.0
 # interval_max = 400.0
 # states       = ["SitIdle", "LieIdle", "StandIdle", "CornerRest"]
+
+# Vivarium species defaults. Override individual fields in a user behavior file.
+[vivarium_personality]
+activity = 0.30
+curiosity = 0.35
+boldness = 0.40
+agility = 0.35
