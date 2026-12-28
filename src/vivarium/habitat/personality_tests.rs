@@ -22,6 +22,7 @@ fn trace() -> String {
             species,
             crate::anim_trigger::builtins(species),
             &Default::default(),
+            Default::default(),
         );
         resident.effects = engine.vivarium_effects();
         assert_eq!(resident.effects, Default::default());
