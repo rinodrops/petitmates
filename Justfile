@@ -266,12 +266,41 @@ _icns icns_out:
         mkdir -p "$icon/Assets"
         cp assets/darwin/icon.json "$icon/icon.json"
         cp assets/appicon.png "$icon/Assets/dragon.png"
-        xcrun actool --compile "$resources" --platform macosx --target-device mac \
-            --minimum-deployment-target "{{min_macos}}" --app-icon AppIcon \
-            --output-partial-info-plist "$ICONSET_WORK/icons.plist" "$icon"
-        test -s "$resources/Assets.car"
-        test -s "{{icns_out}}"
+        # Only retry the observed asset agent disconnect. Other errors need attention.
+        disconnect="'IBPlatformToolFailureException', reason: 'The tool closed the connection (AssetCatalogAgent-AssetRuntime)"
+        for attempt in 1 2 3; do
+            work="$ICONSET_WORK/attempt-$attempt"
+            mkdir -p "$work/output"
+            echo "Compiling the macOS icon (attempt $attempt/3)." >&2
+            status=0
+            xcrun actool --compile "$work/output" --platform macosx --target-device mac \
+                --minimum-deployment-target "{{min_macos}}" --app-icon AppIcon \
+                --output-partial-info-plist "$work/icons.plist" "$icon" \
+                >"$work/actool.log" 2>&1 || status=$?
+            cat "$work/actool.log" >&2
+            if (( status == 0 )); then
+                break
+            fi
+            if (( status != 255 || attempt == 3 )) || ! grep -Fq "$disconnect" "$work/actool.log"; then
+                echo "Icon compilation failed on attempt $attempt/3 (exit $status)." >&2
+                exit "$status"
+            fi
+            delay=2
+            if (( attempt == 2 )); then delay=5; fi
+            echo "AssetCatalogAgent disconnected. Retrying in $delay seconds." >&2
+            sleep "$delay"
+        done
+        # Never combine partial results with files from a previous build or attempt.
+        for file in Assets.car AppIcon.icns; do
+            if [[ ! -f "$work/output/$file" || ! -s "$work/output/$file" ]]; then
+                echo "Icon compilation failed on attempt $attempt/3 ($file is missing or empty)." >&2
+                exit 1
+            fi
+        done
+        cp "$work/output/Assets.car" "$resources/Assets.car"
+        cp "$work/output/AppIcon.icns" "{{icns_out}}"
         plutil -replace CFBundleIconName -string AppIcon "$resources/../Info.plist"
+        echo "Icon compilation succeeded on attempt $attempt/3." >&2
         exit 0
     fi
     # Older local toolchains only support a standalone ICNS.
