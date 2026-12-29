@@ -103,6 +103,7 @@ impl SavedCage {
             Habitat::Dry => (1, 90),
             Habitat::Pond => (2, 120),
             Habitat::Shelters => (3, 60),
+            Habitat::Branches => return false,
         };
         key == format!("cage/{}", preset(index))
             && self.name.is_none()
@@ -183,6 +184,7 @@ pub(super) fn apply(
         };
         let name = cage.name.unwrap_or_else(|| {
             let i = match cage.habitat {
+                Habitat::Branches => return ["Climbing branches", "樹上のすみか"][ja as usize].into(),
                 Habitat::Dry => 0,
                 Habitat::Pond => 1,
                 Habitat::Shelters => 2,

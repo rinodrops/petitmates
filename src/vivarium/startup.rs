@@ -40,6 +40,7 @@ impl History {
             }
         }
         match cfg.habitat {
+            habitat::Habitat::Branches => true,
             habitat::Habitat::Dry => species != "pond_turtle",
             habitat::Habitat::Shelters => species == "leopard_gecko",
             habitat::Habitat::Pond => {

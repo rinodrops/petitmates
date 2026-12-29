@@ -4,6 +4,8 @@ use super::CageLayout;
 use crate::behavior::Dir;
 use rand::{Rng, seq::IndexedRandom};
 
+mod climbing;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Habitat {
@@ -11,6 +13,7 @@ pub enum Habitat {
     Dry,
     Pond,
     Shelters,
+    Branches,
 }
 
 impl Habitat {
@@ -19,6 +22,19 @@ impl Habitat {
             Self::Dry => "dry.toml",
             Self::Pond => "pond.toml",
             Self::Shelters => "shelters.toml",
+            Self::Branches => "branches.toml",
+        }
+    }
+
+    pub fn starter(self, height_cm: u32) -> &'static str {
+        if self == Self::Branches && height_cm >= 60 {
+            concat!(
+                include_str!("../../assets/vivarium/branches.toml"),
+                "\n",
+                include_str!("../../assets/vivarium/canopy.toml")
+            )
+        } else {
+            self.builtin()
         }
     }
 
@@ -26,6 +42,7 @@ impl Habitat {
         match self {
             Self::Dry => include_str!("../../assets/vivarium/dry.toml"),
             Self::Pond => include_str!("../../assets/vivarium/pond.toml"),
+            Self::Branches => include_str!("../../assets/vivarium/branches.toml"),
             Self::Shelters => include_str!("../../assets/vivarium/shelters.toml"),
         }
     }
@@ -110,6 +127,8 @@ pub struct Resident {
     shelter_depth: f64,
     shelter_rise: f64,
     visited_shelters: Vec<usize>,
+    climb: Option<climbing::Trip>,
+    last_perch: Option<usize>,
 }
 
 impl Resident {
@@ -123,6 +142,9 @@ impl Resident {
         let y = cage.preview_water_floor.as_ref()
             .and_then(|ys| ys.get((x - cage.inner.x as f64) as usize))
             .map_or(y, |ground| y.min(*ground));
+        if let Some(foot) = self.climb.as_ref().and_then(|trip| trip.grip_foot(cage, x, y)) {
+            return foot;
+        }
         if self.walking || self.activity != Activity::Breathe {
             // The skyline follows the rear silhouette. Set the feet just inside
             // the painted top face of the sand, branch or bank.
@@ -138,6 +160,9 @@ impl Resident {
     }
 
     pub fn walking_angle(&self, cage: &CageLayout, x: f64) -> super::AngleId {
+        if let Some(trip) = &self.climb && let Some(angle) = trip.angle() {
+            return angle;
+        }
         if self.walking {
             if let (Some(left), Some(right)) = (
                 cage.occupancy.skyline_y(x - 20.0),
@@ -156,6 +181,9 @@ impl Resident {
     }
 
     pub fn sprite(&self, facing: Dir) -> crate::sprite_map::SpriteRef {
+        if let Some(trip) = &self.climb && let Some(sprite) = trip.sprite(facing, self.elapsed, self.warming) {
+            return sprite;
+        }
         let name = if self.walking {
             ["s-walk-0", "s-walk-1", "s-walk-2", "s-walk-1"][(self.elapsed * 5.0) as usize % 4]
         } else {
@@ -186,6 +214,13 @@ impl Resident {
         rng: &mut impl Rng,
     ) {
         self.elapsed += dt;
+        if self.daylight.is_none() && !cage.trails.perches.is_empty() {
+            self.resume_perch(cage, species, *x, *y, daylight);
+        }
+        if self.climb.is_some() {
+            self.advance_climb(species, cage, x, y, facing, dt, daylight);
+            return;
+        }
         // Let each pet finish its current step, doorway or breath at its own pace.
         if self.daylight.replace(daylight).is_some_and(|old| old != daylight)
             && self.activity != Activity::Breathe
@@ -261,6 +296,12 @@ impl Resident {
             } else {
                 landing
             };
+            if !cage.trails.perches.is_empty()
+                && self.try_climb(species, cage, *x, daylight, rng)
+            {
+                self.advance_climb(species, cage, x, y, facing, dt, daylight);
+                return;
+            }
             let mut goal = landing.unwrap_or_else(|| self.destination(species, cage, *x, None));
             if species == "bearded_dragon" && self.activity == Activity::Bask {
                 goal = self.choose_lamp(cage, *x, goal, rng);
@@ -317,7 +358,12 @@ impl Resident {
             }
         }
         if species == "bearded_dragon" {
-            let near_heat = daylight && cage.lamps.iter().any(|lamp| (*x - lamp.origin.0).abs() < 92.0);
+            let near_heat = daylight && if cage.trails.perches.is_empty() {
+                cage.lamps.iter().any(|lamp| (*x - lamp.origin.0).abs() < 92.0)
+            } else {
+                let ground = cage.occupancy.skyline_y(*x).unwrap_or(*y);
+                cage.trails.sun(cage, super::trails::Point(*x, ground))
+            };
             let rate = if near_heat {
                 0.065
             } else if self.walking {
@@ -472,6 +518,11 @@ impl Resident {
         });
         let score = |at: f64, floor: f64| {
             let depth = cage.depth_at(at, floor);
+            if activity == Activity::Bask && species == "bearded_dragon" && landing.is_none()
+                && !cage.trails.perches.is_empty() && !cage.trails.sun(cage, super::trails::Point(at, floor))
+            {
+                return f64::INFINITY;
+            }
             match activity {
                 Activity::Sleep => match landing {
                     Some(air) => (at - air).abs() + (BREATH_DEPTH + 8.0 - depth).max(0.0) * 3.0,
@@ -506,32 +557,17 @@ impl Resident {
                 Activity::Rest => -(floor - cage.waterline) + (at - x).abs() * 0.012,
             }
         };
-        let (margin, height) = clearance(species, cage.inner.w);
-        let lo = cage.inner.x as f64 + margin;
-        let hi = (cage.inner.x + cage.inner.w) as f64 - margin;
-        let start = x.clamp(lo, hi);
+        let (margin, _) = clearance(species, cage.inner.w);
+        let start = x.clamp(
+            cage.inner.x as f64 + margin,
+            (cage.inner.x + cage.inner.w) as f64 - margin,
+        );
         let Some(y) = cage.occupancy.skyline_y(start) else {
             return start;
         };
         let mut best = (start, score(start, y));
         for dir in [-1.0, 1.0] {
-            let mut at = start;
-            let mut last_y = y;
-            loop {
-                at += dir;
-                if at < lo || at > hi {
-                    break;
-                }
-                let Some(floor) = cage.occupancy.skyline_y(at) else {
-                    break;
-                };
-                if floor - (cage.inner.y as f64) < height || (floor - last_y).abs() > 12.0 {
-                    break;
-                }
-                if species != "pond_turtle" && cage.depth_at(at, floor) > 1.0 {
-                    break;
-                }
-                last_y = floor;
+            for (at, floor) in ground_steps(cage, species, start, dir) {
                 let cost = score(at, floor);
                 if cost < best.1 {
                     best = (at, cost);
@@ -540,6 +576,31 @@ impl Resident {
         }
         best.0
     }
+}
+
+/// Share step, water and body limits between regular walks and branch approaches.
+fn ground_steps<'a>(
+    cage: &'a CageLayout,
+    species: &str,
+    mut x: f64,
+    direction: f64,
+) -> impl Iterator<Item = (f64, f64)> + 'a {
+    let (margin, height) = clearance(species, cage.inner.w);
+    let lo = cage.inner.x as f64 + margin;
+    let hi = (cage.inner.x + cage.inner.w) as f64 - margin;
+    let aquatic = species == "pond_turtle";
+    let mut last = cage.occupancy.skyline_y(x);
+    std::iter::from_fn(move || {
+        x += direction;
+        if x < lo || x > hi { return None; }
+        let y = cage.occupancy.skyline_y(x)?;
+        if y < cage.inner.y as f64 + height || (y - last?).abs() > 12.
+            || (!aquatic && cage.depth_at(x, y) > 1.) {
+            return None;
+        }
+        last = Some(y);
+        Some((x, y))
+    })
 }
 
 /// Validate a shared habitat with the same connected-route search used by residents.

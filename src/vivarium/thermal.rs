@@ -96,8 +96,9 @@ fn tint(t: f64) -> [u8; 3] {
 // During an unsaved terrain edit sample the new silhouettes, never rebuild the walk.
 fn surface(cage: &CageLayout, parts: &PartCatalog, x: f64, changed: bool) -> f64 {
     let bottom = (cage.inner.y + cage.inner.h) as f64;
+    let canopy = cage.trails.intersections(x).map(|(_, y)| y).fold(bottom, f64::min);
     if !changed {
-        return cage.occupancy.skyline_y(x).unwrap_or(bottom);
+        return cage.occupancy.skyline_y(x).unwrap_or(bottom).min(canopy);
     }
     let mut top = cage
         .preview_water_floor
@@ -116,7 +117,7 @@ fn surface(cage: &CageLayout, parts: &PartCatalog, x: f64, changed: bool) -> f64
             top = sample(part, p.pose, x, top);
         }
     }
-    top
+    top.min(canopy)
 }
 
 fn sample(part: &layout::Part, pose: layout::Pose, x: f64, top: f64) -> f64 {

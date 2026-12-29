@@ -1,0 +1,64 @@
+# Floor and separate back-plane paths. All offsets share the left anchor.
+substrate = "level_sand"
+
+[water]
+depth_px = 0
+alpha = 0
+
+[[instances]]
+part = "fern"
+x = 145
+y = 95
+layer = "back"
+
+[[instances]]
+part = "climbing_trunk"
+x = 386.15
+y = 177.35
+angle_deg = -90
+scale = 1.045
+
+[[instances]]
+part = "climbing_log"
+x = 145
+y = 46
+angle_deg = -10.5
+
+[[instances]]
+part = "climbing_perch"
+x = 535
+y = 167
+scale = 0.86
+
+[[instances]]
+part = "climbing_perch"
+x = 112
+y = 89
+scale = 0.87
+flip_x = true
+
+[[instances]]
+part = "stone_hide_interior"
+x = 6
+y = 21
+scale = 0.62
+
+[[instances]]
+part = "stone_hide"
+x = 6
+y = 21
+scale = 0.62
+layer = "front"
+
+[[instances]]
+part = "rosette"
+h_anchor = "right"
+x = 5
+y = 21
+scale = 0.7
+
+[[instances]]
+part = "basking_lamp"
+mount = "ceiling"
+x = 668
+y = 0

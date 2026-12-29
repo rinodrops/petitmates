@@ -47,7 +47,9 @@ impl Transfer {
         self.point = point;
         self.moved = true;
         self.destination = if cage_side(cfg, point, visible, self.source) {
-            Destination::Cage(habitat::foothold(layout, species, preferred_x))
+            let perch = layout.trails.nearby(species, preferred_x, point.1)
+                .map(|p| layout.trails.point(p.center)).map(|p| (p.0,p.1));
+            Destination::Cage(perch.or_else(|| habitat::foothold(layout, species, preferred_x)))
         } else {
             Destination::Desktop
         };

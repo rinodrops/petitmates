@@ -774,6 +774,12 @@
           return;
         }
         head(p, s, s.category);
+        if (s.climbing) {
+          div(p, "muted", t(
+            "白い点を重ねて接続します。実線は登れる経路、破線は未接続または通れない経路です。",
+            "Align white dots to connect. Solid lines show routes open to at least one species. Dashed lines are blocked or disconnected.",
+          ));
+        }
         if (s.beam != null) {
           segment(p, [t("照明", "Light"), t("配置", "Placement")], Number(placement), (i) => {
             placement = Boolean(i);
