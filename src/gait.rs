@@ -13,6 +13,10 @@ pub struct Gait {
     elapsed: f64,
     distance: f64,
     burst: bool,
+    // A brief stop holds the chest up. Prolonged rest belongs to the behavior
+    // engine, which continues to advance while the hind legs fold.
+    has_stop: bool,
+    stopped: Option<f64>,
 }
 
 fn local_x(surface: &Surface) -> Option<f64> {
@@ -48,11 +52,12 @@ impl Gait {
     }
 
     pub fn step(&mut self, dir: Dir, dt: f64, burst: bool) -> f64 {
-        if self.dir != Some(dir) || self.burst != burst {
+        if self.dir != Some(dir) || self.burst != burst || self.stopped.is_some() {
             self.reset();
             self.dir = Some(dir);
             self.burst = burst;
         }
+        self.has_stop = false;
         let start = self.elapsed;
         self.elapsed += dt;
         if burst {
@@ -60,6 +65,48 @@ impl Gait {
         } else {
             dt
         }
+    }
+
+    pub fn ground_step(&mut self, dir: Dir, dt: f64, species: &str) -> f64 {
+        let travel = self.step(dir, dt, species == "bearded_dragon");
+        self.has_stop = matches!(species, "bearded_dragon" | "pond_turtle");
+        travel
+    }
+
+    // Never replay the lowering pose if a burst has already come to rest.
+    fn initial_stop(&self) -> f64 {
+        if self.burst {
+            ((self.elapsed % 1.4) - 0.86).clamp(0., 0.12)
+        } else {
+            0.
+        }
+    }
+
+    pub fn settle(&mut self, dt: f64) {
+        if self.has_stop {
+            let t = self.stopped.unwrap_or_else(|| self.initial_stop()) + dt;
+            if t < 0.62 {
+                self.stopped = Some(t);
+                return;
+            }
+        }
+        self.reset();
+    }
+
+    pub fn stop_pose(&self, facing: Dir) -> Option<SpriteRef> {
+        if !self.has_stop || self.dir != Some(facing) {
+            return None;
+        }
+        let t = self.stopped.unwrap_or_else(|| self.initial_stop());
+        Some(SpriteRef {
+            name: if t < 0.12 {
+                "s-stand-up"
+            } else {
+                "s-stand-close"
+            }
+            .into(),
+            mirror: facing == Dir::Right,
+        })
     }
 
     pub fn travel(&mut self, distance: f64, size: f64) {
@@ -75,14 +122,20 @@ impl Gait {
     }
 
     pub fn posture(&self, dir: Dir) -> Option<SpriteRef> {
-        if !self.burst || self.dir != Some(dir) {
+        if self.dir != Some(dir) || self.stopped.is_some() {
             return None;
         }
         let t = self.elapsed % 1.4;
-        let name = if t < 0.06 || (0.86..0.98).contains(&t) {
+        let name = if self.burst {
+            if t < 0.06 || (0.86..0.98).contains(&t) || t >= 1.32 {
+                "s-stand-up"
+            } else if t >= 0.98 {
+                "s-stand-close"
+            } else {
+                return None;
+            }
+        } else if self.has_stop && self.elapsed <= 0.105 {
             "s-stand-up"
-        } else if t >= 0.98 {
-            "s-stand-close"
         } else {
             return None;
         };
@@ -107,11 +160,46 @@ impl Gait {
                 .is_some_and(AnimationDef::distance_driven)
             && !(matches!(state, State::Running { .. }) && animations.contains_key("run"))
         {
-            let burst = species == "bearded_dragon" && matches!(state, State::Walking { .. });
-            return (self.step(*dir, dt, burst), Some(x));
+            let travel = if matches!(state, State::Walking { .. })
+                && matches!(surface, Surface::WindowTop { .. } | Surface::Desktop { .. })
+            {
+                self.ground_step(*dir, dt, species)
+            } else {
+                self.step(*dir, dt, false)
+            };
+            return (travel, Some(x));
         }
-        self.reset();
+        if Self::can_stop(state, surface) {
+            self.settle(dt);
+        } else {
+            self.reset();
+        }
         (dt, None)
+    }
+
+    fn can_stop(state: &State, surface: &Surface) -> bool {
+        matches!(surface, Surface::Desktop { .. } | Surface::WindowTop { .. })
+            && matches!(
+                state,
+                State::Observing { .. }
+                    | State::StandIdle { .. }
+                    | State::SitIdle {
+                        head_front: false,
+                        ..
+                    }
+                    | State::LieIdle {
+                        head_front: false,
+                        ..
+                    }
+            )
+    }
+
+    pub fn desktop_stop(&self, state: &State, surface: &Surface, facing: Dir) -> Option<SpriteRef> {
+        // State transitions can occur after physics and before this draw.
+        if Self::can_stop(state, surface) {
+            return self.stop_pose(facing);
+        }
+        None
     }
 
     pub fn desktop_pose(
@@ -135,6 +223,83 @@ impl Gait {
 mod tests {
     use super::*;
     use crate::manifest::AnimMode;
+
+    #[test]
+    fn stops_lower_the_hindquarters_before_a_full_rest() {
+        let animations = HashMap::from([(
+            "walk".into(),
+            AnimationDef {
+                frames: 8,
+                mode: AnimMode::Loop,
+                stride_px: 108.,
+                ..Default::default()
+            },
+        )]);
+        for species in ["bearded_dragon", "pond_turtle"] {
+            for fps in [10, 15, 30, 60] {
+                for dir in [Dir::Left, Dir::Right] {
+                    let mut gait = Gait::default();
+                    let dt = 1. / fps as f64;
+                    let floor = Surface::Desktop { x: 100. };
+                    let walk = State::Walking {
+                        dir,
+                        frame: 0,
+                        frame_elapsed: 0.,
+                    };
+                    let rest = State::LieIdle {
+                        elapsed: 0.,
+                        duration: 2.,
+                        head_front: false,
+                        head_timer: 1.,
+                    };
+                    gait.desktop_step(&walk, &floor, &animations, species, 0.45);
+                    assert!(gait.posture(dir).is_none());
+                    assert_eq!(
+                        gait.desktop_stop(&rest, &floor, dir).unwrap().name,
+                        "s-stand-up"
+                    );
+                    assert!(gait.desktop_stop(&rest, &Surface::Airborne, dir).is_none());
+                    assert!(gait.desktop_stop(&State::Grabbed, &floor, dir).is_none());
+                    let mut seen = false;
+                    for _ in 0..fps {
+                        gait.desktop_step(&rest, &floor, &animations, species, dt);
+                        if let Some(pose) = gait.desktop_stop(&rest, &floor, dir) {
+                            assert_eq!(pose.mirror, dir == Dir::Right);
+                            seen |= pose.name == "s-stand-close";
+                        }
+                    }
+                    assert!(seen);
+                    assert!(gait.desktop_stop(&rest, &floor, dir).is_none());
+                    gait.desktop_step(&walk, &floor, &animations, species, 0.04);
+                    assert_eq!(gait.posture(dir).unwrap().name, "s-stand-up");
+                    assert!(gait.posture(dir.opposite()).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn burst_pause_prepares_to_launch_without_starting_another_stride() {
+        let mut gait = Gait::default();
+        let dir = Dir::Left;
+        gait.ground_step(dir, 0.86, "bearded_dragon");
+        for (dt, name) in [
+            (0.05, "s-stand-up"),
+            (0.18, "s-stand-close"),
+            (0.25, "s-stand-up"),
+        ] {
+            assert_eq!(gait.ground_step(dir, dt, "bearded_dragon"), 0.);
+            assert_eq!(gait.posture(dir).unwrap().name, name);
+        }
+        gait.reset();
+        gait.ground_step(dir, 1.12, "bearded_dragon");
+        gait.settle(0.01);
+        assert_eq!(gait.stop_pose(dir).unwrap().name, "s-stand-close");
+        gait.ground_step(dir, 0.1, "leopard_gecko");
+        assert!(gait.posture(dir).is_none());
+        gait.settle(0.01);
+        assert!(gait.stop_pose(dir).is_none());
+    }
 
     #[test]
     fn same_travel_at_all_rates_and_both_scales() {

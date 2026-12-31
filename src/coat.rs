@@ -279,6 +279,11 @@ fn wrap_deg(d: f64) -> f64 {
 
 fn mask_for(sprite: &str) -> Option<RgbaImage> {
     let bytes: &[u8] = match sprite {
+        "s-stand" => include_bytes!("../assets/pond_turtle/mask/s-stand.png"),
+        "s-stand-close" => include_bytes!("../assets/pond_turtle/mask/s-stand-close.png"),
+        "s-stand-up" => include_bytes!("../assets/pond_turtle/mask/s-stand-up.png"),
+        "s-sit" => include_bytes!("../assets/pond_turtle/mask/s-sit.png"),
+        "s-lie" => include_bytes!("../assets/pond_turtle/mask/s-lie.png"),
         "s-walk-0" => include_bytes!("../assets/pond_turtle/mask/s-walk-0.png"),
         "s-walk-1" => include_bytes!("../assets/pond_turtle/mask/s-walk-1.png"),
         "s-walk-2" => include_bytes!("../assets/pond_turtle/mask/s-walk-2.png"),

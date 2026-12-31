@@ -67,7 +67,8 @@ y = 359
 
 [sprites."s-lie"]
 attachment = "line_y"
-y = 189
+x = 333
+y = 310
 
 [sprites."s-lie-sleep"]
 attachment = "line_y"
@@ -79,15 +80,18 @@ y = 196
 
 [sprites."s-sit"]
 attachment = "line_y"
-y = 258
+x = 293
+y = 310
 
 [sprites."s-stand"]
 attachment = "line_y"
-y = 254
+x = 293
+y = 310
 
 [sprites."s-stand-close"]
 attachment = "line_y"
-y = 257
+x = 293
+y = 310
 
 [sprites."s-breathe"]
 attachment = "line_y"
@@ -95,7 +99,8 @@ y = 302
 
 [sprites."s-stand-up"]
 attachment = "line_y"
-y = 283
+x = 293
+y = 310
 
 [sprites."s-walk-0"]
 attachment = "line_y"
