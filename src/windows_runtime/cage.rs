@@ -816,7 +816,7 @@ impl Cage {
                     &mut rng,
                 );
             }
-            let sr = occ.behavior.sprite(ch.facing);
+            let sr = occ.behavior.sprite(ch.facing, ch.assets.animations.get("walk"));
             let assets = &ch.assets;
             let (nw, nh) = assets.cage.native_size(&sr.name);
             let (dw, dh) = vivarium::mate_dest_size(

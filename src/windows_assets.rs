@@ -169,7 +169,7 @@ impl SpriteAssets {
             source_scale: display_width / manifest.canonical_width.max(1.),
             rendered: RefCell::default(),
             anchors,
-            animations: manifest.animations.clone(),
+            animations: manifest.playable_animations(),
             surfaces: manifest.surfaces.clone(),
         })
     }

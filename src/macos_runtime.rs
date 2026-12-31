@@ -1499,7 +1499,7 @@ fn present_vivarium(app: &mut AppState) {
         if ch.affiliation != Affiliation::Vivarium {
             continue;
         }
-        let sr = ch.resident.sprite(ch.facing);
+        let sr = ch.resident.sprite(ch.facing, ch.assets.animations.get("walk"));
         let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;
@@ -1538,7 +1538,7 @@ fn present_vivarium(app: &mut AppState) {
         if ch.affiliation != Affiliation::Vivarium {
             continue;
         }
-        let sr = ch.resident.sprite(ch.facing);
+        let sr = ch.resident.sprite(ch.facing, ch.assets.animations.get("walk"));
         let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;

@@ -130,6 +130,19 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Only expose contiguous frames. An incomplete pack may omit the walk entirely.
+    pub fn playable_animations(&self) -> HashMap<String, AnimationDef> {
+        let mut animations = self.animations.clone();
+        let walk = animations.entry("walk".into()).or_default();
+        if walk.mode == AnimMode::PingPong {
+            walk.frames = walk.frames.min(128);
+        }
+        walk.frames = (0..walk.frames)
+            .find(|i| !self.sprites.contains_key(&format!("s-walk-{i}")))
+            .unwrap_or(walk.frames);
+        animations
+    }
+
     /// Returns the `AnimationDef` for `name`, falling back to the default
     /// (3 frames, ping-pong) when the animation is not defined in the manifest.
     #[allow(dead_code)]

@@ -60,9 +60,14 @@ static CLIMB_FRAME_NAMES: &[&str] = &[
     "s-hang-wall-4", "s-hang-wall-5", "s-hang-wall-6", "s-hang-wall-7",
 ];
 
-fn walk_frame_name(tick: u8, anim: &AnimationDef) -> &'static str {
-    let idx = anim.sprite_index(tick) as usize;
-    WALK_FRAME_NAMES.get(idx).copied().unwrap_or("s-walk-0")
+pub fn walk_sprite(tick: usize, dir: Dir, walk: Option<&AnimationDef>) -> SpriteRef {
+    let default = AnimationDef::default();
+    let anim = walk.unwrap_or(&default);
+    if anim.frames == 0 {
+        return SpriteRef::side("s-stand", dir);
+    }
+    let index = anim.sprite_index((tick % anim.cycle_len() as usize) as u8);
+    SpriteRef::side(WALK_FRAME_NAMES.get(index as usize).copied().unwrap_or("s-walk-0"), dir)
 }
 
 fn run_frame_name(tick: u8, anim: &AnimationDef) -> &'static str {
@@ -98,8 +103,7 @@ pub fn sprite_for_state(
         State::Observing { .. } => SpriteRef::side("s-stand", facing),
 
         State::Walking { dir, frame, .. } => {
-            let anim = animations.get("walk").cloned().unwrap_or_default();
-            SpriteRef::side(walk_frame_name(*frame, &anim), *dir)
+            walk_sprite(*frame as usize, *dir, animations.get("walk"))
         }
 
         State::Running { dir, frame, .. } => {
@@ -107,8 +111,7 @@ pub fn sprite_for_state(
                 SpriteRef::side(run_frame_name(*frame, &anim), *dir)
             } else {
                 // No run sprites defined — reuse walk sprites at run speed.
-                let anim = animations.get("walk").cloned().unwrap_or_default();
-                SpriteRef::side(walk_frame_name(*frame, &anim), *dir)
+                walk_sprite(*frame as usize, *dir, animations.get("walk"))
             }
         }
 

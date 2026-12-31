@@ -78,7 +78,7 @@ fn spontaneous_climbs_finish_and_species_keep_their_own_poses() {
                 current += 1;
                 assert!(current < 450, "stuck on a branch");
                 assert!(x.is_finite() && y.is_finite());
-                seen.insert(r.sprite(dir).name.to_string());
+                seen.insert(r.sprite(dir, None).name.to_string());
             } else if riding {
                 current = 0;
                 finished += 1;

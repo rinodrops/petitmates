@@ -180,13 +180,14 @@ impl Resident {
         super::AngleId::Flat
     }
 
-    pub fn sprite(&self, facing: Dir) -> crate::sprite_map::SpriteRef {
+    pub fn sprite(&self, facing: Dir, walk: Option<&crate::manifest::AnimationDef>) -> crate::sprite_map::SpriteRef {
         if let Some(trip) = &self.climb && let Some(sprite) = trip.sprite(facing, self.elapsed, self.warming) {
             return sprite;
         }
-        let name = if self.walking {
-            ["s-walk-0", "s-walk-1", "s-walk-2", "s-walk-1"][(self.elapsed * 5.0) as usize % 4]
-        } else {
+        if self.walking {
+            return crate::sprite_map::walk_sprite((self.elapsed * 5.0) as usize, facing, walk);
+        }
+        let name = {
             match self.activity {
                 Activity::Breathe => "s-breathe",
                 Activity::Sleep => "s-lie-sleep",
@@ -665,6 +666,32 @@ pub fn editor_foothold(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn walk_matches_free_roam_in_both_directions() {
+        use crate::{behavior::State, manifest::Manifest, sprite_map::sprite_for_state};
+        for (toml, order) in [
+            (include_str!("../../assets/pond_turtle/manifest.toml"), [0, 1, 2, 3]),
+            (include_str!("../../assets/bearded_dragon/manifest.toml"), [0, 1, 2, 1]),
+            (include_str!("../../assets/leopard_gecko/manifest.toml"), [0, 1, 2, 1]),
+        ] {
+            let mut manifest: Manifest = toml::from_str(toml).unwrap();
+            let anims = manifest.playable_animations();
+            for dir in [Dir::Left, Dir::Right] {
+                for tick in 0..12 {
+                    let resident = Resident { walking: true, elapsed: (tick as f64 + 0.1) / 5., ..Default::default() };
+                    let pose = resident.sprite(dir, anims.get("walk"));
+                    assert_eq!(pose.name, format!("s-walk-{}", order[tick % 4]));
+                    let walking = State::Walking { dir, frame: tick as u8, frame_elapsed: 0. };
+                    assert_eq!(pose, sprite_for_state(&walking, dir, &anims));
+                }
+            }
+            manifest.sprites.remove("s-walk-1");
+            assert_eq!(manifest.playable_animations()["walk"].frames, 1);
+            manifest.sprites.remove("s-walk-0");
+            assert_eq!(crate::sprite_map::walk_sprite(3, Dir::Left, manifest.playable_animations().get("walk")).name, "s-stand");
+        }
+    }
+
     use super::*;
     use crate::vivarium::{LayoutLoader, inner_rect};
     use rand::SeedableRng;
@@ -738,10 +765,10 @@ mod tests {
                     if resident.shelter_depth > 0.0 {
                         assert!((door - x).abs() <= 1.0 && !resident.walking);
                     }
-                    assert_eq!(resident.sprite(facing).name == "s-lie-sleep",
+                    assert_eq!(resident.sprite(facing, None).name == "s-lie-sleep",
                         resident.shelter_depth == 1.0 && resident.target.is_some());
                     if rested && resident.shelter_depth < 1.0 {
-                        assert_ne!(resident.sprite(facing).name, "s-lie-sleep");
+                        assert_ne!(resident.sprite(facing, None).name, "s-lie-sleep");
                     }
                     rested |= resident.shelter_depth == 1.0;
                     if rested && (door - x).abs() > 20.0 {
@@ -777,7 +804,7 @@ mod tests {
                         }
                         if !resident.walking {
                             if resident.activity == Activity::Sleep {
-                                assert_eq!(resident.sprite(facing).name, "s-lie-sleep");
+                                assert_eq!(resident.sprite(facing, None).name, "s-lie-sleep");
                                 sleep += dt;
                             }
                             if resident.activity == Activity::Breathe {
@@ -860,14 +887,14 @@ mod tests {
             if !resident.walking
                 && (x - heat).abs() < 50.0
                 && y < 550.0
-                && resident.sprite(facing).name == "s-stand"
+                && resident.sprite(facing, None).name == "s-stand"
             {
                 basked = true;
             }
             if basked
                 && !resident.walking
                 && x < heat - 240.0
-                && resident.sprite(facing).name == "s-stand"
+                && resident.sprite(facing, None).name == "s-stand"
             {
                 return;
             }

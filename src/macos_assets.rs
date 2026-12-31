@@ -121,7 +121,7 @@ impl SpriteAssets {
             anchors,
             cage: crate::vivarium::sprites::CageSprites::new(native),
             canonical_width: manifest.canonical_width,
-            animations: manifest.animations.clone(),
+            animations: manifest.playable_animations(),
             surfaces: manifest.surfaces.clone(),
         })
     }
