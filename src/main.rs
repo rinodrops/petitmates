@@ -10,6 +10,7 @@ mod debug_menu;
 mod device_sync;
 mod demo_behavior;
 mod engine;
+mod gait;
 mod manifest;
 mod pet_traits;
 mod physics;

@@ -401,6 +401,17 @@ impl Resident {
         if leg.motion == Motion::Approach {
             p.1 = cage.occupancy.skyline_y(p.0).unwrap_or(*y);
         }
+        if matches!(leg.motion, Motion::Walk(_) | Motion::Approach) {
+            self.gait.step(*facing, dt, false);
+            let distance = if leg.motion == Motion::Approach {
+                (p.0 - *x).abs()
+            } else {
+                p.distance(Point(*x, *y))
+            };
+            self.gait.travel(distance, super::body_size(species) as f64);
+        } else {
+            self.gait.reset();
+        }
         (*x, *y) = (p.0, p.1);
         if species == "bearded_dragon" {
             let hot = daylight && matches!(leg.motion, Motion::Pause { sunny: true });

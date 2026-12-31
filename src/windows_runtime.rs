@@ -114,6 +114,8 @@ struct CharState {
     /// (checked on the window-list refresh boundary, not every tick).
     effective_config: crate::config::Config,
     behavior: Box<dyn BehaviorScript>,
+    support_offset: i32,
+    gait: crate::gait::Gait,
     anim_state: State,
     facing: Dir,
     surface: Surface,
@@ -432,7 +434,7 @@ unsafe fn create_bubble_hwnd(hinstance: HINSTANCE, char_hwnd: HWND) -> HWND {
 }
 
 /// Render and position the bubble HWND above or below the character sprite.
-unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i32, alpha: u8, dpi: u32) {
+unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, offset: i32, text: &str, font_size: i32, alpha: u8, dpi: u32) {
     unsafe {
         let mut pet: RECT = mem::zeroed();
         let mut monitor: MONITORINFO = mem::zeroed();
@@ -442,6 +444,8 @@ unsafe fn update_bubble_hwnd(bubble: HWND, owner: HWND, text: &str, font_size: i
             return;
         }
         pointer::unpad(owner, &mut pet);
+        pet.left += offset;
+        pet.right += offset;
         let Some((pixels, r)) = render_bubble_bgra(text, font_size, dpi, pet, monitor.rcWork) else {
             return;
         };
@@ -654,6 +658,8 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         config,
         effective_config,
         behavior:        Box::new(TerrestrialBehavior::new()),
+        support_offset: 0,
+        gait: Default::default(),
         anim_state:      State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 },
         facing:          Dir::Left,
         surface:         Surface::Airborne,
@@ -748,6 +754,8 @@ fn tick_char(
     // While being dragged, skip the state machine and just render at the
     // position set by WM_MOUSEMOVE.
     if ch.drag_offset.is_some() {
+        ch.gait.reset();
+        ch.support_offset = 0;
         ch.last_tick = Instant::now(); // keep dt fresh so release doesn't jump
         // Until the first movement keep the same pose that was hit.
         let pose = match &ch.drag_origin {
@@ -884,7 +892,14 @@ fn tick_char(
     let jump_size  = assets.size("s-jump", dpi);
     let hang_h     = assets.size("s-hang-wall-0", dpi).1;
 
-    physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, dt, wins);
+    let stand_size = if ch.assets.feet.contains_key("s-stand") {
+        (sprite_size, stand_size.1)
+    } else { stand_size };
+    let (travel_dt, start) = ch.gait.desktop_step(
+        &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
+    );
+    physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, travel_dt, wins);
+    ch.gait.desktop_pose(&mut ch.anim_state, &ch.surface, start, sprite_size, &ch.assets.animations);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
     physics::check_airborne_arrival(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &mut ch.facing, wins, hang_h, stand_size.0, jump_size.1);
 
@@ -925,6 +940,10 @@ fn tick_char(
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
     let sprite_sz = assets.size(&sr_for_ctx.name, dpi);
+    // A long tail may overhang the support. Keep the full image for drawing.
+    let sprite_sz = if ch.assets.feet.contains_key(&sr_for_ctx.name) {
+        (sprite_size, sprite_sz.1)
+    } else { sprite_sz };
     ch.last_sprite_w = sprite_sz.0;
     let (surface_progress, at_edge, jump_target, attract_target) = physics::surface_context(
         &ch.surface, sprite_sz.0, ch.facing,
@@ -957,7 +976,7 @@ fn tick_char(
             let sz = physics::TerrestrialSizes {
                 hang_h,
                 stand_w:  stand_size.0,
-                walk_w:   assets.size("s-walk-0", dpi).0,
+                walk_w:   if ch.assets.feet.contains_key("s-walk-0") { sprite_size } else { assets.size("s-walk-0", dpi).0 },
                 jump_w:   jump_size.0,
                 jump_h:   jump_size.1,
                 sprite_w: sprite_sz.0,
@@ -991,6 +1010,9 @@ fn tick_char(
 
     // Select sprite.
     let sr = match &ch.anim_state {
+        State::Walking { dir, .. } => ch.gait.posture(*dir).unwrap_or_else(|| {
+            sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations)
+        }),
         State::TurningAround { elapsed, .. } => {
             let p = (*elapsed / cfg.floor.turn_duration).clamp(0.0, 1.0);
             sprite_for_turn(p, ch.facing)
@@ -1005,6 +1027,8 @@ fn tick_char(
     let (px, py) = surface_to_screen_pos(
         &ch.surface, ch.char_pos, (sw, sh), anchor, wins, si,
     );
+    ch.support_offset = sr.foot_offset(&assets.feet, assets.cage.native_size(&sr.name).0, sw).round() as i32;
+    let px = px - ch.support_offset;
     let py = py - (vertical_offset(&ch.anim_state, &assets.animations) * scale).round() as i32;
 
     // Hover: check whether cursor is over the sprite.
@@ -1259,7 +1283,7 @@ fn tick_all() {
                     } else if !ch.bubble_hwnd.is_null() {
                         // Reposition to track character.
                         let alpha = (bs.alpha() * 255.0) as u8;
-                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, alpha, ch.dpi); }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, font_sz, alpha, ch.dpi); }
                     }
                 }
             }
@@ -1279,7 +1303,7 @@ fn tick_all() {
                                 unsafe { create_bubble_hwnd(hinstance, char_hwnd) };
                         }
                         let ch = &app.chars[i];
-                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, &bs.text, font_sz, 255, ch.dpi); }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, font_sz, 255, ch.dpi); }
                         app.chars[i].bubble_state = Some(bs);
                     }
                     // Fire OneShot animation alongside speech if specified.

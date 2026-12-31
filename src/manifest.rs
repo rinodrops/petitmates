@@ -43,6 +43,9 @@ pub struct VerticalOscillation {
 #[derive(serde::Deserialize, Debug, Clone)]
 pub struct AnimationDef {
     pub frames: u8,
+    /// Source pixels per gait cycle at the canonical 512 px display width.
+    #[serde(default)]
+    pub stride_px: f64,
     #[serde(default)]
     pub mode: AnimMode,
     /// Seconds per frame (used by OneShot and future animations).
@@ -53,10 +56,14 @@ pub struct AnimationDef {
 }
 
 impl Default for AnimationDef {
-    fn default() -> Self { AnimationDef { frames: 3, mode: AnimMode::PingPong, frame_secs: 0.12, vertical_oscillation: None } }
+    fn default() -> Self { AnimationDef { frames: 3, stride_px: 0., mode: AnimMode::PingPong, frame_secs: 0.12, vertical_oscillation: None } }
 }
 
 impl AnimationDef {
+    pub fn distance_driven(&self) -> bool {
+        self.stride_px.is_finite() && self.stride_px > 0. && self.frames > 0
+    }
+
     /// Total number of ticks in one full animation cycle.
     pub fn cycle_len(&self) -> u8 {
         match self.mode {
@@ -130,6 +137,14 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Foot position from the left in the authored, unmirrored side view.
+    pub fn feet(&self) -> HashMap<String, f64> {
+        self.sprites.iter().filter_map(|(name, info)| {
+            if !matches!(info.attachment, Attachment::LineY) { return None; }
+            Some((name.clone(), info.x.filter(|x| x.is_finite() && *x > 0.)?))
+        }).collect()
+    }
+
     /// Only expose contiguous frames. An incomplete pack may omit the walk entirely.
     pub fn playable_animations(&self) -> HashMap<String, AnimationDef> {
         let mut animations = self.animations.clone();

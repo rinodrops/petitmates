@@ -19,6 +19,12 @@ pub struct SpriteRef {
 }
 
 impl SpriteRef {
+    /// Signed distance from the center of the PNG to the support point.
+    pub fn foot_offset(&self, feet: &HashMap<String, f64>, native_width: f64, width: f64) -> f64 {
+        let Some(x) = feet.get(&self.name).filter(|x| **x < native_width) else { return 0. };
+        (x / native_width - 0.5) * width * if self.mirror { -1. } else { 1. }
+    }
+
     fn new(name: impl Into<String>, mirror: bool) -> Self {
         Self { name: name.into(), mirror }
     }
@@ -42,12 +48,6 @@ impl SpriteRef {
     }
 }
 
-/// Walk animation frame names indexed by sprite index (0-based).
-static WALK_FRAME_NAMES: &[&str] = &[
-    "s-walk-0", "s-walk-1", "s-walk-2", "s-walk-3",
-    "s-walk-4", "s-walk-5", "s-walk-6", "s-walk-7",
-];
-
 /// Run animation frame names indexed by sprite index (0-based).
 static RUN_FRAME_NAMES: &[&str] = &[
     "s-run-0", "s-run-1", "s-run-2", "s-run-3",
@@ -67,7 +67,7 @@ pub fn walk_sprite(tick: usize, dir: Dir, walk: Option<&AnimationDef>) -> Sprite
         return SpriteRef::side("s-stand", dir);
     }
     let index = anim.sprite_index((tick % anim.cycle_len() as usize) as u8);
-    SpriteRef::side(WALK_FRAME_NAMES.get(index as usize).copied().unwrap_or("s-walk-0"), dir)
+    SpriteRef::new(format!("s-walk-{index}"), dir == Dir::Right)
 }
 
 fn run_frame_name(tick: u8, anim: &AnimationDef) -> &'static str {
@@ -219,6 +219,19 @@ mod tests {
     fn no_anims() -> HashMap<String, AnimationDef> { HashMap::new() }
 
     #[test]
+    fn long_cycles_and_mirrored_feet_keep_their_authored_positions() {
+        let anim = AnimationDef { frames: 20, mode: crate::manifest::AnimMode::Loop, ..Default::default() };
+        let feet = HashMap::from([("s-walk-19".into(), 295.)]);
+        for dir in [Dir::Left, Dir::Right] {
+            let pose = walk_sprite(19, dir, Some(&anim));
+            assert_eq!(pose.name, "s-walk-19");
+            let offset = pose.foot_offset(&feet, 816., 408.);
+            assert_eq!(offset, if dir == Dir::Left { -56.5 } else { 56.5 });
+            assert_eq!(walk_sprite(20, dir, Some(&anim)).name, "s-walk-0");
+        }
+    }
+
+    #[test]
     fn walk_frames_cycle() {
         for (frame, expected) in [(0, "s-walk-0"), (1, "s-walk-1"), (2, "s-walk-2")] {
             let s = sprite_for_state(
@@ -299,6 +312,7 @@ mod tests {
             frames: 3,
             mode: crate::manifest::AnimMode::PingPong,
             frame_secs: 0.12,
+            stride_px: 0.,
             vertical_oscillation: None,
         };
         // cycle: 0→1→2→1, length 4
@@ -315,6 +329,7 @@ mod tests {
             frames: 4,
             mode: crate::manifest::AnimMode::Loop,
             frame_secs: 0.12,
+            stride_px: 0.,
             vertical_oscillation: None,
         };
         assert_eq!(anim.cycle_len(), 4);

@@ -4,9 +4,9 @@ canonical_width = 512
 water_affinity = 0.5
 
 [animations.walk]
-frames = 4
-mode   = "loop"
-vertical_oscillation = { amplitude = 4.0, phase_per_frame = 1.571 }
+frames = 8
+mode = "loop"
+stride_px = 108
 
 [animations.climb]
 frames = 3
@@ -99,16 +99,40 @@ y = 283
 
 [sprites."s-walk-0"]
 attachment = "line_y"
-y = 254
+x = 293
+y = 310
 
 [sprites."s-walk-1"]
 attachment = "line_y"
-y = 250
+x = 293
+y = 310
 
 [sprites."s-walk-2"]
 attachment = "line_y"
-y = 255
+x = 293
+y = 310
 
 [sprites."s-walk-3"]
 attachment = "line_y"
-y = 254
+x = 293
+y = 310
+
+[sprites."s-walk-4"]
+attachment = "line_y"
+x = 293
+y = 310
+
+[sprites."s-walk-5"]
+attachment = "line_y"
+x = 293
+y = 310
+
+[sprites."s-walk-6"]
+attachment = "line_y"
+x = 293
+y = 310
+
+[sprites."s-walk-7"]
+attachment = "line_y"
+x = 293
+y = 310

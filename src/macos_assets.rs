@@ -66,6 +66,7 @@ pub struct SpriteAssets {
     pub cage: crate::vivarium::sprites::CageSprites,
     pub canonical_width: f64,
     pub animations: HashMap<String, AnimationDef>,
+    pub feet: HashMap<String, f64>,
     pub surfaces: SurfaceConfig,
 }
 
@@ -122,6 +123,7 @@ impl SpriteAssets {
             cage: crate::vivarium::sprites::CageSprites::new(native),
             canonical_width: manifest.canonical_width,
             animations: manifest.playable_animations(),
+            feet: manifest.feet(),
             surfaces: manifest.surfaces.clone(),
         })
     }

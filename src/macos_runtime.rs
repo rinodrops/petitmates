@@ -101,6 +101,8 @@ struct CharState {
     /// (checked on the window-list refresh boundary, not every tick).
     effective_config: Config,
     behavior: Box<dyn BehaviorScript>,
+    support_offset: f64,
+    gait: crate::gait::Gait,
     anim_state: State,
     facing: Dir,
     surface: Surface,
@@ -1558,6 +1560,8 @@ fn present_vivarium(app: &mut AppState) {
         else {
             continue;
         };
+        let offset = sr.foot_offset(&ch.assets.feet, nsw, dw as f64);
+        let (fx, fy) = (fx + offset * angle.rad().cos(), fy + offset * angle.rad().sin());
         let px = (ch.vivi_x * sx - fx).round() as i32;
         let py = (foot_y * sy - fy).round() as i32;
         mate_pix.push(ResidentPose {
@@ -1797,6 +1801,7 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
             && v.residents.captured() != Some(ch.resident_id())
         {
             ch.resident.effects = ch.behavior_engine.vivarium_effects();
+            ch.resident.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
             ch.resident.tick(
                 ch.species,
                 &cage,
@@ -1814,6 +1819,12 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
 /// The panel may include transparent padding. Keep all placement and hit
 /// testing in the original sprite frame.
 impl CharState {
+    fn speech_frame(&self) -> NSRect {
+        let mut rect = self.sprite_frame();
+        if self.drag_offset.is_none() { rect.origin.x += self.support_offset; }
+        rect
+    }
+
     fn sprite_frame(&self) -> NSRect {
         let mut r = unsafe { self.panel.frame() };
         r.origin.x += self.inset;
@@ -2361,6 +2372,8 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         } else {
             Box::new(TerrestrialBehavior::new())
         },
+        support_offset: 0.,
+        gait: Default::default(),
         anim_state: State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 },
         facing: Dir::Left,
         surface: Surface::Airborne,
@@ -3166,6 +3179,7 @@ fn tick_char(
     // While dragging, skip physics and state machine — panel position is
     // updated directly by the drag event monitor.
     if ch.drag_offset.is_some() {
+        ch.gait.reset();
         update_hover_alpha(&ch.panel, cfg, true);
         return;
     }
@@ -3206,7 +3220,8 @@ fn tick_char(
                 ch.assets.dimensions(&sr_cur.name),
                 ch.assets.dimensions(&sr_new.name),
             ) {
-                let center_cx = ch.last_screen_pos.0 + cur_sz.width  / 2.0;
+                let center_cx = ch.last_screen_pos.0 + cur_sz.width / 2.0
+                    + sr_cur.foot_offset(&ch.assets.feet, ch.assets.cage.native_size(&sr_cur.name).0, cur_sz.width);
                 let center_cy = ch.last_screen_pos.1 + cur_sz.height / 2.0;
                 ch.char_pos = (
                     center_cx - new_sz.width  / 2.0,
@@ -3306,7 +3321,14 @@ fn tick_char(
     let jump_size  = ch.assets.size("s-jump");
     let hang_h     = ch.assets.size("s-hang-wall-0").1;
 
-    physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, dt, wins);
+    let stand_size = if ch.assets.feet.contains_key("s-stand") {
+        (sprite_size, stand_size.1)
+    } else { stand_size };
+    let (travel_dt, start) = ch.gait.desktop_step(
+        &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
+    );
+    physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, travel_dt, wins);
+    ch.gait.desktop_pose(&mut ch.anim_state, &ch.surface, start, sprite_size, &ch.assets.animations);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
     physics::check_airborne_arrival(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &mut ch.facing, wins, hang_h, stand_size.0, jump_size.1);
     physics::check_off_screen(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &psi, stand_size, si.menu_bar_height);
@@ -3348,6 +3370,10 @@ fn tick_char(
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
     let sprite_sz = ch.assets.size(&sr_for_ctx.name);
+    // A long tail may overhang the support. Keep the full image for drawing.
+    let sprite_sz = if ch.assets.feet.contains_key(&sr_for_ctx.name) {
+        (sprite_size, sprite_sz.1)
+    } else { sprite_sz };
     ch.last_sprite_w = sprite_sz.0;
     let (surface_progress, at_edge, jump_target, attract_target) = physics::surface_context(
         &ch.surface, sprite_sz.0, ch.facing,
@@ -3387,7 +3413,7 @@ fn tick_char(
             let sz = physics::TerrestrialSizes {
                 hang_h,
                 stand_w:  stand_size.0,
-                walk_w:   ch.assets.size("s-walk-0").0,
+                walk_w:   if ch.assets.feet.contains_key("s-walk-0") { sprite_size } else { ch.assets.size("s-walk-0").0 },
                 jump_w:   jump_size.0,
                 jump_h:   jump_size.1,
                 sprite_w: sprite_sz.0,
@@ -3420,6 +3446,9 @@ fn tick_char(
 
     // Select sprite and update panel position.
     let sr = match &ch.anim_state {
+        State::Walking { dir, .. } => ch.gait.posture(*dir).unwrap_or_else(|| {
+            sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations)
+        }),
         State::TurningAround { elapsed, .. } => {
             let progress = (*elapsed / cfg.floor.turn_duration).clamp(0.0, 1.0);
             sprite_for_turn(progress, ch.facing)
@@ -3431,7 +3460,10 @@ fn tick_char(
     let anchor = ch.assets.anchor(&sr.name).unwrap_or(Anchor { x: 0.0, y: 0.0 });
     let stand_anchor_y = ch.assets.anchor("s-stand").map(|a| a.y).unwrap_or(0.0);
     let sz = ch.assets.size(&sr.name);
-    let origin   = surface_to_ns_origin(&ch.surface, ch.char_pos, sz, anchor, stand_anchor_y, wins, si);
+    let stand_anchor_y = if ch.assets.feet.contains_key(&sr.name) { anchor.y } else { stand_anchor_y };
+    let mut origin = surface_to_ns_origin(&ch.surface, ch.char_pos, sz, anchor, stand_anchor_y, wins, si);
+    ch.support_offset = sr.foot_offset(&ch.assets.feet, ch.assets.cage.native_size(&sr.name).0, sz.0);
+    origin.x -= ch.support_offset;
     let y_offset = vertical_offset(&ch.anim_state, &ch.assets.animations);
     let z_host   = surface_host_win_id(&ch.surface).or_else(|| {
         match &ch.anim_state {
@@ -3796,7 +3828,7 @@ fn tick() {
 
                     // Show bubble.
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
-                        let char_frame = app.chars[i].sprite_frame();
+                        let char_frame = app.chars[i].speech_frame();
                         let existing   = app.chars[i].bubble_panel.as_ref();
                         let panel = show_bubble(existing, &bs.text, font_sz, char_frame, &si, mt);
                         app.chars[i].bubble_panel = Some(panel);
@@ -3852,7 +3884,7 @@ fn tick() {
         for ch in &app.chars {
             if ch.bubble_state.is_none() { continue; }
             if let Some(bp) = &ch.bubble_panel {
-                let char_frame = ch.sprite_frame();
+                let char_frame = ch.speech_frame();
                 let est_h = 60.0 + BUBBLE_TAIL_H;
                 let tail_at_bottom = char_frame.origin.y + char_frame.size.height
                     + est_h + BUBBLE_MARGIN < si.height;

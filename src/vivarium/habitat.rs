@@ -123,6 +123,8 @@ pub struct Resident {
     breaths: u8,
     last_landing: Option<f64>,
     walking: bool,
+    gait: crate::gait::Gait,
+    pub(crate) distance_driven: bool,
     warming: f64,
     shelter_depth: f64,
     shelter_rise: f64,
@@ -185,7 +187,13 @@ impl Resident {
             return sprite;
         }
         if self.walking {
-            return crate::sprite_map::walk_sprite((self.elapsed * 5.0) as usize, facing, walk);
+            let tick = if let Some(anim) = walk.filter(|a| a.distance_driven()) {
+                if let Some(pose) = self.gait.posture(facing) { return pose; }
+                self.gait.tick(anim)
+            } else {
+                (self.elapsed * 5.0) as usize
+            };
+            return crate::sprite_map::walk_sprite(tick, facing, walk);
         }
         let name = {
             match self.activity {
@@ -343,8 +351,13 @@ impl Resident {
             // Only advance the gait faster during ordinary travel.
             self.elapsed += dt * (pace - 1.0);
             let speed = pace * if species == "pond_turtle" { 31.0 } else { 44.0 };
-            *x += distance.signum() * distance.abs().min(speed * dt);
+            let travel_dt = self.gait.step(*facing, dt, self.distance_driven && species == "bearded_dragon" && self.activity != Activity::Stir);
+            let step = distance.abs().min(speed * travel_dt);
+            *x += distance.signum() * step;
+            let slope = self.walking_angle(cage, *x).rad();
+            self.gait.travel(step / slope.cos(), body_size(species) as f64);
         } else {
+            self.gait.reset();
             *x += distance;
             let seeks_shelter = self.activity == Activity::Hide
                 || (species == "bearded_dragon" && self.activity == Activity::Cool);
@@ -667,22 +680,48 @@ pub fn editor_foothold(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn burst_walk_visits_the_same_target_without_overshooting() {
+        use rand::{SeedableRng, rngs::SmallRng};
+        use crate::vivarium::{layout::LayoutLoader, inner_rect};
+        let cage = LayoutLoader::preset(Habitat::Dry).cage(inner_rect(logical_width(120), 464));
+        for fps in [10, 15, 30, 60] {
+            let (mut x, mut y) = foothold(&cage, "bearded_dragon", 500.).unwrap();
+            let goal = x + 200.;
+            let mut r = Resident { target: Some(goal), remaining: 2., distance_driven: true, ..Default::default() };
+            let mut dir = Dir::Left;
+            let mut rng = SmallRng::seed_from_u64(7);
+            let mut paused = false;
+            for _ in 0..fps*5 {
+                let last = x;
+                r.tick("bearded_dragon", &cage, &mut x, &mut y, &mut dir, 1./f64::from(fps), true, &mut rng);
+                assert!((last..=goal).contains(&x));
+                paused |= last == x && r.walking;
+            }
+            assert!(paused);
+            assert_eq!(x, goal);
+        }
+    }
+
+    #[test]
     fn walk_matches_free_roam_in_both_directions() {
         use crate::{behavior::State, manifest::Manifest, sprite_map::sprite_for_state};
-        for (toml, order) in [
-            (include_str!("../../assets/pond_turtle/manifest.toml"), [0, 1, 2, 3]),
-            (include_str!("../../assets/bearded_dragon/manifest.toml"), [0, 1, 2, 1]),
-            (include_str!("../../assets/leopard_gecko/manifest.toml"), [0, 1, 2, 1]),
+        for (toml, frames) in [
+            (include_str!("../../assets/pond_turtle/manifest.toml"), 8),
+            (include_str!("../../assets/bearded_dragon/manifest.toml"), 12),
+            (include_str!("../../assets/leopard_gecko/manifest.toml"), 10),
         ] {
             let mut manifest: Manifest = toml::from_str(toml).unwrap();
             let anims = manifest.playable_animations();
+            let anim = &anims["walk"];
+            assert_eq!(anim.frames, frames);
             for dir in [Dir::Left, Dir::Right] {
-                for tick in 0..12 {
-                    let resident = Resident { walking: true, elapsed: (tick as f64 + 0.1) / 5., ..Default::default() };
-                    let pose = resident.sprite(dir, anims.get("walk"));
-                    assert_eq!(pose.name, format!("s-walk-{}", order[tick % 4]));
-                    let walking = State::Walking { dir, frame: tick as u8, frame_elapsed: 0. };
+                let mut resident = Resident { walking: true, ..Default::default() };
+                for tick in 0..frames * 3 {
+                    let pose = resident.sprite(dir, Some(anim));
+                    assert_eq!(pose.name, format!("s-walk-{}", tick % frames));
+                    let walking = State::Walking { dir, frame: tick, frame_elapsed: 0. };
                     assert_eq!(pose, sprite_for_state(&walking, dir, &anims));
+                    resident.gait.travel(anim.stride_px / f64::from(frames), 512.);
                 }
             }
             manifest.sprites.remove("s-walk-1");
