@@ -195,6 +195,11 @@ impl Resident {
             };
             return crate::sprite_map::walk_sprite(tick, facing, walk);
         }
+        if self.climb.is_none() && matches!(self.activity, Activity::Rest | Activity::Bask | Activity::Cool)
+            && let Some(pose) = self.gait.stop_pose(facing)
+        {
+            return pose;
+        }
         let name = {
             match self.activity {
                 Activity::Breathe => "s-breathe",
@@ -351,13 +356,23 @@ impl Resident {
             // Only advance the gait faster during ordinary travel.
             self.elapsed += dt * (pace - 1.0);
             let speed = pace * if species == "pond_turtle" { 31.0 } else { 44.0 };
-            let travel_dt = self.gait.step(*facing, dt, self.distance_driven && species == "bearded_dragon" && self.activity != Activity::Stir);
+            let travel_dt = if self.distance_driven && self.activity != Activity::Stir {
+                self.gait.ground_step(*facing, dt, species)
+            } else {
+                self.gait.step(*facing, dt, false)
+            };
             let step = distance.abs().min(speed * travel_dt);
             *x += distance.signum() * step;
             let slope = self.walking_angle(cage, *x).rad();
             self.gait.travel(step / slope.cos(), body_size(species) as f64);
         } else {
-            self.gait.reset();
+            if self.distance_driven && matches!(self.activity, Activity::Rest | Activity::Bask | Activity::Cool)
+                && self.shelter_depth <= 0. && cage.depth_at(*x, *y) <= 1.
+            {
+                self.gait.settle(dt);
+            } else {
+                self.gait.reset();
+            }
             *x += distance;
             let seeks_shelter = self.activity == Activity::Hide
                 || (species == "bearded_dragon" && self.activity == Activity::Cool);
@@ -679,6 +694,35 @@ pub fn editor_foothold(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn arrival_on_dry_ground_briefly_keeps_the_chest_up() {
+        use rand::{SeedableRng, rngs::SmallRng};
+        use crate::vivarium::{layout::LayoutLoader, inner_rect};
+        let cage = LayoutLoader::preset(Habitat::Dry).cage(inner_rect(logical_width(120), 464));
+        for species in ["pond_turtle", "bearded_dragon"] {
+            for fps in [10, 15, 30, 60] {
+                let (mut x, mut y) = foothold(&cage, species, 500.).unwrap();
+                let goal = x + 16.;
+                let mut r = Resident { target: Some(goal), remaining: 4., distance_driven: true, ..Default::default() };
+                let mut dir = Dir::Right;
+                let mut rng = SmallRng::seed_from_u64(7);
+                let mut poses = Vec::new();
+                for _ in 0..fps * 2 {
+                    r.tick(species, &cage, &mut x, &mut y, &mut dir, 1. / f64::from(fps), true, &mut rng);
+                    if !r.walking {
+                        assert_eq!(x, goal);
+                        let pose = r.sprite(dir, None);
+                        assert!(pose.mirror);
+                        if poses.last() != Some(&pose.name) {
+                            poses.push(pose.name);
+                        }
+                    }
+                }
+                assert_eq!(poses, ["s-stand-up", "s-stand-close", "s-lie"]);
+            }
+        }
+    }
+
     #[test]
     fn burst_walk_visits_the_same_target_without_overshooting() {
         use rand::{SeedableRng, rngs::SmallRng};

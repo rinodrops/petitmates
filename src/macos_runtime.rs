@@ -3453,7 +3453,8 @@ fn tick_char(
             let progress = (*elapsed / cfg.floor.turn_duration).clamp(0.0, 1.0);
             sprite_for_turn(progress, ch.facing)
         }
-        other => sprite_for_state(other, ch.facing, &ch.assets.animations),
+        other => ch.gait.desktop_stop(other, &ch.surface, ch.facing)
+            .unwrap_or_else(|| sprite_for_state(other, ch.facing, &ch.assets.animations)),
     };
     // ---- Rendering: skip Cocoa calls that are identical to last tick ----
 

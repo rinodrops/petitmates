@@ -67,7 +67,8 @@ y = 458
 
 [sprites."s-lie"]
 attachment = "line_y"
-y = 279
+x = 295
+y = 308
 
 [sprites."s-lie-sleep"]
 attachment = "line_y"
@@ -79,7 +80,8 @@ y = 291
 
 [sprites."s-sit"]
 attachment = "line_y"
-y = 257
+x = 295
+y = 308
 
 [sprites."s-stand"]
 attachment = "line_y"

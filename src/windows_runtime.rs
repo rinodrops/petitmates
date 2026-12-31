@@ -1017,7 +1017,8 @@ fn tick_char(
             let p = (*elapsed / cfg.floor.turn_duration).clamp(0.0, 1.0);
             sprite_for_turn(p, ch.facing)
         }
-        other => sprite_for_state(other, ch.facing, &ch.assets.animations),
+        other => ch.gait.desktop_stop(other, &ch.surface, ch.facing)
+            .unwrap_or_else(|| sprite_for_state(other, ch.facing, &ch.assets.animations)),
     };
 
     let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
