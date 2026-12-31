@@ -90,6 +90,7 @@ impl Session {
                 if let Some(i) = self.selected {
                     let mut selected = item(i);
                     selected["beam"] = json!(self.selected_beam());
+                    selected["climbing"] = json!(crate::vivarium::trails::is_part(&self.draft.instances[i].part));
                     if self.selected_beam().is_some() {
                         let inst = &self.draft.instances[i];
                         let pose = layout::instance_pose(inner, inst, &parts[&inst.part]);

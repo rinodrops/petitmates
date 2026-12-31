@@ -73,6 +73,9 @@ pub const GROUPS: &[Category] = &[
         ja: "流木・枝",
         en: "Wood and branches",
         items: &[
+            ("climbing_log", "登れる流木"),
+            ("climbing_perch", "樹上の足場"),
+            ("climbing_trunk", "垂直の幹"),
             ("fork_support", "二股の支持木"),
             ("long_bough", "渡し枝"),
             ("root_arch", "根のアーチ"),
@@ -620,7 +623,8 @@ impl Session {
             let Some(i) = edit::add(&mut self.draft, &id, parts) else {
                 return false;
             };
-            if !edit::transform(&mut self.draft, inner, parts, i, Some((x, y)), 1., 0.) {
+            let angle = self.draft.instances[i].angle_deg;
+            if !edit::transform(&mut self.draft, inner, parts, i, Some((x, y)), 1., angle) {
                 self.draft.instances.truncate(i);
                 return false;
             } else {
@@ -833,6 +837,9 @@ impl Session {
                     *c = (*c as u16 * gain >> 8) as u8;
                 }
             }
+        }
+        if self.selected.is_some_and(|i| super::trails::is_part(&self.draft.instances[i].part)) {
+            self.preview.trails.outline(fb, cfg);
         }
         let Some(i) = self.selected else { return };
         let inst = &self.draft.instances[i];

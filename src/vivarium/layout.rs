@@ -22,6 +22,7 @@ pub enum AngleId {
     Ramp30,
     Rise20,
     Fall20,
+    Overturned,
 }
 
 impl AngleId {
@@ -31,6 +32,7 @@ impl AngleId {
             Self::Ramp30 => 30,
             Self::Rise20 => -20,
             Self::Fall20 => 20,
+            Self::Overturned => 180,
         }
     }
 
@@ -62,7 +64,7 @@ pub enum FloorKind {
 impl FloorKind {
     pub(super) fn from_angle(id: AngleId) -> Self {
         match id {
-            AngleId::Flat => Self::Flat,
+            AngleId::Flat | AngleId::Overturned => Self::Flat,
             AngleId::Ramp30 | AngleId::Rise20 | AngleId::Fall20 => Self::Ramp,
         }
     }
@@ -543,6 +545,25 @@ pub fn load_part_catalog() -> PartCatalog {
 }
 
 pub(super) fn load_parts(include: impl Fn(&str) -> bool) -> PartCatalog {
+    // Opt-in copies keep the original solid props and old layouts unchanged.
+    let variants = super::trails::PARTS;
+    let mut parts = read_parts(|id| include(id) || variants.iter()
+        .any(|(key, source, _)| *source == id && include(key)));
+    for &(id, source, name) in variants {
+        if include(id) && let Some(mut p) = parts.get(source).cloned() {
+            p.id = id.into();
+            p.name = name.into();
+            // Leave bark above the junction for the wall pose's raised claws.
+            if id == "climbing_trunk" { p.dest_w *= 2; }
+            p.solid = false;
+            parts.insert(id.into(), p);
+        }
+    }
+    parts.retain(|key, _| include(key));
+    parts
+}
+
+fn read_parts(include: impl Fn(&str) -> bool) -> PartCatalog {
     let mut parts = PartCatalog::new();
     if include("soil01") && let Some(p) = parse_part("soil01", SOIL_TOML, SOIL_PNG) {
         parts.insert("soil01".into(), p);
@@ -841,6 +862,7 @@ impl LayoutLoader {
             cage.water_alpha = config.water.alpha;
             cage.water_fill.clone_from(&config.water.fill);
             cage.lamps = super::thermal::sources(cage.inner, &config, &cage.placed);
+            cage.trails = std::rc::Rc::new(super::trails::Network::build(cage));
         }
         self.current = config;
         true
@@ -857,7 +879,9 @@ fn part_stamps(config: &AssemblyConfig) -> Vec<(String, Option<SystemTime>, Opti
     ids.sort_unstable();
     ids.dedup();
     ids.into_iter().filter(|id| crate::manifest::is_safe_asset_name(id)).map(|id| {
-        let dir = root.join(id);
+        let source = super::trails::PARTS.iter()
+            .find(|(alias, _, _)| *alias == id.as_str()).map_or(id.as_str(), |(_, source, _)| *source);
+        let dir = root.join(source);
         (id.clone(), modified(&dir.join("part.toml")), modified(&dir.join("sprite.png")))
     }).collect()
 }
@@ -1005,7 +1029,8 @@ pub fn assemble(
             angle_id: AngleId::Flat,
         });
     }
-    super::CageLayout {
+    let mut cage = super::CageLayout {
+        trails: Default::default(),
         floors,
         bank,
         turtle_landings,
@@ -1020,7 +1045,9 @@ pub fn assemble(
         placed,
         occupancy: occ,
         preview_water_floor: None,
-    }
+    };
+    cage.trails = std::rc::Rc::new(super::trails::Network::build(&cage));
+    cage
 }
 
 #[cfg(test)]

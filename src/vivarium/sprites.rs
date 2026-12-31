@@ -46,8 +46,25 @@ impl CageSprites {
         if mirror {
             scaled = crate::vivarium::mirror_rgba(&scaled, dw, dh);
         }
-        let (w, h, rgba, fx, fy) =
-            crate::vivarium::rotate_rgba_about_foot(&scaled, dw, dh, angle.rad());
+        let (w, h, rgba, fx, fy) = if angle == crate::vivarium::AngleId::Overturned {
+            // Keep the lower edge on the landing when a turtle rocks onto its shell.
+            let n = scaled.len();
+            for i in (0..n / 2).step_by(4) {
+                for c in 0..4 {
+                    scaled.swap(i + c, n - 4 - i + c);
+                }
+            }
+            (dw, dh, scaled, dw as f64 * 0.5, dh as f64)
+        } else {
+            crate::vivarium::rotate_rgba_about_foot(&scaled, dw, dh, angle.rad())
+        };
+        // The authored wall poses reach to the left. Keep their hands on
+        // the trunk instead of centering the whole animal over the bark.
+        let fx = if name.starts_with("s-hang-wall-") {
+            w as f64 * if mirror { 0.90 } else { 0.18 }
+        } else {
+            fx
+        };
         let out = (w, h, Rc::<[u8]>::from(rgba), fx, fy);
         // Every resident shares the active cage's pixel scale. Retire all
         // rotations at obsolete sizes of this pose when the scale changes.

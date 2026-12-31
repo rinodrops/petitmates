@@ -421,6 +421,7 @@
         dry: ["砂地・流木", "Sand and driftwood"],
         pond: ["浅瀬・陸場", "Pond and basking bank"],
         shelters: ["頭骨とコルク", "Skulls and cork"],
+        branches: ["樹上のすみか", "Climbing branches"],
         copy: ["選択中の配置を複製", "Copy selected layout"],
         moveHint: [
           "ドラッグまたは「前へ」「後へ」で並べ替え",
@@ -463,7 +464,7 @@
         const box = node(
           "span",
           "scene " +
-            { dry: "wood", pond: "creek", shelters: "forest" }[cage.habitat],
+            { dry: "wood", pond: "creek", shelters: "forest", branches: "forest" }[cage.habitat],
         );
         const im = node("img", "");
         im.src = cage.image;
@@ -579,7 +580,7 @@
       function templates() {
         const container = q(".templates");
         container.replaceChildren();
-        for (const habitat of ["pond", "dry", "shelters", "copy"]) {
+        for (const habitat of ["pond", "dry", "shelters", "branches", "copy"]) {
           const c =
             habitat === "copy"
               ? current()
@@ -587,6 +588,13 @@
           if (!c) continue;
           const b = button("", () => {
             kind = habitat;
+            form.elements.height.min = kind === "branches" ? "45" : "23";
+            for (const option of form.elements.width.options)
+              option.disabled = kind === "branches" && +option.value < 90;
+            if (kind === "branches") {
+              if (+form.elements.width.value < 90) form.elements.width.value = "90";
+              if (+form.elements.height.value < 45) form.elements.height.value = "45";
+            }
             if (kind === "copy") {
               form.elements.width.value = String(c.w);
               form.elements.height.value = c.h;
@@ -618,6 +626,7 @@
         if (!presets.length) send({ action: "templates" });
         templates();
         form.reset();
+        form.elements.height.min = "23";
         form.elements.width.replaceChildren(
           ...[...new Set([45, 60, 90, 120, ...items.map((c) => c.w)])]
             .sort((a, b) => a - b)

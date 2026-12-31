@@ -190,6 +190,7 @@ impl Library {
             || name.chars().count() > 80
             || !(30..=180).contains(&width)
             || !(23..=120).contains(&height)
+            || (copy.is_none() && habitat == Habitat::Branches && (width < 90 || height < 45))
         {
             return Err(io::Error::other("Invalid vivarium name or dimensions"));
         }
@@ -211,7 +212,7 @@ impl Library {
                 };
                 let bytes = match source {
                     Some(c) => fs::read(c.path()?)?,
-                    None => habitat.builtin().as_bytes().to_vec(),
+                    None => habitat.starter(height).as_bytes().to_vec(),
                 };
                 atomic_write(&cage.path()?, &bytes)?;
                 lib.cages.push(cage);

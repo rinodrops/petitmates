@@ -1410,5 +1410,14 @@ mod tests {
         step(&mut cage);
         step(&mut cage);
         assert_eq!(cage.uploads, 5);
+
+        cage.cfg.habitat = habitat::Habitat::Branches;
+        cage.layout = LayoutLoader::preset(cage.cfg.habitat);
+        cage.layers = None;
+        let before = cage.uploads;
+        step(&mut cage);
+        step(&mut cage);
+        assert_eq!(cage.uploads, before + 1);
+        assert!(cage.foot("bearded_dragon").is_some());
     }
 }

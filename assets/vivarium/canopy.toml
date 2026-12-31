@@ -1,0 +1,20 @@
+# Extra fork for new Climbing branches layouts at least 60 cm tall.
+[[instances]]
+part = "fern"
+x = 177
+y = 278
+scale = 1.2
+
+[[instances]]
+part = "climbing_log"
+x = 329.4
+y = 200.2
+angle_deg = 22
+flip_x = true
+scale = 0.5
+
+[[instances]]
+part = "climbing_perch"
+x = 214.3
+y = 275
+scale = 0.54

@@ -177,6 +177,14 @@ Select a card and choose **Switch to This Vivarium**. Each resident is placed on
 
 Enable **Settings → Display → Startup pet placement → Restore last placement** to remember whether each startup pet was in the vivarium or in Free Roam. Named pets keep their placement when renamed or reordered. Unnamed pets use numbered slots within their species. With this setting off, or for a new pet, placement follows the active habitat. A returning resident starts on a suitable foothold in the current layout. If the vivarium starts hidden or has no suitable foothold, the pet starts in Free Roam for that launch and keeps its remembered placement.
 
+### Climbing branches
+
+Choose **New Vivarium → Climbing branches** to try a 90 × 45 cm layout. With a starting height of at least 60 cm, the template adds a leafy upper perch. Resizing an existing vivarium preserves its furnishings.
+
+Watch for bearded dragons climbing the trunk or jumping down to a lower perch. An active pond turtle may climb up, peer over the edge, slip and right itself. Leopard geckos explore low branches at night. Pets can pass along the floor under a resting neighbor. Drop a pet near the middle of a reachable perch to place it there.
+
+In **Add prop → Wood and branches**, use **Climbing log**, **Canopy perch** and **Climbing trunk**. Set one end of the log or trunk on the ground and line up the white dots with a perch. A solid line means at least one species can use the route. Dashed segments are blocked or disconnected. Leave space for the animal under the lights and away from the glass. A pet needs a way back down. The original wood props keep their previous behavior.
+
 ### Wallpaper Mode
 
 Choose one display under **Vivarium → Wallpaper Mode** to fill it with the scene behind your desktop icons. The frame and glass reflections disappear. Wallpaper Mode starts **Off** and remembers the selected display only on this device. Your system wallpaper stays unchanged and shows through transparent backgrounds.

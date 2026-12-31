@@ -20,6 +20,7 @@ pub(crate) mod layout;
 mod look;
 mod occupancy;
 mod shore;
+mod trails;
 mod thermal;
 
 pub(super) use compose::{mirror_rgba, over_layer};
@@ -255,6 +256,7 @@ impl Floor {
 
 #[derive(Clone)]
 pub struct CageLayout {
+    trails: std::rc::Rc<trails::Network>,
     pub floors: Vec<Floor>,
     pub lamps: Vec<thermal::Lamp>,
     pub bank: Option<std::rc::Rc<(layout::Part, Pose)>>,

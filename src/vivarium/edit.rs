@@ -163,8 +163,17 @@ pub fn add(cfg: &mut AssemblyConfig, id: &str, parts: &PartCatalog) -> Option<us
             _ => None,
         },
         x: 0.,
-        y: 0.,
-        angle_deg: 0.,
+        y: match id {
+            "climbing_log" => 46.,
+            "climbing_trunk" => 169.,
+            "climbing_perch" => 165.,
+            _ => 0.,
+        },
+        angle_deg: match id {
+            "climbing_log" => -10.5,
+            "climbing_trunk" => -90.,
+            _ => 0.,
+        },
         scale: 1.,
         h_anchor: HAnchor::Left,
         layer: if p.allow_back {
