@@ -9,6 +9,8 @@
 //! `assets.rs` so that `surface_to_screen_pos` in `windows.rs` can use the
 //! same formulas as `surface_to_ns_origin` in `macos.rs`.
 
+use crate::pose_cache::{Cache, Png, Variants};
+use crate::coat::Coat;
 use std::collections::HashMap;
 use std::path::Path;
 use std::{cell::RefCell, rc::Rc};
@@ -84,7 +86,8 @@ pub struct SpriteAssets {
     pub cage: crate::vivarium::sprites::CageSprites,
     pub canonical_width: f64,
     source_scale: f64,
-    rendered: RefCell<HashMap<(String, bool, u32), Rc<Sprite>>>,
+    rendered: RefCell<Cache<(String, bool, u32), Rc<Sprite>>>,
+    variants: Variants<Self>,
     anchors: HashMap<String, Anchor>,
     pub animations: HashMap<String, AnimationDef>,
     pub surfaces: SurfaceConfig,
@@ -104,18 +107,12 @@ impl SpriteAssets {
         display_width: f64,
         coat: Option<crate::coat::Coat>,
     ) -> Option<Self> {
-        Self::from_images(manifest, display_width, |name| {
+        Self::from_images(manifest, display_width, coat, |name| {
             if !crate::manifest::is_safe_asset_name(name) {
                 eprintln!("[assets] rejecting unsafe sprite name: {name:?}");
                 return None;
             }
-            let mut rgba = image::open(char_dir.join("sprite").join(format!("{name}.png")))
-                .ok()?
-                .into_rgba8();
-            if let Some(coat) = coat {
-                crate::coat::tint_image(&mut rgba, name, coat);
-            }
-            Some(rgba)
+            Png::read(std::fs::read(char_dir.join("sprite").join(format!("{name}.png"))).ok()?)
         })
     }
 
@@ -124,7 +121,7 @@ impl SpriteAssets {
     /// `embedded_assets.rs` module.  Used for the standalone exe where no
     /// external asset directory exists.
     pub fn load_embedded(
-        sprites: &[(&str, &[u8])],
+        sprites: &[(&str, &'static [u8])],
         manifest: &Manifest,
         display_width: f64,
     ) -> Option<Self> {
@@ -132,39 +129,37 @@ impl SpriteAssets {
     }
 
     pub fn load_embedded_coated(
-        sprites: &[(&str, &[u8])],
+        sprites: &[(&str, &'static [u8])],
         manifest: &Manifest,
         display_width: f64,
         coat: Option<crate::coat::Coat>,
     ) -> Option<Self> {
-        Self::from_images(manifest, display_width, |name| {
+        Self::from_images(manifest, display_width, coat, |name| {
             let (_, bytes) = sprites.iter().find(|(id, _)| *id == name)?;
-            let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
-            if let Some(coat) = coat {
-                crate::coat_mask::tint_builtin(&mut rgba, bytes, name, coat);
-            }
-            Some(rgba)
+            Png::read(*bytes)
         })
     }
 
     fn from_images(
         manifest: &Manifest,
         display_width: f64,
-        mut load: impl FnMut(&str) -> Option<image::RgbaImage>,
+        coat: Option<Coat>,
+        mut load: impl FnMut(&str) -> Option<Rc<Png>>,
     ) -> Option<Self> {
         let mut native = HashMap::new();
         let mut anchors = HashMap::new();
         for (name, info) in &manifest.sprites {
             let image = load(name)?;
-            let (w, h) = image.dimensions();
+            let (_, h) = image.size;
             anchors.insert(
                 name.clone(),
                 compute_anchor(info.x, info.y, h as f64, 1., &info.attachment),
             );
-            native.insert(name.clone(), (w, h, image.into_raw()));
+            native.insert(name.clone(), image);
         }
         Some(Self {
-            cage: crate::vivarium::sprites::CageSprites::new(native),
+            cage: crate::vivarium::sprites::CageSprites::new(native, coat),
+            variants: Variants::default(),
             canonical_width: manifest.canonical_width,
             source_scale: display_width / manifest.canonical_width.max(1.),
             rendered: RefCell::default(),
@@ -172,6 +167,15 @@ impl SpriteAssets {
             animations: manifest.animations.clone(),
             surfaces: manifest.surfaces.clone(),
         })
+    }
+
+    pub fn variant(
+        self: &Rc<Self>,
+        width: f64,
+        coat: Coat,
+        load: impl FnOnce() -> Option<Self>,
+    ) -> Rc<Self> {
+        self.variants.get(self, width, coat, load)
     }
 
     pub fn size(&self, name: &str, dpi: u32) -> (f64, f64) {
@@ -184,7 +188,7 @@ impl SpriteAssets {
     }
 
     pub fn anchor(&self, name: &str, dpi: u32) -> Option<Anchor> {
-        let &(w, h, _) = self.cage.native.get(name)?;
+        let (w, h) = self.cage.dimensions(name)?;
         let anchor = self.anchors.get(name)?;
         let (dw, dh) = self.size(name, dpi);
         Some(Anchor {
@@ -195,12 +199,12 @@ impl SpriteAssets {
 
     pub fn sprite(&self, name: &str, mirror: bool, dpi: u32) -> Option<Rc<Sprite>> {
         let key = (name.to_owned(), mirror, dpi);
-        if let Some(hit) = self.rendered.borrow().get(&key) {
-            return Some(Rc::clone(hit));
+        if let Some(hit) = self.rendered.borrow_mut().get(&key) {
+            return Some(hit);
         }
-        let (w, h, rgba) = self.cage.native.get(name)?;
+        let rgba = self.cage.pixels(name)?;
         let (dw, dh) = self.size(name, dpi);
-        let scaled = crate::vivarium::scale_rgba_triangle(rgba, *w, *h, dw as u32, dh as u32);
+        let scaled = crate::vivarium::scale_rgba_triangle(&rgba, rgba.width(), rgba.height(), dw as u32, dh as u32);
         let mut bgra = crate::vivarium::rgba_to_bgra_premul(&scaled);
         if mirror {
             bgra = mirror_bgra(&bgra, dw as usize, dh as usize);
@@ -211,7 +215,10 @@ impl SpriteAssets {
             h: dh as i32,
             bgra,
         });
-        self.rendered.borrow_mut().insert(key, Rc::clone(&sprite));
+        // Allow for all three padded highlight buffers as they are filled lazily.
+        let pad = 2 * crate::drag_light::padding(dw as u32, dh as u32) as usize;
+        let bytes = sprite.bgra.len() + 12 * (dw as usize + pad) * (dh as usize + pad);
+        self.rendered.borrow_mut().insert(key, Rc::clone(&sprite), bytes);
         Some(sprite)
     }
 }
@@ -267,16 +274,18 @@ mod tests {
             include_bytes!("../assets/bearded_dragon/manifest.toml"),
         ).unwrap();
         manifest.sprites.retain(|name, _| name == "s-stand");
-        let sprites = SpriteAssets::from_images(&manifest, manifest.canonical_width, |_| {
+        let sprites = SpriteAssets::from_images(&manifest, manifest.canonical_width, None, |_| {
             let mut image = image::RgbaImage::new(6, 4);
             image.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
-            Some(image)
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            Png::read(bytes.into_inner())
         }).unwrap();
         for dpi in [96, 144, 192] {
             assert!(sprites.anchor("s-stand", dpi).is_some());
             assert_eq!(sprites.size("s-stand", dpi).0, 6. * dpi as f64 / 96.);
         }
-        assert!(sprites.rendered.borrow().is_empty());
+        assert_eq!(sprites.rendered.borrow().len(), 0);
         for dpi in [96, 144, 192, 144, 96] {
             let a = sprites.sprite("s-stand", false, dpi).unwrap();
             let b = sprites.sprite("s-stand", true, dpi).unwrap();

@@ -707,15 +707,16 @@ fn pet_pixel_at(ch: &CharState, mouse: NSPoint) -> bool {
     let Some(pose) = &ch.last_rendered else {
         return false;
     };
-    let Some((w, h, rgba)) = ch.assets.cage.native.get(&pose.sprite_name) else {
+    let Some(rgba) = ch.assets.cage.pixels(&pose.sprite_name) else {
         return false;
     };
+    let (w, h) = rgba.dimensions();
     let panel_x = (mouse.x - frame.origin.x) / frame.size.width;
     let panel_y = (mouse.y - frame.origin.y) / frame.size.height;
-    let x = ((panel_x * *w as f64) as u32).min(w - 1);
+    let x = ((panel_x * w as f64) as u32).min(w - 1);
     let x = if pose.mirror { w - 1 - x } else { x };
-    let y = h - 1 - ((panel_y * *h as f64) as u32).min(h - 1);
-    rgba[((y * w + x) * 4 + 3) as usize] > 8
+    let y = h - 1 - ((panel_y * h as f64) as u32).min(h - 1);
+    rgba.get_pixel(x, y)[3] > 8
 }
 
 /// While ⌘ is held over a mate or the cage (or a ⌘-drag is in progress),
@@ -1847,12 +1848,12 @@ impl CharState {
         let mut pad = 0.;
         let mut lit = None;
         if self.light != DragLight::Off {
-            if let Some((sw, sh, src)) = self.assets.cage.native.get(name) {
+            if let Some(src) = self.assets.cage.pixels(name) {
                 let (w, h) = (
                     (size.width * density).round() as u32,
                     (size.height * density).round() as u32,
                 );
-                let mut rgba = vivarium::scale_rgba_triangle(src, *sw, *sh, w, h);
+                let mut rgba = vivarium::scale_rgba_triangle(&src, src.width(), src.height(), w, h);
                 if mirror {
                     rgba = vivarium::mirror_rgba(&rgba, w, h);
                 }
@@ -1872,7 +1873,7 @@ impl CharState {
             }
         }
         unsafe {
-            self.image_view.setImage(Some(lit.as_ref().unwrap_or(base)));
+            self.image_view.setImage(Some(lit.as_ref().unwrap_or(&base)));
             if self.panel.frame().size != size || self.inset != pad {
                 self.inset = pad;
                 self.panel.setFrame_display(

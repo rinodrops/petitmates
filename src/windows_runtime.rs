@@ -604,9 +604,9 @@ fn windows_coated(
     let Some(manifest) = crate::manifest::load_from_bytes(manifest_bytes) else {
         return Rc::clone(base);
     };
-    SpriteAssets::load_embedded_coated(sprites, &manifest, width, Some(coat))
-        .map(Rc::new)
-        .unwrap_or_else(|| Rc::clone(base))
+    base.variant(width, coat, || {
+        SpriteAssets::load_embedded_coated(sprites, &manifest, width, Some(coat))
+    })
 }
 
 unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: SharedConfig, spawn: crate::user_config::Spawn) -> CharState {

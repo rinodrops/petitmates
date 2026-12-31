@@ -14,6 +14,7 @@ mod manifest;
 mod pet_traits;
 mod physics;
 mod power;
+mod pose_cache;
 mod speech;
 mod sprite_map;
 mod storage;
