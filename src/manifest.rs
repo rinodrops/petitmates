@@ -137,6 +137,10 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    pub fn has_gestures(&self) -> bool {
+        (0..3).all(|i| self.sprites.contains_key(&format!("s-gesture-{i}")))
+    }
+
     /// Foot position from the left in the authored, unmirrored side view.
     pub fn feet(&self) -> HashMap<String, f64> {
         self.sprites.iter().filter_map(|(name, info)| {

@@ -134,6 +134,25 @@ pub struct Resident {
 }
 
 impl Resident {
+    pub fn gesture_ready(&self, species: &str, cage: &CageLayout, x: f64, y: f64, daylight: bool) -> bool {
+        if self.walking || self.climb.is_some() || self.shelter_depth > 0.
+            || self.target.is_none() || self.remaining <= 0.
+            || !matches!(self.activity, Activity::Rest | Activity::Cool | Activity::Bask)
+            || (species != "leopard_gecko" && !daylight) || cage.depth_at(x, y) > 1.
+        {
+            return false;
+        }
+        let reach = body_size(species) as f64 * 0.36;
+        let margin = if species == "bearded_dragon" { 155. } else { 80. };
+        let inner = cage.inner;
+        x >= inner.x as f64 + margin && x <= (inner.x + inner.w) as f64 - margin
+            && [x-reach, x+reach].into_iter().all(|px| {
+                cage.occupancy.skyline_y(px).is_some_and(|floor| {
+                    (floor-y).abs() <= 12. && cage.depth_at(px, floor) <= 1.
+                })
+            })
+    }
+
     pub fn behind_shelter(&self) -> bool {
         self.shelter_depth >= 0.5
     }
@@ -679,6 +698,27 @@ pub fn editor_foothold(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gestures_never_compete_with_water_sleep_or_shelter_entries() {
+        use crate::vivarium::{LayoutLoader, inner_rect};
+        let cage = LayoutLoader::preset(Habitat::Dry).cage(inner_rect(logical_width(120), 464));
+        let (x,y) = foothold(&cage, "pond_turtle", 500.).unwrap();
+        let mut r = Resident { target: Some(x), remaining: 5., ..Default::default() };
+        assert!(r.gesture_ready("pond_turtle",&cage,x,y,true));
+        assert!(!r.gesture_ready("pond_turtle",&cage,x,y,false));
+        assert!(!r.gesture_ready("pond_turtle",&cage,10.,y,true));
+        for activity in [Activity::Sleep, Activity::Breathe, Activity::Stir, Activity::Hide] {
+            r.activity=activity;
+            assert!(!r.gesture_ready("pond_turtle",&cage,x,y,true));
+        }
+        r.activity=Activity::Cool;
+        r.shelter_depth=0.1;
+        assert!(!r.gesture_ready("leopard_gecko",&cage,x,y,false));
+        r.shelter_depth=0.;
+        r.walking=true;
+        assert!(!r.gesture_ready("leopard_gecko",&cage,x,y,false));
+    }
+
     #[test]
     fn burst_walk_visits_the_same_target_without_overshooting() {
         use rand::{SeedableRng, rngs::SmallRng};

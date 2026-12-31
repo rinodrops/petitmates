@@ -135,3 +135,18 @@ y = 274
 attachment = "line_y"
 x = 306
 y = 274
+
+[sprites."s-gesture-0"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-gesture-1"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-gesture-2"]
+attachment = "line_y"
+x = 306
+y = 274

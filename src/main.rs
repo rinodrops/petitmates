@@ -11,6 +11,7 @@ mod device_sync;
 mod demo_behavior;
 mod engine;
 mod gait;
+mod gesture;
 mod manifest;
 mod pet_traits;
 mod physics;

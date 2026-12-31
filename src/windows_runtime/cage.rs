@@ -816,8 +816,15 @@ impl Cage {
                     daylight,
                     &mut rng,
                 );
+                let ready = ch.assets.gestures
+                    && occ.behavior.gesture_ready(ch.species, &cage, occ.x, occ.y, daylight);
+                ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt.min(0.3),
+                    ready, 0.5 + occ.behavior.effects.curiosity);
+            } else {
+                ch.gesture.cancel();
             }
-            let sr = occ.behavior.sprite(ch.facing, ch.assets.animations.get("walk"));
+            let sr = ch.gesture.sprite(crate::gesture::Scene::Cage, ch.facing)
+                .unwrap_or_else(|| occ.behavior.sprite(ch.facing, ch.assets.animations.get("walk")));
             let assets = &ch.assets;
             let (nw, nh) = assets.cage.native_size(&sr.name);
             let (dw, dh) = vivarium::mate_dest_size(

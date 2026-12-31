@@ -115,6 +115,7 @@ struct CharState {
     effective_config: crate::config::Config,
     behavior: Box<dyn BehaviorScript>,
     support_offset: i32,
+    gesture: crate::gesture::Gesture,
     gait: crate::gait::Gait,
     anim_state: State,
     facing: Dir,
@@ -659,6 +660,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         effective_config,
         behavior:        Box::new(TerrestrialBehavior::new()),
         support_offset: 0,
+        gesture: Default::default(),
         gait: Default::default(),
         anim_state:      State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 },
         facing:          Dir::Left,
@@ -754,6 +756,7 @@ fn tick_char(
     // While being dragged, skip the state machine and just render at the
     // position set by WM_MOUSEMOVE.
     if ch.drag_offset.is_some() {
+        ch.gesture.cancel();
         ch.gait.reset();
         ch.support_offset = 0;
         ch.last_tick = Instant::now(); // keep dt fresh so release doesn't jump
@@ -1009,7 +1012,11 @@ fn tick_char(
     }
 
     // Select sprite.
-    let sr = match &ch.anim_state {
+    let ready = ch.assets.gestures && ch.bubble_state.is_none()
+        && crate::gesture::desktop_ready(&ch.anim_state, &ch.surface, at_edge);
+    ch.gesture.advance(ch.species, crate::gesture::Scene::Desktop, ch.facing, dt,
+        ready, ch.behavior_engine.personality().curiosity);
+    let sr = ch.gesture.sprite(crate::gesture::Scene::Desktop, ch.facing).unwrap_or_else(|| match &ch.anim_state {
         State::Walking { dir, .. } => ch.gait.posture(*dir).unwrap_or_else(|| {
             sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations)
         }),
@@ -1018,7 +1025,7 @@ fn tick_char(
             sprite_for_turn(p, ch.facing)
         }
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
-    };
+    });
 
     let Some(sprite) = assets.sprite(&sr.name, sr.mirror, dpi) else { return };
     let (sw, sh) = (sprite.w as f64, sprite.h as f64);

@@ -87,6 +87,7 @@ pub struct SpriteAssets {
     rendered: RefCell<HashMap<(String, bool, u32), Rc<Sprite>>>,
     anchors: HashMap<String, Anchor>,
     pub animations: HashMap<String, AnimationDef>,
+    pub gestures: bool,
     pub feet: HashMap<String, f64>,
     pub surfaces: SurfaceConfig,
 }
@@ -171,6 +172,7 @@ impl SpriteAssets {
             rendered: RefCell::default(),
             anchors,
             animations: manifest.playable_animations(),
+            gestures: manifest.has_gestures(),
             feet: manifest.feet(),
             surfaces: manifest.surfaces.clone(),
         })

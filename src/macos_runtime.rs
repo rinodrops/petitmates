@@ -102,6 +102,7 @@ struct CharState {
     effective_config: Config,
     behavior: Box<dyn BehaviorScript>,
     support_offset: f64,
+    gesture: crate::gesture::Gesture,
     gait: crate::gait::Gait,
     anim_state: State,
     facing: Dir,
@@ -1501,7 +1502,8 @@ fn present_vivarium(app: &mut AppState) {
         if ch.affiliation != Affiliation::Vivarium {
             continue;
         }
-        let sr = ch.resident.sprite(ch.facing, ch.assets.animations.get("walk"));
+        let sr = ch.gesture.sprite(crate::gesture::Scene::Cage, ch.facing)
+            .unwrap_or_else(|| ch.resident.sprite(ch.facing, ch.assets.animations.get("walk")));
         let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;
@@ -1540,7 +1542,8 @@ fn present_vivarium(app: &mut AppState) {
         if ch.affiliation != Affiliation::Vivarium {
             continue;
         }
-        let sr = ch.resident.sprite(ch.facing, ch.assets.animations.get("walk"));
+        let sr = ch.gesture.sprite(crate::gesture::Scene::Cage, ch.facing)
+            .unwrap_or_else(|| ch.resident.sprite(ch.facing, ch.assets.animations.get("walk")));
         let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;
@@ -1812,6 +1815,12 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
                 daylight,
                 &mut rng,
             );
+            let ready = ch.assets.gestures
+                && ch.resident.gesture_ready(ch.species, &cage, ch.vivi_x, ch.vivi_y, daylight);
+            ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt,
+                ready, 0.5 + ch.resident.effects.curiosity);
+        } else if ch.affiliation == Affiliation::Vivarium {
+            ch.gesture.cancel();
         }
     }
 }
@@ -2373,6 +2382,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
             Box::new(TerrestrialBehavior::new())
         },
         support_offset: 0.,
+        gesture: Default::default(),
         gait: Default::default(),
         anim_state: State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 },
         facing: Dir::Left,
@@ -3179,6 +3189,7 @@ fn tick_char(
     // While dragging, skip physics and state machine — panel position is
     // updated directly by the drag event monitor.
     if ch.drag_offset.is_some() {
+        ch.gesture.cancel();
         ch.gait.reset();
         update_hover_alpha(&ch.panel, cfg, true);
         return;
@@ -3445,7 +3456,11 @@ fn tick_char(
     }
 
     // Select sprite and update panel position.
-    let sr = match &ch.anim_state {
+    let ready = ch.assets.gestures && ch.bubble_state.is_none()
+        && crate::gesture::desktop_ready(&ch.anim_state, &ch.surface, at_edge);
+    ch.gesture.advance(ch.species, crate::gesture::Scene::Desktop, ch.facing, dt,
+        ready, ch.behavior_engine.personality().curiosity);
+    let sr = ch.gesture.sprite(crate::gesture::Scene::Desktop, ch.facing).unwrap_or_else(|| match &ch.anim_state {
         State::Walking { dir, .. } => ch.gait.posture(*dir).unwrap_or_else(|| {
             sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations)
         }),
@@ -3454,7 +3469,7 @@ fn tick_char(
             sprite_for_turn(progress, ch.facing)
         }
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
-    };
+    });
     // ---- Rendering: skip Cocoa calls that are identical to last tick ----
 
     let anchor = ch.assets.anchor(&sr.name).unwrap_or(Anchor { x: 0.0, y: 0.0 });
