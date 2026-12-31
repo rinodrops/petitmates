@@ -54,6 +54,8 @@ Even pets of the same species have [individual personalities](#personality). One
 
 All three characters live system-wide — on top of your app windows and the desktop, not inside any one application.
 
+In a vivarium, a pond turtle can stroll right under a bearded dragon [basking on a branch](#climbing-branches).
+
 | Animation                                 | Preview                                            |
 | ----------------------------------------- | -------------------------------------------------- |
 | Drop in from above, stand up, look around | ![fall-land](docs/screenshots/fall-land.gif)       |
@@ -179,11 +181,16 @@ Enable **Settings → Display → Startup pet placement → Restore last placeme
 
 ### Climbing branches
 
-Choose **New Vivarium → Climbing branches** to try a 90 × 45 cm layout. With a starting height of at least 60 cm, the template adds a leafy upper perch. Resizing an existing vivarium preserves its furnishings.
+Choose **Vivarium Library → + New Vivarium → Climbing branches**. Start with a width of at least 90 cm and a height of at least 45 cm. **Set the height to 60 cm or more when you create the vivarium** for an extra leafy perch. Raising the ceiling later keeps the same furnishings. You can add branches to any saved layout in the editor.
 
-Watch for bearded dragons climbing the trunk or jumping down to a lower perch. An active pond turtle may climb up, peer over the edge, slip and right itself. Leopard geckos explore low branches at night. Pets can pass along the floor under a resting neighbor. Drop a pet near the middle of a reachable perch to place it there.
+By day, a bearded dragon may climb the trunk to bask under the lamp. An active pond turtle might follow it up. At night, look for leopard geckos exploring the lower branches. Other pets can walk along the floor beneath a resting neighbor.
 
-In **Add prop → Wood and branches**, use **Climbing log**, **Canopy perch** and **Climbing trunk**. Set one end of the log or trunk on the ground and line up the white dots with a perch. A solid line means at least one species can use the route. Dashed segments are blocked or disconnected. Leave space for the animal under the lights and away from the glass. A pet needs a way back down. The original wood props keep their previous behavior.
+**Watch for a pet peeking over the edge.** When there’s a clear landing, a bearded dragon may jump down to a lower branch or the ground. Once in a while, a pond turtle hesitates, slips, lands upside down, and rights itself. Most of the time, pets retrace their steps.
+
+- **Connect the branches.** In **Edit Vivarium… → Add prop → Wood and branches**, place one end of a **Climbing log** or **Climbing trunk** on the ground. Line up a white dot with one on a **Canopy perch**. Existing wood props keep their original behavior.
+- **Check the route.** Select a climbing prop to see its connections. A solid line marks a route that at least one species can use. Dashed segments are blocked or disconnected. Leave room for the pet between the branch and the lights or glass.
+- **Place a pet on a branch.** Hold ⌘ on macOS or Ctrl on Windows, drag the pet near the middle of a perch it can reach, and release.
+- **Add branches by the water.** Start with **Pond and basking bank**. Set the log or trunk on dry land and connect it to a perch. Keep a clear path so a turtle can surface for air and walk up the bank.
 
 ### Wallpaper Mode
 
@@ -210,7 +217,7 @@ In **Settings → Display → Vivarium Zoom**, drag the value or type a multipli
 
 When the pointer rests over the vivarium in **normal** or **front**, the entire cage fades to 10% opacity. Clicks still reach the window behind it. Move the pointer away to restore the view, or hold **⌘** on macOS or **Ctrl** on Windows to restore it immediately. Editing and **desktop** keep full opacity. To turn off fading, enable **Settings → Display → Keep the vivarium fully visible on hover**.
 
-The width presets are 45, 60, 90, and 120 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. White lines indicate which edges will move. Release to save or press Esc to cancel the resize.
+The width presets are 45, 60, 90, and 120 cm. A new **Climbing branches** vivarium requires a width of at least 90 cm. Changing the vivarium width lays more or less sand across the bottom while props and animals keep their scale. Outside the editor, hold Command (macOS) or Ctrl (Windows) and drag an empty part of the glass to move the vivarium. Its outline brightens as you drag. Drag an edge or corner with the same key to resize. White lines indicate which edges will move. Release to save or press Esc to cancel the resize.
 
 Place up to two basking lamps from **Add prop → Lighting**. Select a lamp and choose **Light** to adjust its horizontal position, suspension (0–9 cm), power (0–100 W), and beam angle (10–90°). Drag a ceiling lamp vertically to change its suspension. Set power to 0 W to turn it off. **Placement** contains the scale, rotation, flip, and removal controls. **Apply** saves each lamp separately.
 
@@ -229,6 +236,8 @@ Use a file synchronization service such as Syncthing to replicate a dedicated lo
 3. Wait for the library to reach the second device. Repeat these steps there, choosing the folder that now contains the library. You can match existing pets individually or keep same-name pets separate.
 
 **Settings → Sync** shows the connection, last successful sync, pending items, and conflicts. **Sync now** uses the saved connection. Incoming changes to pet profiles wait until Settings closes so your edits are preserved.
+
+**Update all synced devices to v2.3.0 or later before using Climbing branches or the new climbing props.** Version 2.2.0 and earlier cannot load the new template or props.
 
 Update both devices before syncing personalities. Version 2.1.0 holds profiles with personality adjustments as pending. Renaming or recoloring the same pet on that version can cause a conflict.
 
@@ -304,6 +313,15 @@ leopard_gecko_params.toml    ← optional override
 If no override file is present, built-in defaults derived from personality are used.
 
 ## Release Notes
+
+### v2.3.0
+
+**Pets can now climb branches in Vivarium.** A pond turtle can stroll beneath a basking bearded dragon, then decide to climb the trunk too.
+
+- **Try Climbing branches.** Choose **Vivarium Library → + New Vivarium → Climbing branches**. Set the height to 60 cm or more when you create it for an extra leafy perch.
+- **Watch the branch tips.** A bearded dragon may jump down to a lower perch. Once in a while, a pond turtle slips, lands upside down, and rights itself. After dark, look for leopard geckos on the low branches.
+- **Build a route in a saved vivarium.** In **Add prop → Wood and branches**, connect a Climbing log or Climbing trunk to a Canopy perch. Pets use the same routes in the glass window and in Wallpaper Mode.
+- **If you sync vivariums,** update all devices to v2.3.0 or later before using the new template or props.
 
 ### v2.2.0
 
