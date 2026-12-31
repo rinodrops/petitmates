@@ -150,8 +150,9 @@ impl Cards {
             Request::Templates => {
                 use super::Habitat;
                 let mut templates = Vec::new();
-                for habitat in [Habitat::Pond, Habitat::Dry, Habitat::Shelters] {
-                    let image = thumbnail(1280, 480, &Default::default(), habitat.builtin(), &self.parts)?;
+                for habitat in [Habitat::Pond, Habitat::Dry, Habitat::Shelters, Habitat::Branches] {
+                    let width = if habitat == Habitat::Branches { 960 } else { 1280 };
+                    let image = thumbnail(width, 480, &Default::default(), habitat.builtin(), &self.parts)?;
                     templates.push(json!({"habitat":habitat,"image":image}));
                 }
                 Ok(json!({"templates":templates}))

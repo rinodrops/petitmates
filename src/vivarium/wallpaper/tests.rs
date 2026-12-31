@@ -182,8 +182,9 @@ fn cached_wallpaper_matches_full_composition_across_lighting_and_motion() {
         (Habitat::Pond, true, (480, 800)),
         (Habitat::Shelters, false, (640, 480)),
         (Habitat::Dry, false, (825, 519)),
+        (Habitat::Branches, false, (960, 600)),
     ] {
-        let mut cfg = config(60);
+        let mut cfg = config(if habitat == Habitat::Branches {90} else {60});
         let mut display = screen(size.0, size.1);
         if habitat == Habitat::Dry {
             display.work = [7, 9, 808, 483];
