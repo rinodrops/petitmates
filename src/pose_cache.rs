@@ -5,7 +5,9 @@ use std::{borrow::Cow, cell::RefCell, collections::VecDeque, io::Cursor, rc::Rc}
 use crate::coat::Coat;
 
 pub const DISPLAY_BYTES: usize = 16 << 20;
-const NATIVE_BYTES: usize = 32 << 20;
+// Repeated steps already have display-sized entries. Retain enough full-size
+// poses for picking, recoloring and the most recent change of view.
+const NATIVE_BYTES: usize = 12 << 20;
 
 pub struct Cache<K, V> {
     entries: VecDeque<(K, V, usize)>,
@@ -101,6 +103,9 @@ pub struct Png {
 
 type NativeKey = (Rc<Png>, Option<Coat>, String);
 thread_local! {
+    // Share compressed files between sizes and colors too. The registry
+    // never extends a source's lifetime, even when a pack is replaced.
+    static SOURCES: RefCell<Vec<std::rc::Weak<Png>>> = const { RefCell::new(Vec::new()) };
     static NATIVE: RefCell<Cache<NativeKey, Rc<image::RgbaImage>>> =
         RefCell::new(Cache::new(NATIVE_BYTES));
 }
@@ -114,10 +119,23 @@ impl Png {
         if size.0 == 0 || size.1 == 0 || u64::from(size.0) * u64::from(size.1) > 16 << 20 {
             return None;
         }
-        Some(Rc::new(Self {
+        let source = Self {
             size,
             checksum: crc32fast::hash(&bytes),
             bytes,
+        };
+        Some(SOURCES.with_borrow_mut(|sources| {
+            sources.retain(|entry| entry.strong_count() > 0);
+            if let Some(existing) = sources
+                .iter()
+                .filter_map(std::rc::Weak::upgrade)
+                .find(|png| **png == source)
+            {
+                return existing;
+            }
+            let png = Rc::new(source);
+            sources.push(Rc::downgrade(&png));
+            png
         }))
     }
 
@@ -168,6 +186,7 @@ mod tests {
         let png = include_bytes!("../assets/bearded_dragon/sprite/s-stand.png");
         let a = Png::read(&png[..]).unwrap();
         let b = Png::read(png.to_vec()).unwrap();
+        assert!(Rc::ptr_eq(&a, &b));
         let c = Png::read(&include_bytes!("../assets/pond_turtle/sprite/s-stand.png")[..]).unwrap();
         assert_eq!(NATIVE.with_borrow(|cache| cache.bytes), 0);
         let original = a.pixels("s-stand", None).unwrap();
