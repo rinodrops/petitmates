@@ -117,6 +117,7 @@ struct CharState {
     support_offset: i32,
     gesture: crate::gesture::Gesture,
     gait: crate::gait::Gait,
+    wall_motion: crate::turtle_motion::Wall,
     anim_state: State,
     facing: Dir,
     surface: Surface,
@@ -662,6 +663,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         support_offset: 0,
         gesture: Default::default(),
         gait: Default::default(),
+        wall_motion: Default::default(),
         anim_state:      State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 },
         facing:          Dir::Left,
         surface:         Surface::Airborne,
@@ -758,6 +760,7 @@ fn tick_char(
     if ch.drag_offset.is_some() {
         ch.gesture.cancel();
         ch.gait.reset();
+        ch.wall_motion.reset();
         ch.support_offset = 0;
         ch.last_tick = Instant::now(); // keep dt fresh so release doesn't jump
         // Until the first movement keep the same pose that was hit.
@@ -898,6 +901,7 @@ fn tick_char(
     let stand_size = if ch.assets.feet.contains_key("s-stand") {
         (sprite_size, stand_size.1)
     } else { stand_size };
+    ch.gait.turtle = ch.species == "pond_turtle" && ch.assets.turtle_motion;
     let (travel_dt, start) = ch.gait.desktop_step(
         &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
     );
@@ -1016,7 +1020,12 @@ fn tick_char(
         && crate::gesture::desktop_ready(&ch.anim_state, &ch.surface, at_edge);
     ch.gesture.advance(ch.species, crate::gesture::Scene::Desktop, ch.facing, dt,
         ready, ch.behavior_engine.personality().curiosity);
-    let sr = ch.gesture.sprite(crate::gesture::Scene::Desktop, ch.facing).unwrap_or_else(|| match &ch.anim_state {
+    let wall = if ch.gait.turtle {
+        ch.wall_motion.sample(&ch.anim_state, &ch.surface, wins, sprite_size, cfg)
+    } else { None };
+    let wall_shift = wall.as_ref().map_or(0., |(_, dy)| *dy);
+    let sr = wall.map(|(sprite, _)| sprite)
+        .or_else(|| ch.gesture.sprite(crate::gesture::Scene::Desktop, ch.facing)).unwrap_or_else(|| match &ch.anim_state {
         State::Walking { dir, .. } => ch.gait.posture(*dir).unwrap_or_else(|| {
             sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations)
         }),
@@ -1037,7 +1046,7 @@ fn tick_char(
     );
     ch.support_offset = sr.foot_offset(&assets.feet, assets.cage.native_size(&sr.name).0, sw).round() as i32;
     let px = px - ch.support_offset;
-    let py = py - (vertical_offset(&ch.anim_state, &assets.animations) * scale).round() as i32;
+    let py = py + wall_shift.round() as i32 - (vertical_offset(&ch.anim_state, &assets.animations) * scale).round() as i32;
 
     // Hover: check whether cursor is over the sprite.
     let (alpha, level) = unsafe {

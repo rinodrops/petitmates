@@ -88,6 +88,7 @@ pub struct SpriteAssets {
     anchors: HashMap<String, Anchor>,
     pub animations: HashMap<String, AnimationDef>,
     pub gestures: bool,
+    pub turtle_motion: bool,
     pub feet: HashMap<String, f64>,
     pub surfaces: SurfaceConfig,
 }
@@ -173,6 +174,7 @@ impl SpriteAssets {
             anchors,
             animations: manifest.playable_animations(),
             gestures: manifest.has_gestures(),
+            turtle_motion: manifest.has_turtle_motion(),
             feet: manifest.feet(),
             surfaces: manifest.surfaces.clone(),
         })

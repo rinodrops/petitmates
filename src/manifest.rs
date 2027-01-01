@@ -137,6 +137,18 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Opt in only with a complete set of matching poses. Older packs
+    /// keep their own walking, wall and pause sequences.
+    pub fn has_turtle_motion(&self) -> bool {
+        self.animations.get("descend").is_some_and(|a| a.frames == 8 && a.distance_driven())
+            && self.animations.get("climb").is_some_and(|a| a.frames == 12 && a.distance_driven())
+            && [("wall", 12), ("down", 8), ("base", 5), ("rim", 4)].into_iter().all(|(kind, count)| {
+                (0..count).all(|i| self.sprites.contains_key(&format!("s-hang-{kind}-{i}")))
+            })
+            && ["s-brake-1", "s-brake-2", "s-push", "s-lower", "s-pause",
+                "s-ease-1", "s-ease-2", "s-ease-3", "s-ease-4"].iter().all(|id| self.sprites.contains_key(*id))
+    }
+
     pub fn has_gestures(&self) -> bool {
         (0..3).all(|i| self.sprites.contains_key(&format!("s-gesture-{i}")))
     }

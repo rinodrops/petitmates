@@ -104,6 +104,7 @@ struct CharState {
     support_offset: f64,
     gesture: crate::gesture::Gesture,
     gait: crate::gait::Gait,
+    wall_motion: crate::turtle_motion::Wall,
     anim_state: State,
     facing: Dir,
     surface: Surface,
@@ -1564,6 +1565,7 @@ fn present_vivarium(app: &mut AppState) {
             continue;
         };
         let offset = sr.foot_offset(&ch.assets.feet, nsw, dw as f64);
+        let fx = ch.resident.grip_x(dw, sr.mirror).unwrap_or(fx);
         let (fx, fy) = (fx + offset * angle.rad().cos(), fy + offset * angle.rad().sin());
         let px = (ch.vivi_x * sx - fx).round() as i32;
         let py = (foot_y * sy - fy).round() as i32;
@@ -1804,6 +1806,7 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
             && v.residents.captured() != Some(ch.resident_id())
         {
             ch.resident.effects = ch.behavior_engine.vivarium_effects();
+            ch.resident.turtle_motion(ch.species == "pond_turtle" && ch.assets.turtle_motion);
             ch.resident.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
             ch.resident.tick(
                 ch.species,
@@ -2384,6 +2387,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         support_offset: 0.,
         gesture: Default::default(),
         gait: Default::default(),
+        wall_motion: Default::default(),
         anim_state: State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 },
         facing: Dir::Left,
         surface: Surface::Airborne,
@@ -3191,6 +3195,7 @@ fn tick_char(
     if ch.drag_offset.is_some() {
         ch.gesture.cancel();
         ch.gait.reset();
+        ch.wall_motion.reset();
         update_hover_alpha(&ch.panel, cfg, true);
         return;
     }
@@ -3335,6 +3340,7 @@ fn tick_char(
     let stand_size = if ch.assets.feet.contains_key("s-stand") {
         (sprite_size, stand_size.1)
     } else { stand_size };
+    ch.gait.turtle = ch.species == "pond_turtle" && ch.assets.turtle_motion;
     let (travel_dt, start) = ch.gait.desktop_step(
         &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
     );
@@ -3460,7 +3466,12 @@ fn tick_char(
         && crate::gesture::desktop_ready(&ch.anim_state, &ch.surface, at_edge);
     ch.gesture.advance(ch.species, crate::gesture::Scene::Desktop, ch.facing, dt,
         ready, ch.behavior_engine.personality().curiosity);
-    let sr = ch.gesture.sprite(crate::gesture::Scene::Desktop, ch.facing).unwrap_or_else(|| match &ch.anim_state {
+    let wall = if ch.gait.turtle {
+        ch.wall_motion.sample(&ch.anim_state, &ch.surface, wins, sprite_size, cfg)
+    } else { None };
+    let wall_shift = wall.as_ref().map_or(0., |(_, dy)| *dy);
+    let sr = wall.map(|(sprite, _)| sprite)
+        .or_else(|| ch.gesture.sprite(crate::gesture::Scene::Desktop, ch.facing)).unwrap_or_else(|| match &ch.anim_state {
         State::Walking { dir, .. } => ch.gait.posture(*dir).unwrap_or_else(|| {
             sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations)
         }),
@@ -3480,6 +3491,7 @@ fn tick_char(
     let mut origin = surface_to_ns_origin(&ch.surface, ch.char_pos, sz, anchor, stand_anchor_y, wins, si);
     ch.support_offset = sr.foot_offset(&ch.assets.feet, ch.assets.cage.native_size(&sr.name).0, sz.0);
     origin.x -= ch.support_offset;
+    origin.y -= wall_shift;
     let y_offset = vertical_offset(&ch.anim_state, &ch.assets.animations);
     let z_host   = surface_host_win_id(&ch.surface).or_else(|| {
         match &ch.anim_state {

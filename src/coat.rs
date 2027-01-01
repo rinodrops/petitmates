@@ -279,11 +279,63 @@ fn wrap_deg(d: f64) -> f64 {
 
 fn mask_for(sprite: &str) -> Option<RgbaImage> {
     let bytes: &[u8] = match sprite {
+        "s-hang-base-0" => include_bytes!("../assets/pond_turtle/mask/s-hang-base-0.png"),
+        "s-hang-base-1" => include_bytes!("../assets/pond_turtle/mask/s-hang-base-1.png"),
+        "s-hang-base-2" => include_bytes!("../assets/pond_turtle/mask/s-hang-base-2.png"),
+        "s-hang-base-3" => include_bytes!("../assets/pond_turtle/mask/s-hang-base-3.png"),
+        "s-hang-base-4" => include_bytes!("../assets/pond_turtle/mask/s-hang-base-4.png"),
+        "s-hang-wall-0" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-0.png"),
+        "s-hang-wall-1" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-1.png"),
+        "s-hang-wall-2" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-2.png"),
+        "s-hang-wall-3" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-3.png"),
+        "s-hang-wall-4" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-4.png"),
+        "s-hang-wall-5" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-5.png"),
+        "s-hang-wall-6" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-6.png"),
+        "s-hang-wall-7" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-7.png"),
+        "s-hang-wall-8" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-8.png"),
+        "s-hang-wall-9" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-9.png"),
+        "s-hang-wall-10" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-10.png"),
+        "s-hang-wall-11" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-11.png"),
+        "s-hang-down-0" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-0.png"),
+        "s-hang-down-1" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-1.png"),
+        "s-hang-down-2" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-2.png"),
+        "s-hang-down-3" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-3.png"),
+        "s-hang-down-4" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-4.png"),
+        "s-hang-down-5" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-5.png"),
+        "s-hang-down-6" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-6.png"),
+        "s-hang-down-7" => include_bytes!("../assets/pond_turtle/mask/s-hang-down-7.png"),
+        "f-hang-corner" => include_bytes!("../assets/pond_turtle/mask/f-hang-corner.png"),
+        "f-lie" => include_bytes!("../assets/pond_turtle/mask/f-lie.png"),
+        "f-lie-sleep" => include_bytes!("../assets/pond_turtle/mask/f-lie-sleep.png"),
+        "f-shocked" => include_bytes!("../assets/pond_turtle/mask/f-shocked.png"),
+        "f-sit" => include_bytes!("../assets/pond_turtle/mask/f-sit.png"),
+        "f-stand" => include_bytes!("../assets/pond_turtle/mask/f-stand.png"),
+        "s-pause" => include_bytes!("../assets/pond_turtle/mask/s-pause.png"),
+        "s-push" => include_bytes!("../assets/pond_turtle/mask/s-push.png"),
+        "s-hang-rim-0" => include_bytes!("../assets/pond_turtle/mask/s-hang-rim-0.png"),
+        "s-hang-rim-1" => include_bytes!("../assets/pond_turtle/mask/s-hang-rim-1.png"),
+        "s-hang-rim-2" => include_bytes!("../assets/pond_turtle/mask/s-hang-rim-2.png"),
+        "s-hang-rim-3" => include_bytes!("../assets/pond_turtle/mask/s-hang-rim-3.png"),
+        "s-brake-1" => include_bytes!("../assets/pond_turtle/mask/s-brake-1.png"),
+        "s-brake-2" => include_bytes!("../assets/pond_turtle/mask/s-brake-2.png"),
+        "s-breathe" => include_bytes!("../assets/pond_turtle/mask/s-breathe.png"),
+        "s-ease-1" => include_bytes!("../assets/pond_turtle/mask/s-ease-1.png"),
+        "s-ease-2" => include_bytes!("../assets/pond_turtle/mask/s-ease-2.png"),
+        "s-ease-3" => include_bytes!("../assets/pond_turtle/mask/s-ease-3.png"),
+        "s-ease-4" => include_bytes!("../assets/pond_turtle/mask/s-ease-4.png"),
+        "s-gesture-0" => include_bytes!("../assets/pond_turtle/mask/s-gesture-0.png"),
+        "s-gesture-1" => include_bytes!("../assets/pond_turtle/mask/s-gesture-1.png"),
+        "s-gesture-2" => include_bytes!("../assets/pond_turtle/mask/s-gesture-2.png"),
+        "s-hang-corner" => include_bytes!("../assets/pond_turtle/mask/s-hang-corner.png"),
+        "s-jump" => include_bytes!("../assets/pond_turtle/mask/s-jump.png"),
+        "s-lie" => include_bytes!("../assets/pond_turtle/mask/s-lie.png"),
+        "s-lie-sleep" => include_bytes!("../assets/pond_turtle/mask/s-lie-sleep.png"),
+        "s-lower" => include_bytes!("../assets/pond_turtle/mask/s-lower.png"),
+        "s-peek-down" => include_bytes!("../assets/pond_turtle/mask/s-peek-down.png"),
+        "s-sit" => include_bytes!("../assets/pond_turtle/mask/s-sit.png"),
         "s-stand" => include_bytes!("../assets/pond_turtle/mask/s-stand.png"),
         "s-stand-close" => include_bytes!("../assets/pond_turtle/mask/s-stand-close.png"),
         "s-stand-up" => include_bytes!("../assets/pond_turtle/mask/s-stand-up.png"),
-        "s-sit" => include_bytes!("../assets/pond_turtle/mask/s-sit.png"),
-        "s-lie" => include_bytes!("../assets/pond_turtle/mask/s-lie.png"),
         "s-walk-0" => include_bytes!("../assets/pond_turtle/mask/s-walk-0.png"),
         "s-walk-1" => include_bytes!("../assets/pond_turtle/mask/s-walk-1.png"),
         "s-walk-2" => include_bytes!("../assets/pond_turtle/mask/s-walk-2.png"),
@@ -292,12 +344,6 @@ fn mask_for(sprite: &str) -> Option<RgbaImage> {
         "s-walk-5" => include_bytes!("../assets/pond_turtle/mask/s-walk-5.png"),
         "s-walk-6" => include_bytes!("../assets/pond_turtle/mask/s-walk-6.png"),
         "s-walk-7" => include_bytes!("../assets/pond_turtle/mask/s-walk-7.png"),
-        "s-gesture-0" => include_bytes!("../assets/pond_turtle/mask/s-gesture-0.png"),
-        "s-gesture-1" => include_bytes!("../assets/pond_turtle/mask/s-gesture-1.png"),
-        "s-gesture-2" => include_bytes!("../assets/pond_turtle/mask/s-gesture-2.png"),
-        "s-hang-wall-0" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-0.png"),
-        "s-hang-wall-1" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-1.png"),
-        "s-hang-wall-2" => include_bytes!("../assets/pond_turtle/mask/s-hang-wall-2.png"),
         _ => return None,
     };
     image::load_from_memory(bytes)
@@ -591,8 +637,8 @@ mod tests {
         let coat = Coat::TurtleColor { shell, skin: RegionColor::Original };
         let mut runtime = original.clone();
         tint_image(&mut runtime, sprite, coat);
-        assert_eq!(runtime.get_pixel(144, 236), original.get_pixel(144, 236));
-        assert_ne!(runtime.get_pixel(305, 337), original.get_pixel(305, 337));
+        assert_eq!(runtime.get_pixel(165, 250), original.get_pixel(165, 250));
+        assert_ne!(runtime.get_pixel(281, 333), original.get_pixel(281, 333));
     }
 
     #[test]
@@ -607,8 +653,8 @@ mod tests {
             },
         );
         let img = image::load_from_memory(&tinted).unwrap().to_rgba8();
-        let shell = hsv(*img.get_pixel(305, 337));
-        let skin = hsv(*img.get_pixel(144, 236));
+        let shell = hsv(*img.get_pixel(281, 333));
+        let skin = hsv(*img.get_pixel(165, 250));
         assert!(
             (shell.0 - 200.0).abs() < 8.0,
             "shell hue {}",

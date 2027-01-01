@@ -380,6 +380,21 @@ pub fn apply_gravity(anim_state: &mut State, gravity: f64, dt: f64) {
     }
 }
 
+// Very short windows may be shorter than half of the hanging pose.
+fn wall_entry_y(requested: f64, hang_h: f64, height: f64) -> f64 {
+    let bottom = (height - 4.).max(0.);
+    requested.clamp((hang_h * 0.5).min(bottom), bottom)
+}
+
+#[cfg(test)]
+#[test]
+fn short_wall_entries_stay_inside_the_window() {
+    assert_eq!(wall_entry_y(120., 320., 80.), 76.);
+    assert_eq!(wall_entry_y(3., 320., 2.), 0.);
+    assert_eq!(wall_entry_y(75., 200., 360.), 100.);
+    assert_eq!(wall_entry_y(126., 200., 360.), 126.);
+}
+
 /// When airborne and the character reaches its target X, snap to the wall.
 pub fn check_airborne_arrival(
     anim_state: &mut State,
@@ -416,7 +431,7 @@ pub fn check_airborne_arrival(
                 *anim_state = State::Observing { elapsed: 0.0, duration: 3.0 };
             }
             LandingMode::ClimbFromCurrent | LandingMode::ClimbFromBottom => {
-                let y_local = (pos.1 + jump_h / 2.0 - win.y).clamp(hang_h / 2.0, win.h - 4.0);
+                let y_local = wall_entry_y(pos.1 + jump_h / 2.0 - win.y, hang_h, win.h);
                 pos.0 = match target_side {
                     Side::Right => win.right() - stand_w,
                     Side::Left  => win.x,
@@ -672,14 +687,14 @@ fn resolve_wall_entry(
             Some(Surface::WindowTop { win_id: win.id, x_local })
         }
         LandingMode::ClimbFromCurrent => {
-            let y_local = (launch_cy - win.y).clamp(hang_h / 2.0, win.h - 4.0);
+            let y_local = wall_entry_y(launch_cy - win.y, hang_h, win.h);
             pos.0 = match side { Side::Right => win.right() - stand_w, Side::Left => win.x };
             pos.1 = win.y + y_local;
             *facing = match side { Side::Left => Dir::Right, Side::Right => Dir::Left };
             Some(Surface::WindowWall { win_id: win.id, side, y_local })
         }
         LandingMode::ClimbFromBottom => {
-            let y_local = (win.h - hang_h / 2.0).clamp(hang_h / 2.0, win.h - 4.0);
+            let y_local = wall_entry_y(win.h - hang_h / 2.0, hang_h, win.h);
             pos.0 = match side { Side::Right => win.right() - stand_w, Side::Left => win.x };
             pos.1 = win.y + y_local;
             *facing = match side { Side::Left => Dir::Right, Side::Right => Dir::Left };

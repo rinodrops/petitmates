@@ -85,6 +85,8 @@ impl Leg {
 pub(super) struct Trip {
     graph: Weak<Network>,
     grip_offset: f64,
+    trunk_start: Option<Point>,
+    contact: Option<(crate::turtle_motion::Pose, f64)>,
     legs: VecDeque<Leg>,
     origin: Point,
     time: f64,
@@ -94,6 +96,8 @@ impl Trip {
     fn new(graph: &Rc<Network>, species: &str, legs: VecDeque<Leg>, origin: Point) -> Self {
         Self {
             graph: Rc::downgrade(graph),
+            trunk_start: None,
+            contact: None,
             grip_offset: if species == "pond_turtle" { 80. } else { 165. },
             legs,
             origin,
@@ -101,7 +105,39 @@ impl Trip {
         }
     }
 
+    // A trunk is split at its midpoint for routing. Keep the same phase
+    // across adjacent vertical edges and only mount at the outer endpoints.
+    fn update_contact(&mut self, y: f64, enabled: bool) {
+        self.contact = None;
+        if !enabled || self.legs.front().is_none_or(|leg| leg.motion != Motion::Grip) {
+            self.trunk_start = None;
+            return;
+        }
+        let from = *self.trunk_start.get_or_insert(self.origin);
+        let up = self.legs[0].end.1 < self.origin.1;
+        let mut target = self.origin;
+        for leg in &self.legs {
+            if leg.motion != Motion::Grip || (leg.end.1 < target.1) != up {
+                break;
+            }
+            target = leg.end;
+        }
+        let scale = super::TURTLE_SIZE as f64 / 512.;
+        let height = (from.1 - target.1).abs().max(0.01);
+        let t = (y - from.1).abs() / height;
+        let pose = crate::turtle_motion::trunk(height / scale, t, up);
+        let bottom = from.1.min(target.1) + (pose.y + crate::turtle_motion::HALF_HEIGHT) * scale;
+        self.contact = Some((pose, bottom));
+    }
+
+    pub(super) fn grip_x(&self, width: u32, mirror: bool) -> Option<f64> {
+        Some(self.contact?.0.grip_x(width, mirror))
+    }
+
     pub(super) fn grip_foot(&self, cage: &CageLayout, x: f64, y: f64) -> Option<f64> {
+        if let Some((_, bottom)) = self.contact {
+            return Some(bottom);
+        }
         if self.legs.front()?.motion != Motion::Grip {
             return None;
         }
@@ -121,6 +157,9 @@ impl Trip {
     }
 
     pub(super) fn sprite(&self, facing: Dir, elapsed: f64, warming: f64) -> Option<SpriteRef> {
+        if let Some((pose, _)) = self.contact {
+            return Some(pose.sprite(facing == Dir::Right));
+        }
         let name = match self.legs.front()?.motion {
             Motion::Approach | Motion::Walk(_) => return None,
             Motion::Grip => [
@@ -429,8 +468,10 @@ impl Resident {
             });
             if trip.legs.is_empty() {
                 self.climb = None;
+                return;
             }
         }
+        trip.update_contact(*y, self.gait.turtle);
     }
 }
 

@@ -805,6 +805,7 @@ impl Cage {
             };
             if self.editor.is_none() && self.residents.captured() != Some(ch.hwnd as usize) {
                 occ.behavior.effects = ch.behavior_engine.vivarium_effects();
+                occ.behavior.turtle_motion(ch.species == "pond_turtle" && ch.assets.turtle_motion);
                 occ.behavior.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
                 occ.behavior.tick(
                     ch.species,
@@ -845,6 +846,7 @@ impl Cage {
                 .behavior
                 .drawing_foot(&cage, occ.x, occ.y, ch.facing, time);
             let offset = sr.foot_offset(&assets.feet, nw, dw as f64);
+            let fx = occ.behavior.grip_x(dw, sr.mirror).unwrap_or(fx);
             let (fx, fy) = (fx + offset * angle.rad().cos(), fy + offset * angle.rad().sin());
             let x = (occ.x * sx - fx).round() as i32;
             let y = (foot * sy - fy).round() as i32;

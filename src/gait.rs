@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Gait {
+    pub turtle: bool,
+    resume: bool,
     dir: Option<Dir>,
     elapsed: f64,
     distance: f64,
@@ -48,12 +50,17 @@ fn burst_time(time: f64) -> f64 {
 
 impl Gait {
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            turtle: self.turtle,
+            ..Self::default()
+        };
     }
 
     pub fn step(&mut self, dir: Dir, dt: f64, burst: bool) -> f64 {
         if self.dir != Some(dir) || self.burst != burst || self.stopped.is_some() {
+            let resume = self.stopped.is_some() && self.dir == Some(dir);
             self.reset();
+            self.resume = resume;
             self.dir = Some(dir);
             self.burst = burst;
         }
@@ -85,7 +92,7 @@ impl Gait {
     pub fn settle(&mut self, dt: f64) {
         if self.has_stop {
             let t = self.stopped.unwrap_or_else(|| self.initial_stop()) + dt;
-            if t < 0.62 {
+            if t < if self.turtle { 1.82 } else { 0.62 } {
                 self.stopped = Some(t);
                 return;
             }
@@ -99,7 +106,22 @@ impl Gait {
         }
         let t = self.stopped.unwrap_or_else(|| self.initial_stop());
         Some(SpriteRef {
-            name: if t < 0.12 {
+            name: if self.turtle {
+                // Keep the chest up for a brief pause, then lower it into the
+                // seated silhouette before returning to the idle behavior.
+                match (t * 60.) as u32 {
+                    0..=3 => "s-brake-1",
+                    4..=7 => "s-brake-2",
+                    8..=11 => "s-push",
+                    12..=15 => "s-lower",
+                    16..=83 => "s-pause",
+                    84..=88 => "s-ease-1",
+                    89..=93 => "s-ease-2",
+                    94..=98 => "s-ease-3",
+                    99..=103 => "s-ease-4",
+                    _ => "s-sit",
+                }
+            } else if t < 0.12 {
                 "s-stand-up"
             } else {
                 "s-stand-close"
@@ -126,7 +148,17 @@ impl Gait {
             return None;
         }
         let t = self.elapsed % 1.4;
-        let name = if self.burst {
+        let name = if self.turtle && self.has_stop {
+            if self.resume {
+                ["s-lower", "s-push", "s-brake-2", "s-brake-1"]
+                    .get((self.elapsed * 15.) as usize)
+                    .copied()?
+            } else if self.elapsed <= 0.105 {
+                "s-push"
+            } else {
+                return None;
+            }
+        } else if self.burst {
             if t < 0.06 || (0.86..0.98).contains(&t) || t >= 1.32 {
                 "s-stand-up"
             } else if t >= 0.98 {

@@ -48,12 +48,12 @@ impl Habitat {
     }
 }
 
-// The 335 px breathing pose has its nostril at y=14. Place the water at
-// source y=17, between the raised nostril and the top of the eye.
+// The approved 656 x 386 pose raises the nostril to (75, 66).
+// Keep the water between the raised nostril and the eye.
 const TURTLE_SIZE: u32 = 120;
-const BREATH_DEPTH: f64 = (335.0 - 17.0) * TURTLE_SIZE as f64 / 512.0;
+const BREATH_DEPTH: f64 = (386.0 - 68.0) * TURTLE_SIZE as f64 / 512.0;
 
-const NOSE_OFFSET: f64 = (275.0 - 22.0) * TURTLE_SIZE as f64 / 512.0;
+const NOSE_OFFSET: f64 = (328.0 - 75.0) * TURTLE_SIZE as f64 / 512.0;
 
 fn nose_fits_in_pool(cage: &CageLayout, x: f64) -> bool {
     cage.water_bounds.contains(&(x - NOSE_OFFSET)) && cage.water_bounds.contains(&(x + NOSE_OFFSET))
@@ -134,6 +134,14 @@ pub struct Resident {
 }
 
 impl Resident {
+    pub fn turtle_motion(&mut self, enabled: bool) {
+        self.gait.turtle = enabled;
+    }
+
+    pub fn grip_x(&self, width: u32, mirror: bool) -> Option<f64> {
+        self.climb.as_ref()?.grip_x(width, mirror)
+    }
+
     pub fn gesture_ready(&self, species: &str, cage: &CageLayout, x: f64, y: f64, daylight: bool) -> bool {
         if self.walking || self.climb.is_some() || self.shelter_depth > 0.
             || self.target.is_none() || self.remaining <= 0.
@@ -171,7 +179,7 @@ impl Resident {
             // the painted top face of the sand, branch or bank.
             return y + 5.0 - self.shelter_rise * self.shelter_depth;
         }
-        // The nose is 22 px from the left edge of the 550 px breathing sprite.
+        // Reflect the nose around the body pivot.
         let nose_x = if facing == Dir::Right {
             x + NOSE_OFFSET
         } else {
@@ -1189,8 +1197,8 @@ mod tests {
                 let surface = cage.water_surface(x + direction * 253.0 * scale, 0.5);
                 let foot = resident.drawing_foot(cage, x, y, facing, 0.5);
                 assert!((y - foot).abs() < 7.0, "no nearby foothold in {cm} cm");
-                let nostril = foot - (335.0 - 14.0) * scale;
-                let eye_top = foot - (335.0 - 23.0) * scale;
+                let nostril = foot - (386.0 - 66.0) * scale;
+                let eye_top = foot - (386.0 - 73.0) * scale;
                 assert!(nostril < surface && surface < eye_top);
                 breathed = true;
             }
