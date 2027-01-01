@@ -161,6 +161,7 @@ impl Wall {
     pub fn reset(&mut self) {
         self.start = None
     }
+    #[cfg(test)]
     pub fn sample(
         &mut self,
         state: &State,
@@ -169,8 +170,23 @@ impl Wall {
         size: f64,
         cfg: &Config,
     ) -> Option<(SpriteRef, f64)> {
+        self.sample_for(state, surface, wins, size, cfg, false)
+    }
+
+    pub fn sample_for(
+        &mut self,
+        state: &State,
+        surface: &Surface,
+        wins: &[WinInfo],
+        size: f64,
+        cfg: &Config,
+        dragon: bool,
+    ) -> Option<(SpriteRef, f64)> {
         if let Surface::WindowUpperCorner { side, .. } = surface {
             self.reset();
+            if dragon {
+                return crate::dragon_motion::corner(state, *side, cfg);
+            }
             let t = match state {
                 State::CornerTransitionSide {
                     elapsed,
@@ -230,6 +246,14 @@ impl Wall {
                 y
             }
         };
+        if dragon {
+            let entry = match state {
+                State::WallEntry { elapsed } => Some(elapsed / cfg.wall.entry_hold.max(0.001)),
+                _ => None,
+            };
+            let pose = crate::dragon_motion::wall(height, origin, y, up, entry);
+            return Some(crate::dragon_motion::window_sprite(pose, side, y, scale));
+        }
         let pose = if up {
             if let State::WallEntry { elapsed } = state
                 && (height - origin - HALF_HEIGHT).abs() < 8.

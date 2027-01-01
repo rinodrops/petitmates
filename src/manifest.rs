@@ -149,6 +149,21 @@ impl Manifest {
                 "s-ease-1", "s-ease-2", "s-ease-3", "s-ease-4"].iter().all(|id| self.sprites.contains_key(*id))
     }
 
+    pub fn has_dragon_motion(&self) -> bool {
+        [("climb", "wall", 12), ("descend", "down", 12)].iter().all(|(key, group, n)| {
+            self.animations.get(*key).is_some_and(|a| a.frames == *n && a.distance_driven())
+                && (0..*n).all(|i| self.sprites.contains_key(&format!("s-hang-{group}-{i}")))
+        }) && self.animations.get("walk").is_some_and(|a| a.frames == 12 && a.distance_driven())
+            && (0..12).all(|i| self.sprites.contains_key(&format!("s-walk-{i}")))
+            && ["entry", "exit"].iter().all(|group| {
+                (0..17).all(|i| self.sprites.contains_key(&format!("s-hang-{group}-{i}")))
+            })
+            && ["s-brake-1", "s-brake-2", "s-push", "s-lower", "s-pause", "s-settle",
+                "s-stand-close", "s-sit", "s-relax-1", "s-relax-2", "s-relax-3",
+                "s-hang-plant", "s-hang-hook", "s-hang-pull", "s-hang-clear", "s-hang-sweep",
+                "s-hang-corner", "f-hang-corner"].iter().all(|id| self.sprites.contains_key(*id))
+    }
+
     pub fn has_gestures(&self) -> bool {
         (0..3).all(|i| self.sprites.contains_key(&format!("s-gesture-{i}")))
     }

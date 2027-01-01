@@ -82,11 +82,31 @@ impl Leg {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Contact {
+    Turtle(crate::turtle_motion::Pose),
+    Dragon(crate::dragon_motion::Pose),
+}
+impl Contact {
+    fn grip_x(self, width: u32, mirror: bool) -> f64 {
+        match self {
+            Self::Turtle(p) => p.grip_x(width, mirror),
+            Self::Dragon(p) => p.grip_x(width, mirror),
+        }
+    }
+    fn sprite(self, mirror: bool) -> SpriteRef {
+        match self {
+            Self::Turtle(p) => p.sprite(mirror),
+            Self::Dragon(p) => p.sprite(mirror),
+        }
+    }
+}
+
 pub(super) struct Trip {
     graph: Weak<Network>,
     grip_offset: f64,
     trunk_start: Option<Point>,
-    contact: Option<(crate::turtle_motion::Pose, f64)>,
+    contact: Option<(Contact, f64)>,
     legs: VecDeque<Leg>,
     origin: Point,
     time: f64,
@@ -107,9 +127,9 @@ impl Trip {
 
     // A trunk is split at its midpoint for routing. Keep the same phase
     // across adjacent vertical edges and only mount at the outer endpoints.
-    fn update_contact(&mut self, y: f64, enabled: bool) {
+    fn update_contact(&mut self, y: f64, turtle: bool, dragon: bool) {
         self.contact = None;
-        if !enabled || self.legs.front().is_none_or(|leg| leg.motion != Motion::Grip) {
+        if !(turtle || dragon) || self.legs.front().is_none_or(|leg| leg.motion != Motion::Grip) {
             self.trunk_start = None;
             return;
         }
@@ -122,12 +142,18 @@ impl Trip {
             }
             target = leg.end;
         }
-        let scale = super::TURTLE_SIZE as f64 / 512.;
         let height = (from.1 - target.1).abs().max(0.01);
         let t = (y - from.1).abs() / height;
+        if dragon {
+            let scale = super::body_size("bearded_dragon") as f64 / 512.;
+            let pose = crate::dragon_motion::trunk(height / scale, t, up);
+            self.contact = Some((Contact::Dragon(pose), from.1.min(target.1) + pose.bottom * scale));
+            return;
+        }
+        let scale = super::TURTLE_SIZE as f64 / 512.;
         let pose = crate::turtle_motion::trunk(height / scale, t, up);
         let bottom = from.1.min(target.1) + (pose.y + crate::turtle_motion::HALF_HEIGHT) * scale;
-        self.contact = Some((pose, bottom));
+        self.contact = Some((Contact::Turtle(pose), bottom));
     }
 
     pub(super) fn grip_x(&self, width: u32, mirror: bool) -> Option<f64> {
@@ -471,7 +497,7 @@ impl Resident {
                 return;
             }
         }
-        trip.update_contact(*y, self.gait.turtle);
+        trip.update_contact(*y, self.gait.turtle, self.gait.dragon);
     }
 }
 

@@ -1807,6 +1807,7 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
             && v.residents.captured() != Some(ch.resident_id())
         {
             ch.resident.effects = ch.behavior_engine.vivarium_effects();
+            ch.resident.dragon_motion(ch.species == "bearded_dragon" && ch.assets.dragon_motion);
             ch.resident.turtle_motion(ch.species == "pond_turtle" && ch.assets.turtle_motion);
             ch.resident.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
             ch.resident.tick(
@@ -1821,6 +1822,9 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
             );
             let ready = ch.assets.gestures
                 && ch.resident.gesture_ready(ch.species, &cage, ch.vivi_x, ch.vivi_y, daylight);
+            if ready && ch.assets.dragon_motion {
+                ch.gesture.prepare_alert(true, ch.resident.resting_pose());
+            }
             ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt,
                 ready, 0.5 + ch.resident.effects.curiosity);
         } else if ch.affiliation == Affiliation::Vivarium {
@@ -3341,6 +3345,7 @@ fn tick_char(
     let stand_size = if ch.assets.feet.contains_key("s-stand") {
         (sprite_size, stand_size.1)
     } else { stand_size };
+    ch.gait.dragon = ch.species == "bearded_dragon" && ch.assets.dragon_motion;
     ch.gait.turtle = ch.species == "pond_turtle" && ch.assets.turtle_motion;
     let (travel_dt, start) = ch.gait.desktop_step(
         &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
@@ -3465,10 +3470,11 @@ fn tick_char(
     // Select sprite and update panel position.
     let ready = ch.assets.gestures && ch.bubble_state.is_none()
         && crate::gesture::desktop_ready(&ch.anim_state, &ch.surface, at_edge);
+    ch.gesture.prepare_desktop(ch.gait.dragon, &ch.anim_state);
     ch.gesture.advance(ch.species, crate::gesture::Scene::Desktop, ch.facing, dt,
         ready, ch.behavior_engine.personality().curiosity);
-    let wall = if ch.gait.turtle {
-        ch.wall_motion.sample(&ch.anim_state, &ch.surface, wins, sprite_size, cfg)
+    let wall = if ch.gait.turtle || ch.gait.dragon {
+        ch.wall_motion.sample_for(&ch.anim_state, &ch.surface, wins, sprite_size, cfg, ch.gait.dragon)
     } else { None };
     let wall_shift = wall.as_ref().map_or(0., |(_, dy)| *dy);
     let sr = wall.map(|(sprite, _)| sprite)

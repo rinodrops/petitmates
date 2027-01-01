@@ -339,3 +339,30 @@ fn turtle_trunk_contact_survives_the_middle_socket_and_both_cage_scales() {
     assert_eq!(seen.len(), 29, "Trunk frames: {seen:?}");
     assert!(grip_runs > 2);
 }
+
+#[test]
+fn dragon_can_mount_rest_and_return_on_the_existing_trunk() {
+    let cage = LayoutLoader::preset(Habitat::Branches).cage(inner_rect(960, 480));
+    let mut r = Resident::default();
+    r.dragon_motion(true);
+    r.distance_driven = true;
+    let (mut x, mut y) = foothold(&cage, DRAGON, 490.).unwrap();
+    let mut dir = Dir::Left;
+    let mut rng = SmallRng::seed_from_u64(216);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..40000 {
+        r.tick(DRAGON, &cage, &mut x, &mut y, &mut dir, 0.1, true, &mut rng);
+        if let Some(left) = r.grip_x(512, false) {
+            let sprite = r.sprite(dir, None);
+            assert!((left + r.grip_x(512,true).unwrap() - 512.).abs() < 0.001);
+            assert!(r.drawing_foot(&cage,x,y,dir,0.).is_finite());
+            seen.insert(sprite.name);
+        }
+        if seen.contains("s-hang-exit-0") && seen.contains("s-hang-entry-0") {
+            break;
+        }
+    }
+    for name in ["s-hang-plant","s-hang-hook","s-hang-entry-0","s-hang-pull","s-hang-sweep","s-hang-exit-0"] {
+        assert!(seen.contains(name), "Missing {name} in {seen:?}");
+    }
+}

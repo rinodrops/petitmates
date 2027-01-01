@@ -42,6 +42,7 @@ pub struct Gesture {
     quiet: f64,
     cooldown: f64,
     playing: Option<f64>,
+    rise_frames: usize,
 }
 
 impl Default for Gesture {
@@ -51,6 +52,7 @@ impl Default for Gesture {
             quiet: 0.,
             cooldown: 5. + rand::random::<f64>() * 12.,
             playing: None,
+            rise_frames: 0,
         }
     }
 }
@@ -76,6 +78,29 @@ pub fn desktop_ready(state: &State, surface: &Surface, edge: bool) -> bool {
 }
 
 impl Gesture {
+    // Alert B reuses the closing and opening poses around the original
+    // tail sequence. Latch the starting posture until playback finishes.
+    pub fn prepare_alert(&mut self, enabled: bool, pose: &str) {
+        if self.playing.is_none() {
+            self.rise_frames = match (enabled, pose) {
+                (true, "s-lie" | "s-relax-1" | "s-relax-2" | "s-relax-3") => 3,
+                (true, "s-sit") => 1,
+                _ => 0,
+            };
+        }
+    }
+
+    pub fn prepare_desktop(&mut self, enabled: bool, state: &State) {
+        self.prepare_alert(
+            enabled,
+            match state {
+                State::LieIdle { .. } => "s-lie",
+                State::SitIdle { .. } => "s-sit",
+                _ => "s-stand",
+            },
+        );
+    }
+
     pub fn cancel(&mut self) {
         self.context = None;
         self.playing = None;
@@ -102,7 +127,12 @@ impl Gesture {
             self.context = Some(context);
         }
         if let Some(time) = self.playing {
-            self.playing = (time + dt < action.ends()[4]).then_some(time + dt);
+            let padding = if action == Action::Alert {
+                self.rise_frames as f64 / 15.
+            } else {
+                0.
+            };
+            self.playing = (time + dt < action.ends()[4] + 2. * padding).then_some(time + dt);
             return;
         }
         self.quiet += dt;
@@ -118,7 +148,23 @@ impl Gesture {
         if mode != scene || facing != dir {
             return None;
         }
-        let t = self.playing?;
+        let mut t = self.playing?;
+        if action == Action::Alert && self.rise_frames > 0 {
+            let padding = self.rise_frames as f64 / 15.;
+            t -= padding;
+            let end = action.ends()[4];
+            if t < 0. || t >= end {
+                let slot = if t < 0. {
+                    3 - self.rise_frames + ((t + padding) * 15.) as usize
+                } else {
+                    2usize.saturating_sub(((t - end) * 15.) as usize)
+                };
+                return Some(SpriteRef {
+                    name: ["s-settle", "s-sit", "s-stand-close"][slot.min(2)].into(),
+                    mirror: dir == Dir::Right,
+                });
+            }
+        }
         let slot = action.ends().iter().position(|end| t < *end)?;
         let i = [0, 1, 2, 1, 0][slot];
         Some(SpriteRef {
@@ -205,5 +251,44 @@ mod tests {
             &floor,
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod alert_tests {
+    use super::*;
+    #[test]
+    fn alert_b_returns_through_only_the_required_poses() {
+        for (start, lead) in [
+            ("s-stand", vec![]),
+            ("s-sit", vec!["s-stand-close"]),
+            ("s-lie", vec!["s-settle", "s-sit", "s-stand-close"]),
+        ] {
+            for scene in [Scene::Desktop, Scene::Cage] {
+                let mut g = Gesture {
+                    cooldown: 0.,
+                    ..Default::default()
+                };
+                g.prepare_alert(true, start);
+                let mut seen = vec![];
+                for _ in 0..210 {
+                    g.advance("bearded_dragon", scene, Dir::Left, 1. / 60., true, 0.5);
+                    if let Some(p) = g.sprite(scene, Dir::Left) {
+                        seen.push(p.name);
+                    }
+                }
+                seen.dedup();
+                let mut expected = lead.clone();
+                expected.extend([
+                    "s-gesture-0",
+                    "s-gesture-1",
+                    "s-gesture-2",
+                    "s-gesture-1",
+                    "s-gesture-0",
+                ]);
+                expected.extend(lead.iter().copied().rev());
+                assert_eq!(seen, expected);
+            }
+        }
     }
 }
