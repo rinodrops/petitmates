@@ -66,6 +66,9 @@ pub struct SpriteAssets {
     pub cage: crate::vivarium::sprites::CageSprites,
     pub canonical_width: f64,
     pub animations: HashMap<String, AnimationDef>,
+    pub gestures: bool,
+    pub turtle_motion: bool,
+    pub feet: HashMap<String, f64>,
     pub surfaces: SurfaceConfig,
 }
 
@@ -121,7 +124,10 @@ impl SpriteAssets {
             anchors,
             cage: crate::vivarium::sprites::CageSprites::new(native),
             canonical_width: manifest.canonical_width,
-            animations: manifest.animations.clone(),
+            animations: manifest.playable_animations(),
+            gestures: manifest.has_gestures(),
+            turtle_motion: manifest.has_turtle_motion(),
+            feet: manifest.feet(),
             surfaces: manifest.surfaces.clone(),
         })
     }

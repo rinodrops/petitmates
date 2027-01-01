@@ -78,7 +78,7 @@ fn spontaneous_climbs_finish_and_species_keep_their_own_poses() {
                 current += 1;
                 assert!(current < 450, "stuck on a branch");
                 assert!(x.is_finite() && y.is_finite());
-                seen.insert(r.sprite(dir).name.to_string());
+                seen.insert(r.sprite(dir, None).name.to_string());
             } else if riding {
                 current = 0;
                 finished += 1;
@@ -298,4 +298,44 @@ fn overhead_lamp_blocks_the_wall_but_leaves_the_sloping_log() {
     let path = paths.route(graph, graph.perches[0].center);
     assert!(!path.is_empty());
     assert!(!path.iter().any(|s| s.wall));
+}
+
+#[test]
+fn turtle_trunk_contact_survives_the_middle_socket_and_both_cage_scales() {
+    let cage = LayoutLoader::preset(Habitat::Branches).cage(inner_rect(960, 480));
+    let mut r = Resident::default();
+    r.turtle_motion(true);
+    r.distance_driven = true;
+    let (mut x, mut y) = foothold(&cage, TURTLE, 490.).unwrap();
+    let mut dir = Dir::Left;
+    let mut rng = SmallRng::seed_from_u64(205);
+    let mut seen = std::collections::HashSet::new();
+    let mut grip_runs = 0;
+    let mut last = false;
+    for _ in 0..80000 {
+        r.tick(TURTLE, &cage, &mut x, &mut y, &mut dir, 0.1, true, &mut rng);
+        let sprite = r.sprite(dir, None);
+        let gripping = r.grip_x(416, false).is_some();
+        if gripping {
+            if !last {
+                grip_runs += 1;
+            }
+            assert!(sprite.name.starts_with("s-hang-"));
+            let bottom = r.drawing_foot(&cage, x, y, dir, 0.);
+            assert!(bottom.is_finite());
+            for scale in [1., 2.5] {
+                let width = (416. * scale) as u32;
+                let left = r.grip_x(width, false).unwrap();
+                let right = r.grip_x(width, true).unwrap();
+                assert!((left + right - width as f64).abs() < 0.001);
+            }
+            seen.insert(sprite.name);
+        }
+        last = gripping;
+        if seen.len() == 29 && grip_runs > 2 {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 29, "Trunk frames: {seen:?}");
+    assert!(grip_runs > 2);
 }

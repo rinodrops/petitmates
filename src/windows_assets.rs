@@ -87,6 +87,9 @@ pub struct SpriteAssets {
     rendered: RefCell<HashMap<(String, bool, u32), Rc<Sprite>>>,
     anchors: HashMap<String, Anchor>,
     pub animations: HashMap<String, AnimationDef>,
+    pub gestures: bool,
+    pub turtle_motion: bool,
+    pub feet: HashMap<String, f64>,
     pub surfaces: SurfaceConfig,
 }
 
@@ -169,7 +172,10 @@ impl SpriteAssets {
             source_scale: display_width / manifest.canonical_width.max(1.),
             rendered: RefCell::default(),
             anchors,
-            animations: manifest.animations.clone(),
+            animations: manifest.playable_animations(),
+            gestures: manifest.has_gestures(),
+            turtle_motion: manifest.has_turtle_motion(),
+            feet: manifest.feet(),
             surfaces: manifest.surfaces.clone(),
         })
     }

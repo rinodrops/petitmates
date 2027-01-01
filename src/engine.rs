@@ -65,6 +65,7 @@ pub fn advance_anim(
 
         State::Walking { frame, frame_elapsed, .. } => {
             let anim = animations.get("walk").cloned().unwrap_or_default();
+            if anim.distance_driven() { return 0.; }
             *frame_elapsed += dt;
             while *frame_elapsed >= cfg.floor.walk_frame_secs {
                 *frame_elapsed -= cfg.floor.walk_frame_secs;
@@ -78,6 +79,10 @@ pub fn advance_anim(
                 .or_else(|| animations.get("walk"))
                 .cloned()
                 .unwrap_or_default();
+            if anim.distance_driven() && !animations.contains_key("run") {
+                *elapsed += dt;
+                return *elapsed;
+            }
             *frame_elapsed += dt;
             while *frame_elapsed >= cfg.floor.run_frame_secs {
                 *frame_elapsed -= cfg.floor.run_frame_secs;

@@ -43,6 +43,9 @@ pub struct VerticalOscillation {
 #[derive(serde::Deserialize, Debug, Clone)]
 pub struct AnimationDef {
     pub frames: u8,
+    /// Source pixels per gait cycle at the canonical 512 px display width.
+    #[serde(default)]
+    pub stride_px: f64,
     #[serde(default)]
     pub mode: AnimMode,
     /// Seconds per frame (used by OneShot and future animations).
@@ -53,10 +56,14 @@ pub struct AnimationDef {
 }
 
 impl Default for AnimationDef {
-    fn default() -> Self { AnimationDef { frames: 3, mode: AnimMode::PingPong, frame_secs: 0.12, vertical_oscillation: None } }
+    fn default() -> Self { AnimationDef { frames: 3, stride_px: 0., mode: AnimMode::PingPong, frame_secs: 0.12, vertical_oscillation: None } }
 }
 
 impl AnimationDef {
+    pub fn distance_driven(&self) -> bool {
+        self.stride_px.is_finite() && self.stride_px > 0. && self.frames > 0
+    }
+
     /// Total number of ticks in one full animation cycle.
     pub fn cycle_len(&self) -> u8 {
         match self.mode {
@@ -130,6 +137,43 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Opt in only with a complete set of matching poses. Older packs
+    /// keep their own walking, wall and pause sequences.
+    pub fn has_turtle_motion(&self) -> bool {
+        self.animations.get("descend").is_some_and(|a| a.frames == 8 && a.distance_driven())
+            && self.animations.get("climb").is_some_and(|a| a.frames == 12 && a.distance_driven())
+            && [("wall", 12), ("down", 8), ("base", 5), ("rim", 4)].into_iter().all(|(kind, count)| {
+                (0..count).all(|i| self.sprites.contains_key(&format!("s-hang-{kind}-{i}")))
+            })
+            && ["s-brake-1", "s-brake-2", "s-push", "s-lower", "s-pause",
+                "s-ease-1", "s-ease-2", "s-ease-3", "s-ease-4"].iter().all(|id| self.sprites.contains_key(*id))
+    }
+
+    pub fn has_gestures(&self) -> bool {
+        (0..3).all(|i| self.sprites.contains_key(&format!("s-gesture-{i}")))
+    }
+
+    /// Foot position from the left in the authored, unmirrored side view.
+    pub fn feet(&self) -> HashMap<String, f64> {
+        self.sprites.iter().filter_map(|(name, info)| {
+            if !matches!(info.attachment, Attachment::LineY) { return None; }
+            Some((name.clone(), info.x.filter(|x| x.is_finite() && *x > 0.)?))
+        }).collect()
+    }
+
+    /// Only expose contiguous frames. An incomplete pack may omit the walk entirely.
+    pub fn playable_animations(&self) -> HashMap<String, AnimationDef> {
+        let mut animations = self.animations.clone();
+        let walk = animations.entry("walk".into()).or_default();
+        if walk.mode == AnimMode::PingPong {
+            walk.frames = walk.frames.min(128);
+        }
+        walk.frames = (0..walk.frames)
+            .find(|i| !self.sprites.contains_key(&format!("s-walk-{i}")))
+            .unwrap_or(walk.frames);
+        animations
+    }
+
     /// Returns the `AnimationDef` for `name`, falling back to the default
     /// (3 frames, ping-pong) when the animation is not defined in the manifest.
     #[allow(dead_code)]

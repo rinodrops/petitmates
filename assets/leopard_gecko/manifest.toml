@@ -4,9 +4,9 @@ canonical_width = 512
 water_affinity = 0.0
 
 [animations.walk]
-frames = 3
-mode   = "ping-pong"
-vertical_oscillation = { amplitude = 3.0, phase_per_frame = 1.571 }
+frames = 10
+mode = "loop"
+stride_px = 120
 
 [animations.climb]
 frames = 3
@@ -88,12 +88,65 @@ y = 305
 
 [sprites."s-walk-0"]
 attachment = "line_y"
-y = 242
+x = 306
+y = 274
 
 [sprites."s-walk-1"]
 attachment = "line_y"
-y = 228
+x = 306
+y = 274
 
 [sprites."s-walk-2"]
 attachment = "line_y"
-y = 230
+x = 306
+y = 274
+
+[sprites."s-walk-3"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-walk-4"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-walk-5"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-walk-6"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-walk-7"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-walk-8"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-walk-9"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-gesture-0"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-gesture-1"]
+attachment = "line_y"
+x = 306
+y = 274
+
+[sprites."s-gesture-2"]
+attachment = "line_y"
+x = 306
+y = 274

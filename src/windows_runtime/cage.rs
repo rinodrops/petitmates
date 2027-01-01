@@ -805,6 +805,8 @@ impl Cage {
             };
             if self.editor.is_none() && self.residents.captured() != Some(ch.hwnd as usize) {
                 occ.behavior.effects = ch.behavior_engine.vivarium_effects();
+                occ.behavior.turtle_motion(ch.species == "pond_turtle" && ch.assets.turtle_motion);
+                occ.behavior.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
                 occ.behavior.tick(
                     ch.species,
                     &cage,
@@ -815,8 +817,15 @@ impl Cage {
                     daylight,
                     &mut rng,
                 );
+                let ready = ch.assets.gestures
+                    && occ.behavior.gesture_ready(ch.species, &cage, occ.x, occ.y, daylight);
+                ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt.min(0.3),
+                    ready, 0.5 + occ.behavior.effects.curiosity);
+            } else {
+                ch.gesture.cancel();
             }
-            let sr = occ.behavior.sprite(ch.facing);
+            let sr = ch.gesture.sprite(crate::gesture::Scene::Cage, ch.facing)
+                .unwrap_or_else(|| occ.behavior.sprite(ch.facing, ch.assets.animations.get("walk")));
             let assets = &ch.assets;
             let (nw, nh) = assets.cage.native_size(&sr.name);
             let (dw, dh) = vivarium::mate_dest_size(
@@ -836,6 +845,9 @@ impl Cage {
             let foot = occ
                 .behavior
                 .drawing_foot(&cage, occ.x, occ.y, ch.facing, time);
+            let offset = sr.foot_offset(&assets.feet, nw, dw as f64);
+            let fx = occ.behavior.grip_x(dw, sr.mirror).unwrap_or(fx);
+            let (fx, fy) = (fx + offset * angle.rad().cos(), fy + offset * angle.rad().sin());
             let x = (occ.x * sx - fx).round() as i32;
             let y = (foot * sy - fy).round() as i32;
             poses.push(ResidentPose {
