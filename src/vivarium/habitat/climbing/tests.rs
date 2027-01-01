@@ -235,11 +235,11 @@ fn drag_prefers_the_perch_under_the_pointer_and_preserves_the_floor() {
 #[test]
 fn turning_over_keeps_the_landing_and_reverses_pixels_without_reversing_channels() {
     use crate::vivarium::sprites::CageSprites;
-    let mut sprites = CageSprites::default();
-    sprites.native.insert(
-        "f-lie".into(),
-        (3, 1, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
-    );
+    let pixels = image::RgbaImage::from_raw(3, 1, (1..=12).collect()).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let png = crate::pose_cache::Png::read(bytes.into_inner()).unwrap();
+    let sprites = CageSprites::new([("f-lie".to_owned(), png)].into(), None);
     let (w, h, pixels, x, y) = sprites
         .cage_rgba("f-lie", false, 3, 1, AngleId::Overturned)
         .unwrap();

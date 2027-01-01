@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 #![allow(deprecated, non_snake_case, unused_unsafe)]
 
-//! Keeps native pixels and anchors ready and builds Free Roam images on demand.
+//! Indexes PNG sizes and anchors and builds Free Roam images on demand.
 //!
 //! ## Coordinate conventions
 //!
@@ -19,8 +19,9 @@
 //! | `point`    | distance from **left** to attach pt   | distance from **bottom** to attach pt |
 //!
 
-use std::cell::{OnceCell, RefCell};
-use std::rc::{Rc, Weak};
+use std::cell::RefCell;
+use crate::pose_cache::{Cache, Png, Variants};
+use std::rc::Rc;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -50,18 +51,12 @@ pub struct Anchor {
 
 // ---- SpriteAssets ----
 
-#[derive(Default)]
-struct PoseImages {
-    left: OnceCell<Retained<NSImage>>,
-    right: OnceCell<Retained<NSImage>>,
-}
-
 /// Each species owns its original pixels. Pets hold the only strong references
 /// to custom variants, so removing the last matching pet frees its images.
 pub struct SpriteAssets {
     scale: f64,
-    variants: RefCell<Vec<(Coat, f64, Weak<Self>)>>,
-    images: HashMap<String, PoseImages>,
+    variants: Variants<Self>,
+    images: RefCell<Cache<(String, bool), Retained<NSImage>>>,
     anchors: HashMap<String, Anchor>,
     pub cage: crate::vivarium::sprites::CageSprites,
     pub canonical_width: f64,
@@ -93,7 +88,7 @@ impl SpriteAssets {
         let scale = display_width / manifest.canonical_width.max(1.0);
         let sprite_dir = char_dir.join("sprite");
 
-        let mut images = HashMap::new();
+
         let mut anchors = HashMap::new();
         let mut native = HashMap::new();
 
@@ -105,24 +100,18 @@ impl SpriteAssets {
                 return None;
             }
             let path = sprite_dir.join(format!("{name}.png"));
-            let bytes = std::fs::read(&path).ok()?;
-            let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
-            if let Some(coat) = coat.filter(|coat| !coat.is_original()) {
-                crate::coat_mask::tint_builtin(&mut rgba, &bytes, name, coat);
-            }
-            let (nw, nh) = rgba.dimensions();
-            let anchor = compute_anchor(info.x, info.y, nh as f64, scale, &info.attachment);
-            native.insert(name.clone(), (nw, nh, rgba.into_raw()));
-            images.insert(name.clone(), PoseImages::default());
+            let png = Png::read(std::fs::read(path).ok()?)?;
+            let anchor = compute_anchor(info.x, info.y, png.size.1 as f64, scale, &info.attachment);
+            native.insert(name.clone(), png);
             anchors.insert(name.clone(), anchor);
         }
 
         Some(SpriteAssets {
-            images,
+            images: RefCell::default(),
             scale,
-            variants: RefCell::default(),
+            variants: Variants::default(),
             anchors,
-            cage: crate::vivarium::sprites::CageSprites::new(native),
+            cage: crate::vivarium::sprites::CageSprites::new(native, coat),
             canonical_width: manifest.canonical_width,
             animations: manifest.playable_animations(),
             gestures: manifest.has_gestures(),
@@ -138,33 +127,27 @@ impl SpriteAssets {
         coat: Coat,
         load: impl FnOnce() -> Option<Self>,
     ) -> Rc<Self> {
-        let mut variants = self.variants.borrow_mut();
-        variants.retain(|(_, _, assets)| assets.strong_count() > 0);
-        for (color, size, assets) in variants.iter() {
-            if *color == coat && *size == width {
-                if let Some(existing) = assets.upgrade() {
-                    return existing;
-                }
-            }
-        }
-        let Some(assets) = load().map(Rc::new) else { return Rc::clone(self) };
-        variants.push((coat, width, Rc::downgrade(&assets)));
-        assets
+        self.variants.get(self, width, coat, load)
     }
 
-    pub fn image(&self, name: &str, mirror: bool) -> Option<&Retained<NSImage>> {
-        let pose = self.images.get(name)?;
-        if pose.left.get().is_none() {
-            let (w, h, rgba) = self.cage.native.get(name)?;
-            let source = bitmap_image(*w, *h, rgba)?;
-            let _ = pose.left.set(scale_image(&source, self.scale));
+    pub fn image(&self, name: &str, mirror: bool) -> Option<Retained<NSImage>> {
+        let key = (name.to_string(), mirror);
+        if let Some(hit) = self.images.borrow_mut().get(&key) {
+            return Some(hit);
         }
-        let base = pose.left.get()?;
-        Some(if mirror {
-            pose.right.get_or_init(|| unsafe { make_mirrored_image(base) })
+        let image = if mirror {
+            let base = self.image(name, false)?;
+            unsafe { make_mirrored_image(&base) }
         } else {
-            base
-        })
+            let rgba = self.cage.pixels(name)?;
+            let source = bitmap_image(rgba.width(), rgba.height(), &rgba)?;
+            scale_image(&source, self.scale)
+        };
+        // Reserve a 2x backing store for AppKit's point-sized image.
+        let size = image.size();
+        let bytes = (size.width * size.height * 16.).ceil() as usize;
+        self.images.borrow_mut().insert(key, image.clone(), bytes);
+        Some(image)
     }
 
     /// Returns the anchor for `name`, or `None` if not loaded.
@@ -173,8 +156,8 @@ impl SpriteAssets {
     }
 
     pub fn dimensions(&self, name: &str) -> Option<NSSize> {
-        let (w, h, _) = self.cage.native.get(name)?;
-        Some(NSSize::new(*w as f64 * self.scale, *h as f64 * self.scale))
+        let (w, h) = self.cage.dimensions(name)?;
+        Some(NSSize::new(w as f64 * self.scale, h as f64 * self.scale))
     }
 
     pub fn size(&self, name: &str) -> (f64, f64) {
@@ -300,8 +283,7 @@ mod tests {
         let scale = 150. / manifest.canonical_width;
         assert_eq!(base.size("s-stand"), (w * scale, h * scale));
         assert!(base.anchor("s-stand").is_some());
-        let pose = &base.images["s-stand"];
-        assert!(pose.left.get().is_none() && pose.right.get().is_none());
+        assert_eq!(base.images.borrow().len(), 0);
 
         let red = Coat::Dragon { hue: 0. };
         let a = base.variant(150., red, || load(150.));
