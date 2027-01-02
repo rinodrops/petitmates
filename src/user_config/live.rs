@@ -362,11 +362,21 @@ fn commit(path: &Path, base: &str, draft: &str, queue: &Mutex<Option<Changes>>) 
     if accepted != disk {
         crate::storage::replace(path, disk.as_bytes(), accepted.as_bytes())
             .map_err(|_| Error::Write)?;
-        queue
-            .lock()
-            .unwrap()
-            .get_or_insert_with(Changes::default)
-            .record(&old, &new);
+        let mut ready = queue.lock().unwrap();
+        let changes = ready.get_or_insert_with(Changes::default);
+        changes.record(&old, &new);
+        let removed = changes
+            .profiles
+            .iter()
+            .filter(|(_, pet)| pet.is_none())
+            .map(|((species, id), _)| format!("{species}/profile/{id}"))
+            .collect::<Vec<_>>();
+        drop(ready);
+        if let Some(root) = path.parent()
+            && crate::vivarium::startup::forget(root, &removed).is_err()
+        {
+            eprintln!("Cannot clear deleted pet placement");
+        }
     }
     Ok(accepted)
 }
@@ -400,6 +410,37 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn same_names_and_reordering_do_not_retarget_active_profiles() {
+        let first = "[[pets.pond_turtle]]\nid='one'\nname='Sam'\n";
+        let second = "[[pets.pond_turtle]]\nid='two'\nname='Sam'\n";
+        let old = validate(&format!("{first}{second}")).unwrap();
+        let mut changes = Changes::default();
+        changes.record(&old, &validate(&format!("{second}{first}")).unwrap());
+        assert!(changes.profiles.is_empty());
+        let edited = format!(
+            "{}shell_color='original'\nskin_color='custom:45:90:80'\n{}",
+            second.replace("Sam", "Kay"),
+            first.replace("one", "three")
+        );
+        changes.record(&old, &validate(&edited).unwrap());
+        assert_eq!(changes.profiles.len(), 2);
+        assert!(changes.profiles[&("pond_turtle", "one".into())].is_none());
+        let pet = changes.profiles[&("pond_turtle", "two".into())]
+            .as_ref()
+            .unwrap();
+        assert_eq!(pet.name.as_deref(), Some("Kay"));
+        assert_eq!(
+            pet.coat,
+            Some(crate::coat_palette::turtle(
+                Some("original"),
+                None,
+                Some("custom:45:90:80"),
+                None
+            ))
+        );
     }
 
     #[test]

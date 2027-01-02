@@ -123,7 +123,30 @@ impl SpriteAssets {
         })
     }
 
-    pub fn variant(
+    /// Share the compressed sources and defer rasterization to the first use.
+    pub(crate) fn styled(self: &Rc<Self>, width: f64, coat: Option<Coat>) -> Rc<Self> {
+        let Some(coat) = coat.filter(|c| !c.is_original()) else { return self.clone() };
+        self.variant(width, coat, || Some(self.copy_style(Some(coat))))
+    }
+
+    fn copy_style(&self, coat: Option<Coat>) -> Self {
+        Self {
+            scale: self.scale,
+            images: RefCell::default(),
+            variants: Variants::default(),
+            anchors: self.anchors.clone(),
+            cage: self.cage.recolored(coat),
+            canonical_width: self.canonical_width,
+            animations: self.animations.clone(),
+            gestures: self.gestures,
+            turtle_motion: self.turtle_motion,
+            dragon_motion: self.dragon_motion,
+            feet: self.feet.clone(),
+            surfaces: self.surfaces.clone(),
+        }
+    }
+
+    fn variant(
         self: &Rc<Self>,
         width: f64,
         coat: Coat,

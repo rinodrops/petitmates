@@ -134,6 +134,10 @@ pub struct Resident {
 }
 
 impl Resident {
+    pub(crate) fn between_moves(&self) -> bool {
+        !self.walking && self.climb.is_none()
+    }
+
     pub fn dragon_motion(&mut self, enabled: bool) {
         self.gait.dragon = enabled;
     }

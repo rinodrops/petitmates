@@ -28,7 +28,7 @@ const GLASS_MOVED: isize = 2;
 pub(super) struct Occupant {
     x: f64,
     y: f64,
-    behavior: habitat::Resident,
+    pub(super) behavior: habitat::Resident,
 }
 
 struct Layers {
@@ -66,7 +66,7 @@ pub(super) struct Cage {
     layout: LayoutLoader,
     look: LookConfig,
     layers: Option<Layers>,
-    last_draw: Option<Instant>,
+    pub(super) last_draw: Option<Instant>,
     hover: vivarium::hover::HoverFade,
     #[cfg(test)]
     uploads: usize,

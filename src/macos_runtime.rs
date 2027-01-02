@@ -147,6 +147,7 @@ struct CharState {
     /// Present when the character is in `PhysicsWorld::Water`; `None` on land.
     aquatic: Option<crate::behavior::AquaticState>,
     /// Saved name, when this animal is one of the named pets.
+    pending_traits: Option<crate::vivarium::personality::Traits>,
     pet_name: Option<String>,
     startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
@@ -2362,17 +2363,12 @@ fn compute_effective_config(
 }
 
 fn assets_for_species(
-    species: &str,
+    _species: &str,
     base: &Rc<SpriteAssets>,
     width: f64,
     coat: Option<crate::coat::Coat>,
 ) -> Rc<SpriteAssets> {
-    let Some(coat) = coat.filter(|c| !c.is_original()) else { return Rc::clone(base) };
-    base.variant(width, coat, || {
-        let dir = char_dir_for(species)?;
-        let manifest = crate::manifest::load(&dir)?;
-        SpriteAssets::load_coated(&dir, &manifest, width, Some(coat))
-    })
+    base.styled(width, coat)
 }
 
 fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, mt: MainThreadMarker, demo: bool, spawn: crate::user_config::Spawn) -> CharState {
@@ -2430,6 +2426,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         landing: false,
         aquatic: None,
         menu_id: crate::vivarium::pet_menu::new_id(),
+        pending_traits: None,
         pet_name: spawn.name,
         startup_key: None,
         pet_profile: spawn.profile_id.map(|id| (char_name, id)),
@@ -3694,6 +3691,7 @@ fn tick() {
         let Some(app) = b.as_mut() else { return };
 
         live_runtime::apply(app);
+        live_runtime::advance(app);
         let Some(dt) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
