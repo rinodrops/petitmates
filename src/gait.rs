@@ -10,6 +10,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct Gait {
     pub turtle: bool,
+    pub dragon: bool,
+    extension: f64,
     resume: bool,
     dir: Option<Dir>,
     elapsed: f64,
@@ -48,10 +50,39 @@ fn burst_time(time: f64) -> f64 {
     (time / period).floor() * period + 2. * amount
 }
 
+const MOVING: f64 = 2.20;
+const HOLD: f64 = 2.40;
+const PERIOD: f64 = MOVING + HOLD;
+const RAMP: f64 = 0.16;
+const LOWER: f64 = 10. / 60.;
+const RISE: f64 = 9. / 60.;
+const BRAKE: [&str; 5] = ["s-brake-1", "s-brake-2", "s-push", "s-lower", "s-pause"];
+
+// Integrate the same acceleration and cruising speed over a longer bout.
+// A short final extension ends at the destination, before another pause.
+fn bout_phase(time: f64) -> f64 {
+    (time - (time / PERIOD).floor() * PERIOD).max(0.)
+}
+
+fn dragon_time(time: f64, extension: f64) -> f64 {
+    let periods = (time / PERIOD).floor();
+    let t = bout_phase(time);
+    let end = MOVING + extension;
+    let d = if t < RAMP {
+        t * t / (2. * RAMP)
+    } else if t < end - RAMP {
+        t - RAMP * 0.5
+    } else {
+        end - RAMP - (end - t).max(0.).powi(2) / (2. * RAMP)
+    };
+    2. * (periods * (MOVING - RAMP) + d)
+}
+
 impl Gait {
     pub fn reset(&mut self) {
         *self = Self {
             turtle: self.turtle,
+            dragon: self.dragon,
             ..Self::default()
         };
     }
@@ -67,7 +98,9 @@ impl Gait {
         self.has_stop = false;
         let start = self.elapsed;
         self.elapsed += dt;
-        if burst {
+        if burst && self.dragon {
+            dragon_time(self.elapsed, self.extension) - dragon_time(start, self.extension)
+        } else if burst {
             burst_time(self.elapsed) - burst_time(start)
         } else {
             dt
@@ -80,9 +113,50 @@ impl Gait {
         travel
     }
 
+    pub fn approach(
+        &mut self,
+        dir: Dir,
+        dt: f64,
+        species: &str,
+        remaining: f64,
+        speed: f64,
+    ) -> f64 {
+        if self.dragon && species == "bearded_dragon" && speed > 0. {
+            // Plan before deceleration. Include distance already covered in
+            // this bout, so an update spanning a period boundary also works.
+            let fresh = self.dir != Some(dir) || self.stopped.is_some() || !self.burst;
+            let t = if fresh { 0. } else { bout_phase(self.elapsed) };
+            if t <= MOVING - RAMP {
+                let extra = remaining / speed + dragon_time(t, 0.) - 2. * (MOVING - RAMP);
+                let step = 72. * crate::vivarium::habitat::body_size(species) as f64 / 512.;
+                let extension = if extra > 0. && extra * speed <= step && extra * 0.5 < HOLD {
+                    extra * 0.5
+                } else {
+                    0.
+                };
+                if fresh {
+                    self.step(dir, 0., true);
+                }
+                self.extension = extension;
+            } else if t + dt >= PERIOD {
+                self.extension = 0.;
+            }
+        }
+        self.ground_step(dir, dt, species)
+    }
+
     // Never replay the lowering pose if a burst has already come to rest.
     fn initial_stop(&self) -> f64 {
-        if self.burst {
+        if self.dragon && self.burst {
+            // Match the 20 fps lowering frames to the 15 fps full stop.
+            // Once the hips are down, start directly on the held pose.
+            let pause = bout_phase(self.elapsed) - MOVING - self.extension;
+            if pause >= LOWER {
+                0.28
+            } else {
+                pause.max(0.) * 20. / 15.
+            }
+        } else if self.burst {
             ((self.elapsed % 1.4) - 0.86).clamp(0., 0.12)
         } else {
             0.
@@ -92,7 +166,13 @@ impl Gait {
     pub fn settle(&mut self, dt: f64) {
         if self.has_stop {
             let t = self.stopped.unwrap_or_else(|| self.initial_stop()) + dt;
-            if t < if self.turtle { 1.82 } else { 0.62 } {
+            if t < if self.turtle {
+                1.82
+            } else if self.dragon {
+                64. / 60.
+            } else {
+                0.62
+            } {
                 self.stopped = Some(t);
                 return;
             }
@@ -121,6 +201,8 @@ impl Gait {
                     99..=103 => "s-ease-4",
                     _ => "s-sit",
                 }
+            } else if self.dragon {
+                BRAKE[((t * 15.) as usize).min(4)]
             } else if t < 0.12 {
                 "s-stand-up"
             } else {
@@ -131,6 +213,32 @@ impl Gait {
         })
     }
 
+    pub fn rest_pose(&self, facing: Dir, lying: bool, elapsed: f64) -> Option<SpriteRef> {
+        if self.dragon {
+            let time = self.stopped.filter(|_| self.dir == Some(facing));
+            let name = if let Some(t) = time.filter(|t| *t >= 0.65) {
+                if !lying {
+                    return None;
+                }
+                if t < 56. / 60. { "s-sit" } else { "s-settle" }
+            } else if !self.has_stop && lying {
+                match ((elapsed % 3.6) * 5.) as usize {
+                    5 | 11 => "s-relax-1",
+                    6 | 10 => "s-relax-2",
+                    7..=9 => "s-relax-3",
+                    _ => return None,
+                }
+            } else {
+                return self.stop_pose(facing);
+            };
+            return Some(SpriteRef {
+                name: name.into(),
+                mirror: facing == Dir::Right,
+            });
+        }
+        self.stop_pose(facing)
+    }
+
     pub fn travel(&mut self, distance: f64, size: f64) {
         if size > 0. {
             self.distance += distance.abs() * 512. / size;
@@ -139,6 +247,9 @@ impl Gait {
 
     pub fn tick(&self, walk: &AnimationDef) -> usize {
         let periods = self.distance / walk.stride_px;
+        if self.dragon && self.burst && walk.frames == 12 {
+            return ((periods * 12.).round() as usize + 6) % 12;
+        }
         (periods.fract() * walk.cycle_len() as f64 + 1e-8).floor() as usize
             % walk.cycle_len() as usize
     }
@@ -157,6 +268,19 @@ impl Gait {
                 "s-push"
             } else {
                 return None;
+            }
+        } else if self.burst && self.dragon {
+            let pause = bout_phase(self.elapsed) - MOVING - self.extension;
+            if pause < 0. {
+                return None;
+            }
+            let remaining = PERIOD - bout_phase(self.elapsed);
+            if pause < LOWER {
+                BRAKE[(pause * 20.) as usize]
+            } else if remaining < RISE {
+                BRAKE[((remaining * 30.) as usize).min(3)]
+            } else {
+                "s-pause"
             }
         } else if self.burst {
             if t < 0.06 || (0.86..0.98).contains(&t) || t >= 1.32 {
@@ -229,7 +353,10 @@ impl Gait {
     pub fn desktop_stop(&self, state: &State, surface: &Surface, facing: Dir) -> Option<SpriteRef> {
         // State transitions can occur after physics and before this draw.
         if Self::can_stop(state, surface) {
-            return self.stop_pose(facing);
+            if let State::LieIdle { elapsed, .. } = state {
+                return self.rest_pose(facing, true, *elapsed);
+            }
+            return self.rest_pose(facing, false, 0.);
         }
         None
     }

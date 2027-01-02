@@ -134,6 +134,10 @@ pub struct Resident {
 }
 
 impl Resident {
+    pub fn dragon_motion(&mut self, enabled: bool) {
+        self.gait.dragon = enabled;
+    }
+
     pub fn turtle_motion(&mut self, enabled: bool) {
         self.gait.turtle = enabled;
     }
@@ -209,6 +213,17 @@ impl Resident {
         super::AngleId::Flat
     }
 
+    pub fn resting_pose(&self) -> &'static str {
+        match self.activity {
+            Activity::Breathe => "s-breathe",
+            Activity::Sleep => "s-lie-sleep",
+            Activity::Bask | Activity::Cool if self.warming > 0.68 => "s-stand",
+            Activity::Bask => "s-sit",
+            Activity::Hide if self.shelter_depth == 1.0 && self.target.is_some() => "s-lie-sleep",
+            _ => "s-lie",
+        }
+    }
+
     pub fn sprite(&self, facing: Dir, walk: Option<&crate::manifest::AnimationDef>) -> crate::sprite_map::SpriteRef {
         if let Some(trip) = &self.climb && let Some(sprite) = trip.sprite(facing, self.elapsed, self.warming) {
             return sprite;
@@ -223,20 +238,11 @@ impl Resident {
             return crate::sprite_map::walk_sprite(tick, facing, walk);
         }
         if self.climb.is_none() && matches!(self.activity, Activity::Rest | Activity::Bask | Activity::Cool)
-            && let Some(pose) = self.gait.stop_pose(facing)
+            && let Some(pose) = self.gait.rest_pose(facing, self.resting_pose() == "s-lie", self.elapsed)
         {
             return pose;
         }
-        let name = {
-            match self.activity {
-                Activity::Breathe => "s-breathe",
-                Activity::Sleep => "s-lie-sleep",
-                Activity::Bask | Activity::Cool if self.warming > 0.68 => "s-stand",
-                Activity::Bask => "s-sit",
-                Activity::Hide if self.shelter_depth == 1.0 && self.target.is_some() => "s-lie-sleep",
-                _ => "s-lie",
-            }
-        };
+        let name = self.resting_pose();
         crate::sprite_map::SpriteRef {
             name: name.into(),
             mirror: facing == Dir::Right,
@@ -384,7 +390,7 @@ impl Resident {
             self.elapsed += dt * (pace - 1.0);
             let speed = pace * if species == "pond_turtle" { 31.0 } else { 44.0 };
             let travel_dt = if self.distance_driven && self.activity != Activity::Stir {
-                self.gait.ground_step(*facing, dt, species)
+                self.gait.approach(*facing, dt, species, distance.abs(), speed)
             } else {
                 self.gait.step(*facing, dt, false)
             };

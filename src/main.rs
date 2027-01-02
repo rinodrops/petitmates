@@ -10,6 +10,7 @@ mod debug_menu;
 mod device_sync;
 mod demo_behavior;
 mod engine;
+mod dragon_motion;
 mod gait;
 mod turtle_motion;
 mod gesture;

@@ -805,6 +805,7 @@ impl Cage {
             };
             if self.editor.is_none() && self.residents.captured() != Some(ch.hwnd as usize) {
                 occ.behavior.effects = ch.behavior_engine.vivarium_effects();
+                occ.behavior.dragon_motion(ch.species == "bearded_dragon" && ch.assets.dragon_motion);
                 occ.behavior.turtle_motion(ch.species == "pond_turtle" && ch.assets.turtle_motion);
                 occ.behavior.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
                 occ.behavior.tick(
@@ -819,6 +820,9 @@ impl Cage {
                 );
                 let ready = ch.assets.gestures
                     && occ.behavior.gesture_ready(ch.species, &cage, occ.x, occ.y, daylight);
+                if ready && ch.assets.dragon_motion {
+                    ch.gesture.prepare_alert(true, occ.behavior.resting_pose());
+                }
                 ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt.min(0.3),
                     ready, 0.5 + occ.behavior.effects.curiosity);
             } else {
