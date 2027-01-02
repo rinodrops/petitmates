@@ -136,7 +136,6 @@ impl Mode {
         })
     }
 
-    #[cfg(windows)]
     pub(crate) fn pending(&self) -> bool {
         self.pending_zoom.is_some() || self.pending_level.is_some()
     }

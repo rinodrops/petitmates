@@ -683,7 +683,6 @@ impl Cage {
         {
             return;
         }
-        self.wallpaper.queue(crate::user_config::take_zoom(), None);
         if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
             && self.editor.is_none() && self.residents.captured().is_none() && self.wallpaper.pending()
         {

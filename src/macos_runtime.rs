@@ -14,7 +14,6 @@ use crate::vivarium::habitat::{self, Resident};
 use crate::vivarium::transfer::{Destination, Transfer};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::process::Command;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Instant;
@@ -1432,7 +1431,6 @@ fn present_vivarium(app: &mut AppState) {
         if idle {
             v.refresh_wallpaper();
         }
-        v.wallpaper.queue(crate::user_config::take_zoom(), None);
         if idle && v.wallpaper.apply_pending(&mut v.cfg) {
             // Keep the saved bottom-left corner fixed as the glass grows.
             let origin = unsafe { v.panel.frame() }.origin;
@@ -3645,31 +3643,6 @@ fn update_status_countdown(
     }
 }
 
-/// Relaunch with a new PID after the settings window closes. Must run on the main thread so the
-/// status item is removed before exit (`exec` reuses the PID and breaks the menu bar).
-fn perform_settings_restart(mt: MainThreadMarker) {
-    if let Ok(exe) = std::env::current_exe() {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if let Err(e) = Command::new(&exe).args(&args).spawn() {
-            eprintln!("[petitmates] settings restart spawn failed: {e}");
-        }
-    } else {
-        eprintln!("[petitmates] settings restart: could not resolve current_exe");
-    }
-
-    APP.with(|cell| {
-        if let Some(app) = cell.borrow_mut().as_ref() {
-            unsafe {
-                NSStatusBar::systemStatusBar().removeStatusItem(&app._status_item);
-            }
-        }
-    });
-
-    unsafe {
-        NSApplication::sharedApplication(mt).terminate(None);
-    }
-}
-
 fn update_ja() -> bool {
     APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"))
 }
@@ -3681,20 +3654,15 @@ fn tick() {
         }));
     }
     let mt = unsafe { MainThreadMarker::new_unchecked() };
-    if crate::user_config::take_restart_request() {
-        perform_settings_restart(mt);
-        return;
-    }
-
     APP.with(|cell| {
         let mut b = cell.borrow_mut();
         let Some(app) = b.as_mut() else { return };
 
-        live_runtime::apply(app);
-        live_runtime::advance(app);
         let Some(dt) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
+        let feedback = live_runtime::apply(app);
+        live_runtime::advance(app);
 
         // Compute screen info once for all characters.
         let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
@@ -3982,6 +3950,7 @@ fn tick() {
             tick_vivarium_chars(app, dt);
         }
         present_vivarium(app);
+        live_runtime::report(app, feedback);
     });
 }
 

@@ -1110,16 +1110,11 @@ fn tick_all() {
         let mut b = cell.borrow_mut();
         let Some(app) = b.as_mut() else { return };
 
-        if crate::user_config::take_restart_request() {
-            unsafe { PostQuitMessage(0); }
-            return;
-        }
-
-        live_runtime::apply(app);
-        live_runtime::advance(app);
         let Some(_) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
+        let feedback = live_runtime::apply(app);
+        live_runtime::advance(app);
 
         pointer::reset_if_idle();
         if app.cage.as_mut().is_some_and(|c| c.poll_editor(&mut app.chars)) {
@@ -1131,6 +1126,7 @@ fn tick_all() {
             app.library.reply(result);
         }
         if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars, app.lang == "ja"); }
+        live_runtime::report(app, feedback);
 
         // Tiered window-list refresh.
         // Phase 1 — all mutations to win_cache happen here before we borrow wins.
@@ -1985,31 +1981,6 @@ fn remove_tray_icon(hwnd: HWND) {
 
 // ---- Entry point ----
 
-/// Wait until the previous instance releases the single-instance mutex (settings restart).
-unsafe fn wait_for_prior_instance_exit(mutex_name: &[u16]) {
-    use std::thread;
-    use std::time::Duration;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-
-    for _ in 0..200 {
-        // The caller supplies a NUL-terminated name that outlives the call.
-        let h = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
-        if h.is_null() {
-            thread::sleep(Duration::from_millis(50));
-            continue;
-        }
-        // This thread owns one handle for each successful CreateMutexW call.
-        let already = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
-        unsafe { CloseHandle(h) };
-        if !already {
-            return;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    eprintln!("[petitmates] timed out waiting for prior instance to exit");
-}
-
 pub fn run() {
     unsafe {
         use windows_sys::Win32::UI::HiDpi::{
@@ -2019,9 +1990,6 @@ pub fn run() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mutex_name = to_wide("Local\\PetitMatesSingleInstance");
-        if crate::user_config::is_restarting_instance() {
-            wait_for_prior_instance_exit(&mutex_name);
-        }
         // Single-instance guard: create a named mutex. If it already exists
         // (ERROR_ALREADY_EXISTS), another instance is running — exit silently.
         let _mutex = windows_sys::Win32::System::Threading::CreateMutexW(
