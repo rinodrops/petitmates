@@ -16,6 +16,8 @@ mod pointer;
 mod bitmap;
 use bitmap::LayeredBitmap;
 mod pet_menu;
+#[path = "live_runtime.rs"]
+mod live_runtime;
 use crate::drag_light::DragLight;
 
 use std::cell::RefCell;
@@ -137,6 +139,7 @@ struct CharState {
     behavior_engine: crate::anim_trigger::BehaviorEngine,
     /// Active speech bubble state; None when no bubble is shown.
     bubble_state: Option<crate::speech::BubbleState>,
+    bubble_font: i32,
     /// HWND for the speech bubble layered window; null when not created yet.
     bubble_hwnd: HWND,
     /// Width of the sprite rendered last tick (scaled display pixels).
@@ -177,8 +180,8 @@ struct AppState {
     debug_menu_char: usize,
     /// Target states stored between menu construction and WM_COMMAND dispatch.
     debug_menu_targets: Vec<State>,
-    /// Global speech lock countdown (seconds). Prevents overlapping speech.
-    speech_lock_remaining: f64,
+    /// Shared by all pets, including while speech is muted.
+    last_speech: Option<Instant>,
     speech_cfg: crate::user_config::SpeechConfig,
     speech_tick: Instant,
     /// Font size for speech bubbles (from user.toml).
@@ -677,6 +680,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         speech_engine,
         behavior_engine,
         bubble_state: None,
+        bubble_font: 0,
         bubble_hwnd: ptr::null_mut(),
         last_sprite_w: 150.0,
         snap_highlight: false,
@@ -1125,6 +1129,7 @@ fn tick_all() {
             return;
         }
 
+        live_runtime::apply(app);
         let Some(_) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
@@ -1284,9 +1289,7 @@ fn tick_all() {
             let now = Instant::now();
             let speech_dt = now.duration_since(app.speech_tick).as_secs_f64().min(0.5);
             app.speech_tick = now;
-            app.speech_lock_remaining = (app.speech_lock_remaining - speech_dt).max(0.0);
-            let lock     = app.speech_lock_remaining;
-            let lock_sec = app.speech_cfg.speech_lock_sec;
+            let lock = live_runtime::speech_lock(app.last_speech, now, app.speech_cfg.speech_lock_sec);
             let font_sz  = app.font_size;
             let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
 
@@ -1302,7 +1305,7 @@ fn tick_all() {
                     } else if !ch.bubble_hwnd.is_null() {
                         // Reposition to track character.
                         let alpha = (bs.alpha() * 255.0) as u8;
-                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, font_sz, alpha, ch.dpi); }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, ch.bubble_font, alpha, ch.dpi); }
                     }
                 }
             }
@@ -1313,7 +1316,7 @@ fn tick_all() {
                 let state = app.chars[i].anim_state.clone();
                 let weather_info = app.weather.get();
                 if let Some(line) = app.chars[i].speech_engine.tick(&state, lock, weather_info.as_ref()) {
-                    app.speech_lock_remaining = lock_sec;
+                    app.last_speech = Some(now);
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
                         // Create bubble HWND lazily.
                         if app.chars[i].bubble_hwnd.is_null() {
@@ -1323,6 +1326,7 @@ fn tick_all() {
                         }
                         let ch = &app.chars[i];
                         unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, font_sz, 255, ch.dpi); }
+                        app.chars[i].bubble_font = font_sz;
                         app.chars[i].bubble_state = Some(bs);
                     }
                     // Fire OneShot animation alongside speech if specified.
@@ -2126,7 +2130,7 @@ pub fn run() {
                 lg_config,
                 debug_menu_char:    0,
                 debug_menu_targets: Vec::new(),
-                speech_lock_remaining: 0.0,
+                last_speech: None,
                 speech_cfg: user_cfg.speech,
                 speech_tick: Instant::now(),
                 font_size: user_cfg.display.font_size as i32,
