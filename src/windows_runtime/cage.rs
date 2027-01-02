@@ -673,7 +673,14 @@ impl Cage {
         self.update_hover(now, chars);
         let alpha = self.hover_alpha();
         let opacity_changed = alpha != previous;
-        if !opacity_changed && self.last_draw.is_some() && dt < 1. / 12. {
+        // Four-frame slide poses can pass between ordinary 12 Hz draws.
+        // Let the configured timer drive active grips, keeping idle cages capped.
+        if !opacity_changed && self.last_draw.is_some() && dt < 1. / 12.
+            && (self.editor.is_some() || !chars.iter().any(|ch| {
+                self.residents.captured() != Some(ch.hwnd as usize)
+                    && ch.occupant.as_ref().is_some_and(|o| o.behavior.on_climbing_face())
+            }))
+        {
             return;
         }
         if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
@@ -687,6 +694,8 @@ impl Cage {
             self.layers = None;
             self.last_draw = None;
         }
+        // A suspended window has no animation debt on resume.
+        let dt = if dt > 0.3 { 0. } else { dt };
         let mut repaint = opacity_changed || self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
@@ -814,7 +823,7 @@ impl Cage {
                     &mut occ.x,
                     &mut occ.y,
                     &mut ch.facing,
-                    dt.min(0.3),
+                    dt,
                     daylight,
                     &mut rng,
                 );
@@ -823,7 +832,7 @@ impl Cage {
                 if ready && ch.assets.dragon_motion {
                     ch.gesture.prepare_alert(true, occ.behavior.resting_pose());
                 }
-                ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt.min(0.3),
+                ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt,
                     ready, 0.5 + occ.behavior.effects.curiosity);
             } else {
                 ch.gesture.cancel();

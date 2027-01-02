@@ -203,8 +203,8 @@ struct AppState {
     /// updated on WM_POWERBROADCAST). Base timer fires at ~60 Hz; ticks are
     /// skipped until 1/tick_rate seconds have elapsed.
     tick_rate: u32,
-    /// Timestamp of the last physics/rendering tick. Used for rate limiting.
-    last_full_tick: Instant,
+    /// Track timer drift and reset the time budget after a power change.
+    frame_clock: crate::frame_clock::FrameClock,
 }
 
 thread_local! {
@@ -906,6 +906,11 @@ fn tick_char(
     let (travel_dt, start) = ch.gait.desktop_step(
         &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
     );
+    let travel_dt = if ch.gait.dragon || ch.gait.turtle {
+        ch.wall_motion.travel_dt(&ch.anim_state, &ch.surface, wins, sprite_size, ch.gait.dragon, travel_dt)
+    } else {
+        travel_dt
+    };
     physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, travel_dt, wins);
     ch.gait.desktop_pose(&mut ch.anim_state, &ch.surface, start, sprite_size, &ch.assets.animations);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
@@ -1120,14 +1125,9 @@ fn tick_all() {
             return;
         }
 
-        // Rate-limit: skip this callback when the target interval has not elapsed.
-        {
-            let target = 1.0 / app.tick_rate.max(1) as f64;
-            if app.last_full_tick.elapsed().as_secs_f64() < target {
-                return;
-            }
-            app.last_full_tick = Instant::now();
-        }
+        let Some(_) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
+            return;
+        };
 
         pointer::reset_if_idle();
         if app.cage.as_mut().is_some_and(|c| c.poll_editor(&mut app.chars)) {
@@ -2143,7 +2143,7 @@ pub fn run() {
                 } else {
                     user_cfg.display.tick_rate_battery
                 }.max(1),
-                last_full_tick: Instant::now(),
+                frame_clock: crate::frame_clock::FrameClock::new(),
             });
         });
 

@@ -127,13 +127,8 @@ impl Trip {
 
     // A trunk is split at its midpoint for routing. Keep the same phase
     // across adjacent vertical edges and only mount at the outer endpoints.
-    fn update_contact(&mut self, y: f64, turtle: bool, dragon: bool) {
-        self.contact = None;
-        if !(turtle || dragon) || self.legs.front().is_none_or(|leg| leg.motion != Motion::Grip) {
-            self.trunk_start = None;
-            return;
-        }
-        let from = *self.trunk_start.get_or_insert(self.origin);
+    fn grip_span(&self) -> (Point, Point, bool) {
+        let from = self.trunk_start.unwrap_or(self.origin);
         let up = self.legs[0].end.1 < self.origin.1;
         let mut target = self.origin;
         for leg in &self.legs {
@@ -142,6 +137,29 @@ impl Trip {
             }
             target = leg.end;
         }
+        (from, target, up)
+    }
+
+    fn grip_seconds(&self, dragon: bool) -> f64 {
+        let (from, target, up) = self.grip_span();
+        let height = (from.1 - target.1).abs().max(0.01);
+        let total = if dragon {
+            let scale = super::body_size("bearded_dragon") as f64 / 512.;
+            crate::dragon_motion::trunk_seconds(height / scale, up)
+        } else {
+            crate::turtle_motion::trunk_seconds(height * 512. / super::TURTLE_SIZE as f64, up)
+        };
+        total * (self.legs[0].end.1 - self.origin.1).abs() / height
+    }
+
+    fn update_contact(&mut self, y: f64, turtle: bool, dragon: bool, dt: f64) {
+        self.contact = None;
+        if !(turtle || dragon) || self.legs.front().is_none_or(|leg| leg.motion != Motion::Grip) {
+            self.trunk_start = None;
+            return;
+        }
+        let (from, target, up) = self.grip_span();
+        self.trunk_start = Some(from);
         let height = (from.1 - target.1).abs().max(0.01);
         let t = (y - from.1).abs() / height;
         if dragon {
@@ -151,7 +169,7 @@ impl Trip {
             return;
         }
         let scale = super::TURTLE_SIZE as f64 / 512.;
-        let pose = crate::turtle_motion::trunk(height / scale, t, up);
+        let pose = crate::turtle_motion::trunk(height / scale, t, up, dt);
         let bottom = from.1.min(target.1) + (pose.y + crate::turtle_motion::HALF_HEIGHT) * scale;
         self.contact = Some((Contact::Turtle(pose), bottom));
     }
@@ -296,6 +314,11 @@ fn descent(
 }
 
 impl Resident {
+    #[cfg(windows)]
+    pub(crate) fn on_climbing_face(&self) -> bool {
+        self.climb.as_ref().is_some_and(|trip| trip.contact.is_some())
+    }
+
     /// A freshly transferred resident can arrive directly on a connected perch.
     pub(super) fn resume_perch(
         &mut self,
@@ -450,7 +473,9 @@ impl Resident {
             self.elapsed += dt * (pace - 1.);
         }
         trip.time += dt;
-        let seconds = if travel {
+        let seconds = if leg.motion == Motion::Grip && (self.gait.dragon || self.gait.turtle) {
+            trip.grip_seconds(self.gait.dragon) / pace
+        } else if travel {
             let speed = if species == "pond_turtle" { 31. } else { 44. };
             let factor = if leg.motion == Motion::Grip { 0.7 } else { 1. };
             trip.origin.distance(leg.end) / (speed * factor * pace)
@@ -483,8 +508,13 @@ impl Resident {
             self.warming = (self.warming + if hot { 0.065 * dt } else { -0.04 * dt }).clamp(0., 1.);
         }
         if t >= 1. {
+            // Carry the fractional tick through an internal wall socket.
+            let continuing = leg.motion == Motion::Grip && trip.legs.get(1).is_some_and(|next| {
+                next.motion == Motion::Grip
+                    && (next.end.1 < leg.end.1) == (leg.end.1 < trip.origin.1)
+            });
+            trip.time = if continuing { (trip.time - seconds).max(0.) } else { 0. };
             trip.origin = leg.end;
-            trip.time = 0.;
             trip.legs.pop_front();
             self.walking = trip.legs.front().is_some_and(|next| {
                 matches!(
@@ -497,7 +527,7 @@ impl Resident {
                 return;
             }
         }
-        trip.update_contact(*y, self.gait.turtle, self.gait.dragon);
+        trip.update_contact(*y, self.gait.turtle, self.gait.dragon, dt);
     }
 }
 
