@@ -267,8 +267,8 @@ struct AppState {
     /// updated by the IOKit power-source notification callback). Base timer fires
     /// at 60 Hz; ticks are skipped until 1/tick_rate seconds have elapsed.
     tick_rate: u32,
-    /// Timestamp of the last physics/rendering tick. Used for rate limiting.
-    last_full_tick: Instant,
+    /// Track timer drift and reset the time budget after a power change.
+    frame_clock: crate::frame_clock::FrameClock,
     vivarium: Option<VivariumWindow>,
     vivi_look: vivarium::LookLoader,
     vivi_layout: vivarium::LayoutLoader,
@@ -3350,6 +3350,11 @@ fn tick_char(
     let (travel_dt, start) = ch.gait.desktop_step(
         &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
     );
+    let travel_dt = if ch.gait.dragon || ch.gait.turtle {
+        ch.wall_motion.travel_dt(&ch.anim_state, &ch.surface, wins, sprite_size, ch.gait.dragon, travel_dt)
+    } else {
+        travel_dt
+    };
     physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, travel_dt, wins);
     ch.gait.desktop_pose(&mut ch.anim_state, &ch.surface, start, sprite_size, &ch.assets.animations);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
@@ -3674,14 +3679,9 @@ fn tick() {
         let mut b = cell.borrow_mut();
         let Some(app) = b.as_mut() else { return };
 
-        // Rate-limit: skip this 60 Hz callback when the target interval has not elapsed.
-        {
-            let target = 1.0 / app.tick_rate.max(1) as f64;
-            if app.last_full_tick.elapsed().as_secs_f64() < target {
-                return;
-            }
-            app.last_full_tick = Instant::now();
-        }
+        let Some(dt) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
+            return;
+        };
 
         // Compute screen info once for all characters.
         let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
@@ -3967,7 +3967,6 @@ fn tick() {
         // accept events so Finder never sees the click. Without ⌘, click-through.
         update_cmd_hit_participation(app);
 
-        let dt = 1.0 / app.tick_rate.max(1) as f64;
         if app.editor.is_none() {
             tick_vivarium_chars(app, dt);
         }
@@ -4138,7 +4137,7 @@ pub fn run() {
             } else {
                 user_cfg.display.tick_rate_battery
             }.max(1),
-            last_full_tick: Instant::now(),
+            frame_clock: crate::frame_clock::FrameClock::new(),
             vivarium,
             vivi_look: vivarium::LookLoader::load(),
             editor: None,

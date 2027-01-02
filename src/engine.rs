@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::behavior::State;
+use crate::behavior::{State, WALL_PAUSE_FRAMES};
 use crate::config::Config;
 use crate::manifest::AnimationDef;
 
@@ -94,6 +94,9 @@ pub fn advance_anim(
 
         State::ClimbingUp { frame, frame_elapsed, wall_frames }
         | State::ClimbingDown { frame, frame_elapsed, wall_frames } => {
+            // Consume the previous pause opportunity even if no new frame
+            // is due yet. Never roll again while holding the same drawing.
+            *wall_frames %= WALL_PAUSE_FRAMES;
             let anim = animations.get("climb").cloned().unwrap_or_default();
             *frame_elapsed += dt;
             while *frame_elapsed >= cfg.wall.climb_frame_secs {
@@ -139,5 +142,36 @@ pub fn vertical_offset(state: &State, animations: &HashMap<String, AnimationDef>
                 .unwrap_or(0.0)
         }
         _ => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wall_pause_checks_count_climbing_frames_instead_of_timer_callbacks() {
+        let mut cfg = Config::default();
+        cfg.wall.climb_frame_secs = 0.17;
+        let animations = HashMap::new();
+        for fps in [10, 15, 30, 60] {
+            for mut state in [
+                State::ClimbingUp { frame: 0, frame_elapsed: 0., wall_frames: 0 },
+                State::ClimbingDown { frame: 0, frame_elapsed: 0., wall_frames: 0 },
+            ] {
+                let mut checks = 0;
+                for _ in 0..fps * 10 {
+                    advance_anim(&mut state, 1. / fps as f64, &cfg, &animations);
+                    match state {
+                        State::ClimbingUp { wall_frames, .. }
+                        | State::ClimbingDown { wall_frames, .. } => {
+                            checks += u32::from(wall_frames >= WALL_PAUSE_FRAMES);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                assert_eq!(checks, 19, "{fps} Hz");
+            }
+        }
     }
 }

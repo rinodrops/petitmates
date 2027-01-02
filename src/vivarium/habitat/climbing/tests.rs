@@ -368,3 +368,53 @@ fn dragon_can_mount_rest_and_return_on_the_existing_trunk() {
         assert!(seen.contains(name), "Missing {name} in {seen:?}");
     }
 }
+
+#[test]
+fn grip_time_survives_a_route_socket_at_every_rate() {
+    let cage = LayoutLoader::preset(Habitat::Branches).cage(inner_rect(960, 640));
+    for (species, height, ascent, descent) in [
+        (DRAGON, 164., 145., 148.),
+        (DRAGON, 246., 403., 406.),
+        (TURTLE, 164., 193., 125.),
+        (TURTLE, 246., 345., 264.),
+    ] {
+        for rate in [10, 15, 30, 60] {
+            let dt = 1. / rate as f64;
+            let foot = Point(400., 480.);
+            let lip = Point(400., 480. - height);
+            let mid = foot.between(lip, 0.5);
+            for (start, end, ticks) in [(foot, lip, ascent), (lip, foot, descent)] {
+                for split in [false, true] {
+                    let mut legs = VecDeque::new();
+                    if split {
+                        legs.push_back(Leg::walk(start, mid, true));
+                        legs.push_back(Leg::walk(mid, end, true));
+                    } else {
+                        legs.push_back(Leg::walk(start, end, true));
+                    }
+                    legs.push_back(Leg::hold(end, Motion::Pause { sunny: false }, 1.));
+                    let mut r = Resident::default();
+                    r.dragon_motion(species == DRAGON);
+                    r.turtle_motion(species == TURTLE);
+                    r.climb = Some(Trip::new(&cage.trails, species, legs, start));
+                    let (mut x, mut y) = (start.0, start.1);
+                    let mut facing = Dir::Left;
+                    let mut seconds = 0.;
+                    loop {
+                        let previous = y;
+                        r.advance_climb(species, &cage, &mut x, &mut y, &mut facing, dt, true);
+                        seconds += dt;
+                        assert!((y - previous) * (end.1 - start.1) >= 0.);
+                        if r.grip_x(416, false).is_none() {
+                            break;
+                        }
+                        assert!(seconds <= ticks / 60. + dt);
+                    }
+                    assert_eq!(y, end.1);
+                    assert!((seconds - ticks / 60.).abs() < dt + 1e-7,
+                        "{species} {height} {rate} Hz, split={split}: {seconds}s for {ticks} ticks");
+                }
+            }
+        }
+    }
+}

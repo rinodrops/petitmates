@@ -112,24 +112,85 @@ fn climb(height: f64, n: usize, up: bool) -> Pose {
     pose
 }
 
+// Durations are in frames of the 60 Hz reference film. A longer wall
+// repeats the climbing cycle without stretching the mount or the transfer.
+struct Climb {
+    end: usize,
+    stride: f64,
+    brace: f64,
+    up: bool,
+}
+
+impl Climb {
+    fn new(height: f64, up: bool) -> Self {
+        let end = steps(height / UNIT - FLOOR - LIP, up);
+        let tall = ((height / UNIT - 600.) / 300.).clamp(0., 1.);
+        Self {
+            end,
+            stride: (7. + 3. * tall).round(),
+            brace: if end < 4 {
+                0.
+            } else {
+                (16. + 17. * tall).round()
+            },
+            up,
+        }
+    }
+
+    fn wall_ticks(&self) -> f64 {
+        (self.end + 1) as f64 * self.stride + self.brace
+    }
+
+    fn ticks(&self) -> f64 {
+        self.wall_ticks() + if self.up { 25. } else { 28. }
+    }
+
+    // Ascend from the planted feet. Descend from the highest grip and
+    // finish on the matching bent-tail drawing before touching the floor.
+    fn pose(&self, height: f64, tick: f64) -> Pose {
+        let mut t = tick;
+        if self.up {
+            if t < 25. {
+                return base(height, if t < 13. { 0. } else { 1. });
+            }
+            t -= 25.;
+        } else if t >= self.wall_ticks() {
+            return base(height, if t < self.wall_ticks() + 14. { 1. } else { 0. });
+        }
+        let mid = (self.end / 2) as f64 * self.stride;
+        t -= (t - mid).clamp(0., self.brace);
+        let i = ((t / self.stride) as usize).min(self.end);
+        climb(height, if self.up { i } else { self.end - i }, self.up)
+    }
+}
+
+const TRANSFER: f64 = 55.;
+
+fn low(height: f64) -> bool {
+    height / UNIT < FLOOR + LIP - 30.
+}
+
+pub fn trunk_seconds(height: f64, up: bool) -> f64 {
+    if low(height) {
+        return 33. / 60.;
+    }
+    (Climb::new(height, up).ticks() + TRANSFER) / 60.
+}
+
 pub fn trunk(height: f64, t: f64, up: bool) -> Pose {
-    let u = if up { t } else { 1. - t }.clamp(0., 1.);
-    let run = height / UNIT - FLOOR - LIP;
-    if run < -30. {
-        // A low ledge only needs a step over the lip.
-        return rim(0.4 + u * 0.6);
+    let t = t.clamp(0., 1.);
+    if low(height) {
+        return rim(0.4 + (if up { t } else { 1. - t }) * 0.6);
     }
-    let end = steps(run, up);
-    let span = end as f64 + 1. + 3. + 7.;
-    let phase = u * span;
-    if phase < 3. {
-        return base(height, phase / 3.);
+    let motion = Climb::new(height, up);
+    let tick = t * (motion.ticks() + TRANSFER);
+    if up && tick >= motion.ticks() {
+        rim((tick - motion.ticks()) / TRANSFER)
+    } else if !up && tick < TRANSFER {
+        rim(1. - tick / TRANSFER)
+    } else {
+        motion.pose(height, if up { tick } else { tick - TRANSFER })
     }
-    let frame = phase - 3.;
-    if frame >= end as f64 + 1. {
-        return rim((frame - end as f64 - 1.) / 7.);
-    }
-    climb(height, frame.floor() as usize, up)
 }
 
 pub fn corner(state: &State, side: Side, cfg: &Config) -> Option<(SpriteRef, f64)> {
@@ -161,38 +222,46 @@ pub fn corner(state: &State, side: Side, cfg: &Config) -> Option<(SpriteRef, f64
     Some((rim(t).sprite(side == Side::Left), 0.))
 }
 
-// WindowWall centers the bitmap on y_local. Only offset that bitmap.
-// A pet catching a wall midway must not reach back down to the floor.
+// Window entry and the corner transfer have their own states. A pet
+// catching a wall midway starts at its current height.
+fn wall_bottom(height: f64, origin: f64, up: bool) -> f64 {
+    if up && (height - origin - 466.).abs() >= 8. {
+        (origin - 175. + FLOOR * UNIT).min(height)
+    } else {
+        height
+    }
+}
+
+pub fn wall_seconds(height: f64, origin: f64, up: bool) -> f64 {
+    let bottom = wall_bottom(height, origin, up);
+    let motion = Climb::new(bottom, up);
+    let ticks = if up {
+        motion.wall_ticks()
+    } else {
+        motion.ticks()
+    };
+    ticks / 60.
+}
+
 pub fn wall(height: f64, origin: f64, y: f64, up: bool, entry: Option<f64>) -> Pose {
-    let at_base = (height - origin - 466.).abs() < 8.;
     if up
-        && at_base
+        && (height - origin - 466.).abs() < 8.
         && height >= FLOOR * UNIT
         && let Some(t) = entry
     {
         return base(height, t);
     }
-    let bottom = if up && !at_base {
-        (origin - 175. + FLOOR * UNIT).min(height)
-    } else {
-        height
-    };
-    let run = bottom / UNIT - FLOOR - LIP;
-    if run < 0. {
+    let bottom = wall_bottom(height, origin, up);
+    if bottom / UNIT < FLOOR + LIP {
         return rim(0.4);
     }
-    let end = steps(run, up);
-    let t = if up {
-        y / origin.max(1.)
+    let motion = Climb::new(bottom, up);
+    let tick = if up {
+        25. + (1. - y / origin.max(1.)).clamp(0., 1.) * motion.wall_ticks()
     } else {
-        (height - y) / (height - origin).max(1.)
+        ((y - origin) / (height - origin).max(1.)).clamp(0., 1.) * motion.ticks()
     };
-    let phase = t.clamp(0., 1.) * (end as f64 + 1. + if up { 0. } else { 3. });
-    if !up && phase < 3. {
-        return base(height, phase / 3.);
-    }
-    let n = (phase - if up { 0. } else { 3. }) as usize;
-    climb(bottom, n.min(end), up)
+    motion.pose(bottom, tick)
 }
 
 pub fn window_sprite(pose: Pose, side: Side, y: f64, scale: f64) -> (SpriteRef, f64) {
@@ -433,6 +502,24 @@ mod tests {
                 }
             }
             assert_eq!(seen.len(), 65, "{fps} fps");
+        }
+    }
+
+    #[test]
+    fn climbing_up_a_window_starts_at_the_floor_and_never_rewinds() {
+        let height = 1240. * UNIT;
+        let origin = height - 466.;
+        for rate in [10, 15, 30, 60] {
+            let seconds = wall_seconds(height, origin, true);
+            let mut last = wall(height, origin, origin, true, None);
+            assert_eq!((last.group, last.index), ("entry", Some(0)));
+            for i in 1..=(seconds * rate as f64).ceil() as usize {
+                let y = origin * (1. - i as f64 / (seconds * rate as f64)).max(0.);
+                let pose = wall(height, origin, y, true, None);
+                assert!(pose.center <= last.center);
+                last = pose;
+            }
+            assert_eq!(last, climb(height, 54, true));
         }
     }
 
