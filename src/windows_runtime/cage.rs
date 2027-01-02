@@ -673,7 +673,14 @@ impl Cage {
         self.update_hover(now, chars);
         let alpha = self.hover_alpha();
         let opacity_changed = alpha != previous;
-        if !opacity_changed && self.last_draw.is_some() && dt < 1. / 12. {
+        // Four-frame slide poses can pass between ordinary 12 Hz draws.
+        // Let the configured timer drive active grips, keeping idle cages capped.
+        if !opacity_changed && self.last_draw.is_some() && dt < 1. / 12.
+            && (self.editor.is_some() || !chars.iter().any(|ch| {
+                self.residents.captured() != Some(ch.hwnd as usize)
+                    && ch.occupant.as_ref().is_some_and(|o| o.behavior.on_climbing_face())
+            }))
+        {
             return;
         }
         if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
@@ -687,6 +694,8 @@ impl Cage {
             self.layers = None;
             self.last_draw = None;
         }
+        // A suspended window has no animation debt on resume.
+        let dt = if dt > 0.3 { 0. } else { dt };
         let mut repaint = opacity_changed || self.last_draw.is_none();
         self.last_draw = Some(now);
         unsafe {
@@ -805,18 +814,31 @@ impl Cage {
             };
             if self.editor.is_none() && self.residents.captured() != Some(ch.hwnd as usize) {
                 occ.behavior.effects = ch.behavior_engine.vivarium_effects();
+                occ.behavior.dragon_motion(ch.species == "bearded_dragon" && ch.assets.dragon_motion);
+                occ.behavior.turtle_motion(ch.species == "pond_turtle" && ch.assets.turtle_motion);
+                occ.behavior.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
                 occ.behavior.tick(
                     ch.species,
                     &cage,
                     &mut occ.x,
                     &mut occ.y,
                     &mut ch.facing,
-                    dt.min(0.3),
+                    dt,
                     daylight,
                     &mut rng,
                 );
+                let ready = ch.assets.gestures
+                    && occ.behavior.gesture_ready(ch.species, &cage, occ.x, occ.y, daylight);
+                if ready && ch.assets.dragon_motion {
+                    ch.gesture.prepare_alert(true, occ.behavior.resting_pose());
+                }
+                ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt,
+                    ready, 0.5 + occ.behavior.effects.curiosity);
+            } else {
+                ch.gesture.cancel();
             }
-            let sr = occ.behavior.sprite(ch.facing);
+            let sr = ch.gesture.sprite(crate::gesture::Scene::Cage, ch.facing)
+                .unwrap_or_else(|| occ.behavior.sprite(ch.facing, ch.assets.animations.get("walk")));
             let assets = &ch.assets;
             let (nw, nh) = assets.cage.native_size(&sr.name);
             let (dw, dh) = vivarium::mate_dest_size(
@@ -836,6 +858,9 @@ impl Cage {
             let foot = occ
                 .behavior
                 .drawing_foot(&cage, occ.x, occ.y, ch.facing, time);
+            let offset = sr.foot_offset(&assets.feet, nw, dw as f64);
+            let fx = occ.behavior.grip_x(dw, sr.mirror).unwrap_or(fx);
+            let (fx, fy) = (fx + offset * angle.rad().cos(), fy + offset * angle.rad().sin());
             let x = (occ.x * sx - fx).round() as i32;
             let y = (foot * sy - fy).round() as i32;
             poses.push(ResidentPose {

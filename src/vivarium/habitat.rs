@@ -48,12 +48,12 @@ impl Habitat {
     }
 }
 
-// The 335 px breathing pose has its nostril at y=14. Place the water at
-// source y=17, between the raised nostril and the top of the eye.
+// The approved 656 x 386 pose raises the nostril to (75, 66).
+// Keep the water between the raised nostril and the eye.
 const TURTLE_SIZE: u32 = 120;
-const BREATH_DEPTH: f64 = (335.0 - 17.0) * TURTLE_SIZE as f64 / 512.0;
+const BREATH_DEPTH: f64 = (386.0 - 68.0) * TURTLE_SIZE as f64 / 512.0;
 
-const NOSE_OFFSET: f64 = (275.0 - 22.0) * TURTLE_SIZE as f64 / 512.0;
+const NOSE_OFFSET: f64 = (328.0 - 75.0) * TURTLE_SIZE as f64 / 512.0;
 
 fn nose_fits_in_pool(cage: &CageLayout, x: f64) -> bool {
     cage.water_bounds.contains(&(x - NOSE_OFFSET)) && cage.water_bounds.contains(&(x + NOSE_OFFSET))
@@ -123,6 +123,8 @@ pub struct Resident {
     breaths: u8,
     last_landing: Option<f64>,
     walking: bool,
+    gait: crate::gait::Gait,
+    pub(crate) distance_driven: bool,
     warming: f64,
     shelter_depth: f64,
     shelter_rise: f64,
@@ -132,6 +134,37 @@ pub struct Resident {
 }
 
 impl Resident {
+    pub fn dragon_motion(&mut self, enabled: bool) {
+        self.gait.dragon = enabled;
+    }
+
+    pub fn turtle_motion(&mut self, enabled: bool) {
+        self.gait.turtle = enabled;
+    }
+
+    pub fn grip_x(&self, width: u32, mirror: bool) -> Option<f64> {
+        self.climb.as_ref()?.grip_x(width, mirror)
+    }
+
+    pub fn gesture_ready(&self, species: &str, cage: &CageLayout, x: f64, y: f64, daylight: bool) -> bool {
+        if self.walking || self.climb.is_some() || self.shelter_depth > 0.
+            || self.target.is_none() || self.remaining <= 0.
+            || !matches!(self.activity, Activity::Rest | Activity::Cool | Activity::Bask)
+            || (species != "leopard_gecko" && !daylight) || cage.depth_at(x, y) > 1.
+        {
+            return false;
+        }
+        let reach = body_size(species) as f64 * 0.36;
+        let margin = if species == "bearded_dragon" { 155. } else { 80. };
+        let inner = cage.inner;
+        x >= inner.x as f64 + margin && x <= (inner.x + inner.w) as f64 - margin
+            && [x-reach, x+reach].into_iter().all(|px| {
+                cage.occupancy.skyline_y(px).is_some_and(|floor| {
+                    (floor-y).abs() <= 12. && cage.depth_at(px, floor) <= 1.
+                })
+            })
+    }
+
     pub fn behind_shelter(&self) -> bool {
         self.shelter_depth >= 0.5
     }
@@ -150,7 +183,7 @@ impl Resident {
             // the painted top face of the sand, branch or bank.
             return y + 5.0 - self.shelter_rise * self.shelter_depth;
         }
-        // The nose is 22 px from the left edge of the 550 px breathing sprite.
+        // Reflect the nose around the body pivot.
         let nose_x = if facing == Dir::Right {
             x + NOSE_OFFSET
         } else {
@@ -180,22 +213,36 @@ impl Resident {
         super::AngleId::Flat
     }
 
-    pub fn sprite(&self, facing: Dir) -> crate::sprite_map::SpriteRef {
+    pub fn resting_pose(&self) -> &'static str {
+        match self.activity {
+            Activity::Breathe => "s-breathe",
+            Activity::Sleep => "s-lie-sleep",
+            Activity::Bask | Activity::Cool if self.warming > 0.68 => "s-stand",
+            Activity::Bask => "s-sit",
+            Activity::Hide if self.shelter_depth == 1.0 && self.target.is_some() => "s-lie-sleep",
+            _ => "s-lie",
+        }
+    }
+
+    pub fn sprite(&self, facing: Dir, walk: Option<&crate::manifest::AnimationDef>) -> crate::sprite_map::SpriteRef {
         if let Some(trip) = &self.climb && let Some(sprite) = trip.sprite(facing, self.elapsed, self.warming) {
             return sprite;
         }
-        let name = if self.walking {
-            ["s-walk-0", "s-walk-1", "s-walk-2", "s-walk-1"][(self.elapsed * 5.0) as usize % 4]
-        } else {
-            match self.activity {
-                Activity::Breathe => "s-breathe",
-                Activity::Sleep => "s-lie-sleep",
-                Activity::Bask | Activity::Cool if self.warming > 0.68 => "s-stand",
-                Activity::Bask => "s-sit",
-                Activity::Hide if self.shelter_depth == 1.0 && self.target.is_some() => "s-lie-sleep",
-                _ => "s-lie",
-            }
-        };
+        if self.walking {
+            let tick = if let Some(anim) = walk.filter(|a| a.distance_driven()) {
+                if let Some(pose) = self.gait.posture(facing) { return pose; }
+                self.gait.tick(anim)
+            } else {
+                (self.elapsed * 5.0) as usize
+            };
+            return crate::sprite_map::walk_sprite(tick, facing, walk);
+        }
+        if self.climb.is_none() && matches!(self.activity, Activity::Rest | Activity::Bask | Activity::Cool)
+            && let Some(pose) = self.gait.rest_pose(facing, self.resting_pose() == "s-lie", self.elapsed)
+        {
+            return pose;
+        }
+        let name = self.resting_pose();
         crate::sprite_map::SpriteRef {
             name: name.into(),
             mirror: facing == Dir::Right,
@@ -342,8 +389,23 @@ impl Resident {
             // Only advance the gait faster during ordinary travel.
             self.elapsed += dt * (pace - 1.0);
             let speed = pace * if species == "pond_turtle" { 31.0 } else { 44.0 };
-            *x += distance.signum() * distance.abs().min(speed * dt);
+            let travel_dt = if self.distance_driven && self.activity != Activity::Stir {
+                self.gait.approach(*facing, dt, species, distance.abs(), speed)
+            } else {
+                self.gait.step(*facing, dt, false)
+            };
+            let step = distance.abs().min(speed * travel_dt);
+            *x += distance.signum() * step;
+            let slope = self.walking_angle(cage, *x).rad();
+            self.gait.travel(step / slope.cos(), body_size(species) as f64);
         } else {
+            if self.distance_driven && matches!(self.activity, Activity::Rest | Activity::Bask | Activity::Cool)
+                && self.shelter_depth <= 0. && cage.depth_at(*x, *y) <= 1.
+            {
+                self.gait.settle(dt);
+            } else {
+                self.gait.reset();
+            }
             *x += distance;
             let seeks_shelter = self.activity == Activity::Hide
                 || (species == "bearded_dragon" && self.activity == Activity::Cool);
@@ -665,6 +727,108 @@ pub fn editor_foothold(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gestures_never_compete_with_water_sleep_or_shelter_entries() {
+        use crate::vivarium::{LayoutLoader, inner_rect};
+        let cage = LayoutLoader::preset(Habitat::Dry).cage(inner_rect(logical_width(120), 464));
+        let (x,y) = foothold(&cage, "pond_turtle", 500.).unwrap();
+        let mut r = Resident { target: Some(x), remaining: 5., ..Default::default() };
+        assert!(r.gesture_ready("pond_turtle",&cage,x,y,true));
+        assert!(!r.gesture_ready("pond_turtle",&cage,x,y,false));
+        assert!(!r.gesture_ready("pond_turtle",&cage,10.,y,true));
+        for activity in [Activity::Sleep, Activity::Breathe, Activity::Stir, Activity::Hide] {
+            r.activity=activity;
+            assert!(!r.gesture_ready("pond_turtle",&cage,x,y,true));
+        }
+        r.activity=Activity::Cool;
+        r.shelter_depth=0.1;
+        assert!(!r.gesture_ready("leopard_gecko",&cage,x,y,false));
+        r.shelter_depth=0.;
+        r.walking=true;
+        assert!(!r.gesture_ready("leopard_gecko",&cage,x,y,false));
+    }
+
+    #[test]
+    fn arrival_on_dry_ground_briefly_keeps_the_chest_up() {
+        use rand::{SeedableRng, rngs::SmallRng};
+        use crate::vivarium::{layout::LayoutLoader, inner_rect};
+        let cage = LayoutLoader::preset(Habitat::Dry).cage(inner_rect(logical_width(120), 464));
+        for species in ["pond_turtle", "bearded_dragon"] {
+            for fps in [10, 15, 30, 60] {
+                let (mut x, mut y) = foothold(&cage, species, 500.).unwrap();
+                let goal = x + 16.;
+                let mut r = Resident { target: Some(goal), remaining: 4., distance_driven: true, ..Default::default() };
+                let mut dir = Dir::Right;
+                let mut rng = SmallRng::seed_from_u64(7);
+                let mut poses = Vec::new();
+                for _ in 0..fps * 2 {
+                    r.tick(species, &cage, &mut x, &mut y, &mut dir, 1. / f64::from(fps), true, &mut rng);
+                    if !r.walking {
+                        assert_eq!(x, goal);
+                        let pose = r.sprite(dir, None);
+                        assert!(pose.mirror);
+                        if poses.last() != Some(&pose.name) {
+                            poses.push(pose.name);
+                        }
+                    }
+                }
+                assert_eq!(poses, ["s-stand-up", "s-stand-close", "s-lie"]);
+            }
+        }
+    }
+
+    #[test]
+    fn burst_walk_visits_the_same_target_without_overshooting() {
+        use rand::{SeedableRng, rngs::SmallRng};
+        use crate::vivarium::{layout::LayoutLoader, inner_rect};
+        let cage = LayoutLoader::preset(Habitat::Dry).cage(inner_rect(logical_width(120), 464));
+        for fps in [10, 15, 30, 60] {
+            let (mut x, mut y) = foothold(&cage, "bearded_dragon", 500.).unwrap();
+            let goal = x + 200.;
+            let mut r = Resident { target: Some(goal), remaining: 2., distance_driven: true, ..Default::default() };
+            let mut dir = Dir::Left;
+            let mut rng = SmallRng::seed_from_u64(7);
+            let mut paused = false;
+            for _ in 0..fps*5 {
+                let last = x;
+                r.tick("bearded_dragon", &cage, &mut x, &mut y, &mut dir, 1./f64::from(fps), true, &mut rng);
+                assert!((last..=goal).contains(&x));
+                paused |= last == x && r.walking;
+            }
+            assert!(paused);
+            assert_eq!(x, goal);
+        }
+    }
+
+    #[test]
+    fn walk_matches_free_roam_in_both_directions() {
+        use crate::{behavior::State, manifest::Manifest, sprite_map::sprite_for_state};
+        for (toml, frames) in [
+            (include_str!("../../assets/pond_turtle/manifest.toml"), 8),
+            (include_str!("../../assets/bearded_dragon/manifest.toml"), 12),
+            (include_str!("../../assets/leopard_gecko/manifest.toml"), 10),
+        ] {
+            let mut manifest: Manifest = toml::from_str(toml).unwrap();
+            let anims = manifest.playable_animations();
+            let anim = &anims["walk"];
+            assert_eq!(anim.frames, frames);
+            for dir in [Dir::Left, Dir::Right] {
+                let mut resident = Resident { walking: true, ..Default::default() };
+                for tick in 0..frames * 3 {
+                    let pose = resident.sprite(dir, Some(anim));
+                    assert_eq!(pose.name, format!("s-walk-{}", tick % frames));
+                    let walking = State::Walking { dir, frame: tick, frame_elapsed: 0. };
+                    assert_eq!(pose, sprite_for_state(&walking, dir, &anims));
+                    resident.gait.travel(anim.stride_px / f64::from(frames), 512.);
+                }
+            }
+            manifest.sprites.remove("s-walk-1");
+            assert_eq!(manifest.playable_animations()["walk"].frames, 1);
+            manifest.sprites.remove("s-walk-0");
+            assert_eq!(crate::sprite_map::walk_sprite(3, Dir::Left, manifest.playable_animations().get("walk")).name, "s-stand");
+        }
+    }
+
     use super::*;
     use crate::vivarium::{LayoutLoader, inner_rect};
     use rand::SeedableRng;
@@ -738,10 +902,10 @@ mod tests {
                     if resident.shelter_depth > 0.0 {
                         assert!((door - x).abs() <= 1.0 && !resident.walking);
                     }
-                    assert_eq!(resident.sprite(facing).name == "s-lie-sleep",
+                    assert_eq!(resident.sprite(facing, None).name == "s-lie-sleep",
                         resident.shelter_depth == 1.0 && resident.target.is_some());
                     if rested && resident.shelter_depth < 1.0 {
-                        assert_ne!(resident.sprite(facing).name, "s-lie-sleep");
+                        assert_ne!(resident.sprite(facing, None).name, "s-lie-sleep");
                     }
                     rested |= resident.shelter_depth == 1.0;
                     if rested && (door - x).abs() > 20.0 {
@@ -777,7 +941,7 @@ mod tests {
                         }
                         if !resident.walking {
                             if resident.activity == Activity::Sleep {
-                                assert_eq!(resident.sprite(facing).name, "s-lie-sleep");
+                                assert_eq!(resident.sprite(facing, None).name, "s-lie-sleep");
                                 sleep += dt;
                             }
                             if resident.activity == Activity::Breathe {
@@ -860,14 +1024,14 @@ mod tests {
             if !resident.walking
                 && (x - heat).abs() < 50.0
                 && y < 550.0
-                && resident.sprite(facing).name == "s-stand"
+                && resident.sprite(facing, None).name == "s-stand"
             {
                 basked = true;
             }
             if basked
                 && !resident.walking
                 && x < heat - 240.0
-                && resident.sprite(facing).name == "s-stand"
+                && resident.sprite(facing, None).name == "s-stand"
             {
                 return;
             }
@@ -1039,8 +1203,8 @@ mod tests {
                 let surface = cage.water_surface(x + direction * 253.0 * scale, 0.5);
                 let foot = resident.drawing_foot(cage, x, y, facing, 0.5);
                 assert!((y - foot).abs() < 7.0, "no nearby foothold in {cm} cm");
-                let nostril = foot - (335.0 - 14.0) * scale;
-                let eye_top = foot - (335.0 - 23.0) * scale;
+                let nostril = foot - (386.0 - 66.0) * scale;
+                let eye_top = foot - (386.0 - 73.0) * scale;
                 assert!(nostril < surface && surface < eye_top);
                 breathed = true;
             }

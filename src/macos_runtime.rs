@@ -101,6 +101,10 @@ struct CharState {
     /// (checked on the window-list refresh boundary, not every tick).
     effective_config: Config,
     behavior: Box<dyn BehaviorScript>,
+    support_offset: f64,
+    gesture: crate::gesture::Gesture,
+    gait: crate::gait::Gait,
+    wall_motion: crate::turtle_motion::Wall,
     anim_state: State,
     facing: Dir,
     surface: Surface,
@@ -263,8 +267,8 @@ struct AppState {
     /// updated by the IOKit power-source notification callback). Base timer fires
     /// at 60 Hz; ticks are skipped until 1/tick_rate seconds have elapsed.
     tick_rate: u32,
-    /// Timestamp of the last physics/rendering tick. Used for rate limiting.
-    last_full_tick: Instant,
+    /// Track timer drift and reset the time budget after a power change.
+    frame_clock: crate::frame_clock::FrameClock,
     vivarium: Option<VivariumWindow>,
     vivi_look: vivarium::LookLoader,
     vivi_layout: vivarium::LayoutLoader,
@@ -707,15 +711,16 @@ fn pet_pixel_at(ch: &CharState, mouse: NSPoint) -> bool {
     let Some(pose) = &ch.last_rendered else {
         return false;
     };
-    let Some((w, h, rgba)) = ch.assets.cage.native.get(&pose.sprite_name) else {
+    let Some(rgba) = ch.assets.cage.pixels(&pose.sprite_name) else {
         return false;
     };
+    let (w, h) = rgba.dimensions();
     let panel_x = (mouse.x - frame.origin.x) / frame.size.width;
     let panel_y = (mouse.y - frame.origin.y) / frame.size.height;
-    let x = ((panel_x * *w as f64) as u32).min(w - 1);
+    let x = ((panel_x * w as f64) as u32).min(w - 1);
     let x = if pose.mirror { w - 1 - x } else { x };
-    let y = h - 1 - ((panel_y * *h as f64) as u32).min(h - 1);
-    rgba[((y * w + x) * 4 + 3) as usize] > 8
+    let y = h - 1 - ((panel_y * h as f64) as u32).min(h - 1);
+    rgba.get_pixel(x, y)[3] > 8
 }
 
 /// While ⌘ is held over a mate or the cage (or a ⌘-drag is in progress),
@@ -1499,7 +1504,8 @@ fn present_vivarium(app: &mut AppState) {
         if ch.affiliation != Affiliation::Vivarium {
             continue;
         }
-        let sr = ch.resident.sprite(ch.facing);
+        let sr = ch.gesture.sprite(crate::gesture::Scene::Cage, ch.facing)
+            .unwrap_or_else(|| ch.resident.sprite(ch.facing, ch.assets.animations.get("walk")));
         let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;
@@ -1538,7 +1544,8 @@ fn present_vivarium(app: &mut AppState) {
         if ch.affiliation != Affiliation::Vivarium {
             continue;
         }
-        let sr = ch.resident.sprite(ch.facing);
+        let sr = ch.gesture.sprite(crate::gesture::Scene::Cage, ch.facing)
+            .unwrap_or_else(|| ch.resident.sprite(ch.facing, ch.assets.animations.get("walk")));
         let (nsw, nsh) = ch.assets.cage.native_size(&sr.name);
         if nsh < 1.0 {
             continue;
@@ -1558,6 +1565,9 @@ fn present_vivarium(app: &mut AppState) {
         else {
             continue;
         };
+        let offset = sr.foot_offset(&ch.assets.feet, nsw, dw as f64);
+        let fx = ch.resident.grip_x(dw, sr.mirror).unwrap_or(fx);
+        let (fx, fy) = (fx + offset * angle.rad().cos(), fy + offset * angle.rad().sin());
         let px = (ch.vivi_x * sx - fx).round() as i32;
         let py = (foot_y * sy - fy).round() as i32;
         mate_pix.push(ResidentPose {
@@ -1797,6 +1807,9 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
             && v.residents.captured() != Some(ch.resident_id())
         {
             ch.resident.effects = ch.behavior_engine.vivarium_effects();
+            ch.resident.dragon_motion(ch.species == "bearded_dragon" && ch.assets.dragon_motion);
+            ch.resident.turtle_motion(ch.species == "pond_turtle" && ch.assets.turtle_motion);
+            ch.resident.distance_driven = ch.assets.animations.get("walk").is_some_and(crate::manifest::AnimationDef::distance_driven);
             ch.resident.tick(
                 ch.species,
                 &cage,
@@ -1807,6 +1820,15 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
                 daylight,
                 &mut rng,
             );
+            let ready = ch.assets.gestures
+                && ch.resident.gesture_ready(ch.species, &cage, ch.vivi_x, ch.vivi_y, daylight);
+            if ready && ch.assets.dragon_motion {
+                ch.gesture.prepare_alert(true, ch.resident.resting_pose());
+            }
+            ch.gesture.advance(ch.species, crate::gesture::Scene::Cage, ch.facing, dt,
+                ready, 0.5 + ch.resident.effects.curiosity);
+        } else if ch.affiliation == Affiliation::Vivarium {
+            ch.gesture.cancel();
         }
     }
 }
@@ -1814,6 +1836,12 @@ fn tick_vivarium_chars(app: &mut AppState, dt: f64) {
 /// The panel may include transparent padding. Keep all placement and hit
 /// testing in the original sprite frame.
 impl CharState {
+    fn speech_frame(&self) -> NSRect {
+        let mut rect = self.sprite_frame();
+        if self.drag_offset.is_none() { rect.origin.x += self.support_offset; }
+        rect
+    }
+
     fn sprite_frame(&self) -> NSRect {
         let mut r = unsafe { self.panel.frame() };
         r.origin.x += self.inset;
@@ -1847,12 +1875,12 @@ impl CharState {
         let mut pad = 0.;
         let mut lit = None;
         if self.light != DragLight::Off {
-            if let Some((sw, sh, src)) = self.assets.cage.native.get(name) {
+            if let Some(src) = self.assets.cage.pixels(name) {
                 let (w, h) = (
                     (size.width * density).round() as u32,
                     (size.height * density).round() as u32,
                 );
-                let mut rgba = vivarium::scale_rgba_triangle(src, *sw, *sh, w, h);
+                let mut rgba = vivarium::scale_rgba_triangle(&src, src.width(), src.height(), w, h);
                 if mirror {
                     rgba = vivarium::mirror_rgba(&rgba, w, h);
                 }
@@ -1872,7 +1900,7 @@ impl CharState {
             }
         }
         unsafe {
-            self.image_view.setImage(Some(lit.as_ref().unwrap_or(base)));
+            self.image_view.setImage(Some(lit.as_ref().unwrap_or(&base)));
             if self.panel.frame().size != size || self.inset != pad {
                 self.inset = pad;
                 self.panel.setFrame_display(
@@ -2361,6 +2389,10 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         } else {
             Box::new(TerrestrialBehavior::new())
         },
+        support_offset: 0.,
+        gesture: Default::default(),
+        gait: Default::default(),
+        wall_motion: Default::default(),
         anim_state: State::Falling { vx: 0.0, vy: 0.0, shocked: 0.0 },
         facing: Dir::Left,
         surface: Surface::Airborne,
@@ -3166,6 +3198,9 @@ fn tick_char(
     // While dragging, skip physics and state machine — panel position is
     // updated directly by the drag event monitor.
     if ch.drag_offset.is_some() {
+        ch.gesture.cancel();
+        ch.gait.reset();
+        ch.wall_motion.reset();
         update_hover_alpha(&ch.panel, cfg, true);
         return;
     }
@@ -3206,7 +3241,8 @@ fn tick_char(
                 ch.assets.dimensions(&sr_cur.name),
                 ch.assets.dimensions(&sr_new.name),
             ) {
-                let center_cx = ch.last_screen_pos.0 + cur_sz.width  / 2.0;
+                let center_cx = ch.last_screen_pos.0 + cur_sz.width / 2.0
+                    + sr_cur.foot_offset(&ch.assets.feet, ch.assets.cage.native_size(&sr_cur.name).0, cur_sz.width);
                 let center_cy = ch.last_screen_pos.1 + cur_sz.height / 2.0;
                 ch.char_pos = (
                     center_cx - new_sz.width  / 2.0,
@@ -3306,7 +3342,21 @@ fn tick_char(
     let jump_size  = ch.assets.size("s-jump");
     let hang_h     = ch.assets.size("s-hang-wall-0").1;
 
-    physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, dt, wins);
+    let stand_size = if ch.assets.feet.contains_key("s-stand") {
+        (sprite_size, stand_size.1)
+    } else { stand_size };
+    ch.gait.dragon = ch.species == "bearded_dragon" && ch.assets.dragon_motion;
+    ch.gait.turtle = ch.species == "pond_turtle" && ch.assets.turtle_motion;
+    let (travel_dt, start) = ch.gait.desktop_step(
+        &ch.anim_state, &ch.surface, &ch.assets.animations, ch.species, dt,
+    );
+    let travel_dt = if ch.gait.dragon || ch.gait.turtle {
+        ch.wall_motion.travel_dt(&ch.anim_state, &ch.surface, wins, sprite_size, ch.gait.dragon, travel_dt)
+    } else {
+        travel_dt
+    };
+    physics::integrate_velocity(&ch.anim_state, &mut ch.surface, &mut ch.char_pos, cfg, &psi, sprite_size, travel_dt, wins);
+    ch.gait.desktop_pose(&mut ch.anim_state, &ch.surface, start, sprite_size, &ch.assets.animations);
     physics::apply_gravity(&mut ch.anim_state, cfg.jump.gravity, dt);
     physics::check_airborne_arrival(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &mut ch.facing, wins, hang_h, stand_size.0, jump_size.1);
     physics::check_off_screen(&mut ch.anim_state, &mut ch.surface, &mut ch.char_pos, &psi, stand_size, si.menu_bar_height);
@@ -3348,6 +3398,10 @@ fn tick_char(
         other => sprite_for_state(other, ch.facing, &ch.assets.animations),
     };
     let sprite_sz = ch.assets.size(&sr_for_ctx.name);
+    // A long tail may overhang the support. Keep the full image for drawing.
+    let sprite_sz = if ch.assets.feet.contains_key(&sr_for_ctx.name) {
+        (sprite_size, sprite_sz.1)
+    } else { sprite_sz };
     ch.last_sprite_w = sprite_sz.0;
     let (surface_progress, at_edge, jump_target, attract_target) = physics::surface_context(
         &ch.surface, sprite_sz.0, ch.facing,
@@ -3387,7 +3441,7 @@ fn tick_char(
             let sz = physics::TerrestrialSizes {
                 hang_h,
                 stand_w:  stand_size.0,
-                walk_w:   ch.assets.size("s-walk-0").0,
+                walk_w:   if ch.assets.feet.contains_key("s-walk-0") { sprite_size } else { ch.assets.size("s-walk-0").0 },
                 jump_w:   jump_size.0,
                 jump_h:   jump_size.1,
                 sprite_w: sprite_sz.0,
@@ -3419,19 +3473,37 @@ fn tick_char(
     }
 
     // Select sprite and update panel position.
-    let sr = match &ch.anim_state {
+    let ready = ch.assets.gestures && ch.bubble_state.is_none()
+        && crate::gesture::desktop_ready(&ch.anim_state, &ch.surface, at_edge);
+    ch.gesture.prepare_desktop(ch.gait.dragon, &ch.anim_state);
+    ch.gesture.advance(ch.species, crate::gesture::Scene::Desktop, ch.facing, dt,
+        ready, ch.behavior_engine.personality().curiosity);
+    let wall = if ch.gait.turtle || ch.gait.dragon {
+        ch.wall_motion.sample_for(&ch.anim_state, &ch.surface, wins, sprite_size, cfg, ch.gait.dragon)
+    } else { None };
+    let wall_shift = wall.as_ref().map_or(0., |(_, dy)| *dy);
+    let sr = wall.map(|(sprite, _)| sprite)
+        .or_else(|| ch.gesture.sprite(crate::gesture::Scene::Desktop, ch.facing)).unwrap_or_else(|| match &ch.anim_state {
+        State::Walking { dir, .. } => ch.gait.posture(*dir).unwrap_or_else(|| {
+            sprite_for_state(&ch.anim_state, ch.facing, &ch.assets.animations)
+        }),
         State::TurningAround { elapsed, .. } => {
             let progress = (*elapsed / cfg.floor.turn_duration).clamp(0.0, 1.0);
             sprite_for_turn(progress, ch.facing)
         }
-        other => sprite_for_state(other, ch.facing, &ch.assets.animations),
-    };
+        other => ch.gait.desktop_stop(other, &ch.surface, ch.facing)
+            .unwrap_or_else(|| sprite_for_state(other, ch.facing, &ch.assets.animations)),
+    });
     // ---- Rendering: skip Cocoa calls that are identical to last tick ----
 
     let anchor = ch.assets.anchor(&sr.name).unwrap_or(Anchor { x: 0.0, y: 0.0 });
     let stand_anchor_y = ch.assets.anchor("s-stand").map(|a| a.y).unwrap_or(0.0);
     let sz = ch.assets.size(&sr.name);
-    let origin   = surface_to_ns_origin(&ch.surface, ch.char_pos, sz, anchor, stand_anchor_y, wins, si);
+    let stand_anchor_y = if ch.assets.feet.contains_key(&sr.name) { anchor.y } else { stand_anchor_y };
+    let mut origin = surface_to_ns_origin(&ch.surface, ch.char_pos, sz, anchor, stand_anchor_y, wins, si);
+    ch.support_offset = sr.foot_offset(&ch.assets.feet, ch.assets.cage.native_size(&sr.name).0, sz.0);
+    origin.x -= ch.support_offset;
+    origin.y -= wall_shift;
     let y_offset = vertical_offset(&ch.anim_state, &ch.assets.animations);
     let z_host   = surface_host_win_id(&ch.surface).or_else(|| {
         match &ch.anim_state {
@@ -3607,14 +3679,9 @@ fn tick() {
         let mut b = cell.borrow_mut();
         let Some(app) = b.as_mut() else { return };
 
-        // Rate-limit: skip this 60 Hz callback when the target interval has not elapsed.
-        {
-            let target = 1.0 / app.tick_rate.max(1) as f64;
-            if app.last_full_tick.elapsed().as_secs_f64() < target {
-                return;
-            }
-            app.last_full_tick = Instant::now();
-        }
+        let Some(dt) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
+            return;
+        };
 
         // Compute screen info once for all characters.
         let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
@@ -3796,7 +3863,7 @@ fn tick() {
 
                     // Show bubble.
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
-                        let char_frame = app.chars[i].sprite_frame();
+                        let char_frame = app.chars[i].speech_frame();
                         let existing   = app.chars[i].bubble_panel.as_ref();
                         let panel = show_bubble(existing, &bs.text, font_sz, char_frame, &si, mt);
                         app.chars[i].bubble_panel = Some(panel);
@@ -3852,7 +3919,7 @@ fn tick() {
         for ch in &app.chars {
             if ch.bubble_state.is_none() { continue; }
             if let Some(bp) = &ch.bubble_panel {
-                let char_frame = ch.sprite_frame();
+                let char_frame = ch.speech_frame();
                 let est_h = 60.0 + BUBBLE_TAIL_H;
                 let tail_at_bottom = char_frame.origin.y + char_frame.size.height
                     + est_h + BUBBLE_MARGIN < si.height;
@@ -3900,7 +3967,6 @@ fn tick() {
         // accept events so Finder never sees the click. Without ⌘, click-through.
         update_cmd_hit_participation(app);
 
-        let dt = 1.0 / app.tick_rate.max(1) as f64;
         if app.editor.is_none() {
             tick_vivarium_chars(app, dt);
         }
@@ -4071,7 +4137,7 @@ pub fn run() {
             } else {
                 user_cfg.display.tick_rate_battery
             }.max(1),
-            last_full_tick: Instant::now(),
+            frame_clock: crate::frame_clock::FrameClock::new(),
             vivarium,
             vivi_look: vivarium::LookLoader::load(),
             editor: None,

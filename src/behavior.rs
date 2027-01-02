@@ -5,6 +5,9 @@
 
 use crate::config::Config;
 
+/// Number of climbing frames between opportunities for a voluntary pause.
+pub const WALL_PAUSE_FRAMES: u32 = 3;
+
 // ---- Orientation helpers ----
 
 /// Horizontal direction the character is facing.

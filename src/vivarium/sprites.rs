@@ -1,27 +1,39 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use crate::{
+    coat::Coat,
+    pose_cache::{Cache, Png},
+};
+
 type CachedPose = (u32, u32, Rc<[u8]>, f64, f64);
 
 #[derive(Default)]
 pub struct CageSprites {
-    pub native: HashMap<String, (u32, u32, Vec<u8>)>,
-    cage: RefCell<HashMap<(String, bool, u32, u32, i16), CachedPose>>,
+    sources: HashMap<String, Rc<Png>>,
+    coat: Option<Coat>,
+    cage: RefCell<Cache<(String, bool, u32, u32, i16), CachedPose>>,
 }
 
 impl CageSprites {
-    pub fn new(native: HashMap<String, (u32, u32, Vec<u8>)>) -> Self {
+    pub fn new(sources: HashMap<String, Rc<Png>>, coat: Option<Coat>) -> Self {
         Self {
-            native,
+            sources,
+            coat,
             ..Default::default()
         }
     }
 
-    /// Native PNG size in source pixels.
+    pub fn dimensions(&self, name: &str) -> Option<(u32, u32)> {
+        Some(self.sources.get(name)?.size)
+    }
+
     pub fn native_size(&self, name: &str) -> (f64, f64) {
-        self.native
-            .get(name)
-            .map(|(w, h, _)| (*w as f64, *h as f64))
-            .unwrap_or((512.0, 512.0))
+        let (w, h) = self.dimensions(name).unwrap_or((512, 512));
+        (w as f64, h as f64)
+    }
+
+    pub fn pixels(&self, name: &str) -> Option<Rc<image::RgbaImage>> {
+        self.sources.get(name)?.pixels(name, self.coat)
     }
 
     /// Cage blit source: native PNG scaled once to `dw×dh`, then rotated by a
@@ -35,14 +47,12 @@ impl CageSprites {
         angle: crate::vivarium::AngleId,
     ) -> Option<CachedPose> {
         let key = (name.to_string(), mirror, dw, dh, angle.deg());
-        {
-            let cache = self.cage.borrow();
-            if let Some(v) = cache.get(&key) {
-                return Some(v.clone());
-            }
+        if let Some(hit) = self.cage.borrow_mut().get(&key) {
+            return Some(hit);
         }
-        let (sw, sh, src) = self.native.get(name)?;
-        let mut scaled = crate::vivarium::scale_rgba_triangle(src, *sw, *sh, dw, dh);
+        let src = self.pixels(name)?;
+        let mut scaled =
+            crate::vivarium::scale_rgba_triangle(&src, src.width(), src.height(), dw, dh);
         if mirror {
             scaled = crate::vivarium::mirror_rgba(&scaled, dw, dh);
         }
@@ -66,11 +76,29 @@ impl CageSprites {
             fx
         };
         let out = (w, h, Rc::<[u8]>::from(rgba), fx, fy);
-        // Every resident shares the active cage's pixel scale. Retire all
-        // rotations at obsolete sizes of this pose when the scale changes.
-        let mut cache = self.cage.borrow_mut();
-        cache.retain(|(pose, _, w, h, _), _| pose != name || (*w, *h) == (dw, dh));
-        cache.insert(key, out.clone());
+        self.cage.borrow_mut().insert(key, out.clone(), out.2.len());
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vivarium::AngleId;
+
+    #[test]
+    fn rotation_size_and_facing_are_independent_and_reusable() {
+        let png =
+            Png::read(&include_bytes!("../../assets/pond_turtle/sprite/s-stand.png")[..]).unwrap();
+        let set = CageSprites::new([("pose".into(), png)].into(), None);
+        let render = |m, w, a| set.cage_rgba("pose", m, w, 48, a).unwrap().2;
+        let first = render(false, 90, AngleId::Flat);
+        let other = render(true, 90, AngleId::Flat);
+        assert_ne!(first, other);
+        assert!(!Rc::ptr_eq(&first, &render(false, 90, AngleId::Rise20)));
+        for w in 91..100 {
+            assert!(!Rc::ptr_eq(&first, &render(false, w, AngleId::Flat)));
+        }
+        assert!(Rc::ptr_eq(&first, &render(false, 90, AngleId::Flat)));
     }
 }

@@ -1,3 +1,5 @@
+mod rocks;
+
 use super::*;
 use crate::vivarium::{
     LayoutLoader, habitat::Habitat, inner_rect, personality::Traits, resolve_layout,
@@ -78,7 +80,7 @@ fn spontaneous_climbs_finish_and_species_keep_their_own_poses() {
                 current += 1;
                 assert!(current < 450, "stuck on a branch");
                 assert!(x.is_finite() && y.is_finite());
-                seen.insert(r.sprite(dir).name.to_string());
+                seen.insert(r.sprite(dir, None).name.to_string());
             } else if riding {
                 current = 0;
                 finished += 1;
@@ -235,11 +237,11 @@ fn drag_prefers_the_perch_under_the_pointer_and_preserves_the_floor() {
 #[test]
 fn turning_over_keeps_the_landing_and_reverses_pixels_without_reversing_channels() {
     use crate::vivarium::sprites::CageSprites;
-    let mut sprites = CageSprites::default();
-    sprites.native.insert(
-        "f-lie".into(),
-        (3, 1, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
-    );
+    let pixels = image::RgbaImage::from_raw(3, 1, (1..=12).collect()).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let png = crate::pose_cache::Png::read(bytes.into_inner()).unwrap();
+    let sprites = CageSprites::new([("f-lie".to_owned(), png)].into(), None);
     let (w, h, pixels, x, y) = sprites
         .cage_rgba("f-lie", false, 3, 1, AngleId::Overturned)
         .unwrap();
@@ -298,4 +300,121 @@ fn overhead_lamp_blocks_the_wall_but_leaves_the_sloping_log() {
     let path = paths.route(graph, graph.perches[0].center);
     assert!(!path.is_empty());
     assert!(!path.iter().any(|s| s.wall));
+}
+
+#[test]
+fn turtle_trunk_contact_survives_the_middle_socket_and_both_cage_scales() {
+    let cage = LayoutLoader::preset(Habitat::Branches).cage(inner_rect(960, 480));
+    let mut r = Resident::default();
+    r.turtle_motion(true);
+    r.distance_driven = true;
+    let (mut x, mut y) = foothold(&cage, TURTLE, 490.).unwrap();
+    let mut dir = Dir::Left;
+    let mut rng = SmallRng::seed_from_u64(205);
+    let mut seen = std::collections::HashSet::new();
+    let mut grip_runs = 0;
+    let mut last = false;
+    for _ in 0..80000 {
+        r.tick(TURTLE, &cage, &mut x, &mut y, &mut dir, 0.1, true, &mut rng);
+        let sprite = r.sprite(dir, None);
+        let gripping = r.grip_x(416, false).is_some();
+        if gripping {
+            if !last {
+                grip_runs += 1;
+            }
+            assert!(sprite.name.starts_with("s-hang-"));
+            let bottom = r.drawing_foot(&cage, x, y, dir, 0.);
+            assert!(bottom.is_finite());
+            for scale in [1., 2.5] {
+                let width = (416. * scale) as u32;
+                let left = r.grip_x(width, false).unwrap();
+                let right = r.grip_x(width, true).unwrap();
+                assert!((left + right - width as f64).abs() < 0.001);
+            }
+            seen.insert(sprite.name);
+        }
+        last = gripping;
+        if seen.len() == 29 && grip_runs > 2 {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 29, "Trunk frames: {seen:?}");
+    assert!(grip_runs > 2);
+}
+
+#[test]
+fn dragon_can_mount_rest_and_return_on_the_existing_trunk() {
+    let cage = LayoutLoader::preset(Habitat::Branches).cage(inner_rect(960, 480));
+    let mut r = Resident::default();
+    r.dragon_motion(true);
+    r.distance_driven = true;
+    let (mut x, mut y) = foothold(&cage, DRAGON, 490.).unwrap();
+    let mut dir = Dir::Left;
+    let mut rng = SmallRng::seed_from_u64(216);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..40000 {
+        r.tick(DRAGON, &cage, &mut x, &mut y, &mut dir, 0.1, true, &mut rng);
+        if let Some(left) = r.grip_x(512, false) {
+            let sprite = r.sprite(dir, None);
+            assert!((left + r.grip_x(512,true).unwrap() - 512.).abs() < 0.001);
+            assert!(r.drawing_foot(&cage,x,y,dir,0.).is_finite());
+            seen.insert(sprite.name);
+        }
+        if seen.contains("s-hang-exit-0") && seen.contains("s-hang-entry-0") {
+            break;
+        }
+    }
+    for name in ["s-hang-plant","s-hang-hook","s-hang-entry-0","s-hang-pull","s-hang-sweep","s-hang-exit-0"] {
+        assert!(seen.contains(name), "Missing {name} in {seen:?}");
+    }
+}
+
+#[test]
+fn grip_time_survives_a_route_socket_at_every_rate() {
+    let cage = LayoutLoader::preset(Habitat::Branches).cage(inner_rect(960, 640));
+    for (species, height, ascent, descent) in [
+        (DRAGON, 164., 145., 148.),
+        (DRAGON, 246., 403., 406.),
+        (TURTLE, 164., 193., 125.),
+        (TURTLE, 246., 345., 264.),
+    ] {
+        for rate in [10, 15, 30, 60] {
+            let dt = 1. / rate as f64;
+            let foot = Point(400., 480.);
+            let lip = Point(400., 480. - height);
+            let mid = foot.between(lip, 0.5);
+            for (start, end, ticks) in [(foot, lip, ascent), (lip, foot, descent)] {
+                for split in [false, true] {
+                    let mut legs = VecDeque::new();
+                    if split {
+                        legs.push_back(Leg::walk(start, mid, true));
+                        legs.push_back(Leg::walk(mid, end, true));
+                    } else {
+                        legs.push_back(Leg::walk(start, end, true));
+                    }
+                    legs.push_back(Leg::hold(end, Motion::Pause { sunny: false }, 1.));
+                    let mut r = Resident::default();
+                    r.dragon_motion(species == DRAGON);
+                    r.turtle_motion(species == TURTLE);
+                    r.climb = Some(Trip::new(&cage.trails, species, legs, start));
+                    let (mut x, mut y) = (start.0, start.1);
+                    let mut facing = Dir::Left;
+                    let mut seconds = 0.;
+                    loop {
+                        let previous = y;
+                        r.advance_climb(species, &cage, &mut x, &mut y, &mut facing, dt, true);
+                        seconds += dt;
+                        assert!((y - previous) * (end.1 - start.1) >= 0.);
+                        if r.grip_x(416, false).is_none() {
+                            break;
+                        }
+                        assert!(seconds <= ticks / 60. + dt);
+                    }
+                    assert_eq!(y, end.1);
+                    assert!((seconds - ticks / 60.).abs() < dt + 1e-7,
+                        "{species} {height} {rate} Hz, split={split}: {seconds}s for {ticks} ticks");
+                }
+            }
+        }
+    }
 }

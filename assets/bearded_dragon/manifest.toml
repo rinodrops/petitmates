@@ -4,103 +4,466 @@ canonical_width = 512
 water_affinity = 0.0
 
 [animations.walk]
-frames = 3
-mode   = "ping-pong"
-vertical_oscillation = { amplitude = 4.0, phase_per_frame = 1.571 }
+frames = 12
+mode = "loop"
+stride_px = 144
 
 [animations.climb]
-frames = 3
-mode   = "ping-pong"
+frames = 12
+mode = "loop"
+stride_px = 147.6923076923
 
-# Example OneShot animation (mode = "once" plays the frames in order, then holds last frame).
-# Uncomment and add s-standup-0.png etc. to use as a landing stand-up animation.
-# [animations.standup]
-# frames     = 2
-# mode       = "once"
-# frame_secs = 0.15
+[animations.descend]
+frames = 12
+mode = "loop"
+stride_px = 147.6923076923
 
 [sprites."f-hang-corner"]
 attachment = "point"
-x = 169
-y = 232
+x = 178
+y = 303
 
 [sprites."f-lie"]
 attachment = "line_y"
-y = 249
+x = 331
+y = 366
 
 [sprites."f-lie-sleep"]
 attachment = "line_y"
-y = 257
+x = 331
+y = 366
 
 [sprites."f-shocked"]
 attachment = "line_y"
-y = 433
+x = 366
+y = 495
 
 [sprites."f-sit"]
 attachment = "line_y"
-y = 255
+x = 331
+y = 366
 
 [sprites."f-stand"]
 attachment = "line_y"
-y = 324
+x = 331
+y = 366
+
+[sprites."s-brake-1"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-brake-2"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-gesture-0"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-gesture-1"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-gesture-2"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-hang-clear"]
+attachment = "point"
+x = 555
+y = 314
 
 [sprites."s-hang-corner"]
 attachment = "point"
-x = 174
-y = 231
+x = 178
+y = 303
+
+[sprites."s-hang-down-0"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-1"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-10"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-11"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-2"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-3"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-4"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-5"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-6"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-7"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-8"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-down-9"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-entry-0"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-1"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-10"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-11"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-12"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-13"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-14"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-15"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-16"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-2"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-3"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-4"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-5"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-6"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-7"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-8"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-entry-9"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-0"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-1"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-10"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-11"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-12"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-13"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-14"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-15"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-16"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-2"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-3"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-4"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-5"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-6"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-7"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-8"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-exit-9"]
+attachment = "line_x"
+x = 388
+
+[sprites."s-hang-hook"]
+attachment = "line_x"
+x = 527
+
+[sprites."s-hang-plant"]
+attachment = "line_x"
+x = 947
+
+[sprites."s-hang-pull"]
+attachment = "point"
+x = 277
+y = 327
+
+[sprites."s-hang-sweep"]
+attachment = "point"
+x = 542
+y = 307
 
 [sprites."s-hang-wall-0"]
 attachment = "line_x"
-x = 158
+x = 277
 
 [sprites."s-hang-wall-1"]
 attachment = "line_x"
-x = 199
+x = 277
+
+[sprites."s-hang-wall-10"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-wall-11"]
+attachment = "line_x"
+x = 277
 
 [sprites."s-hang-wall-2"]
 attachment = "line_x"
-x = 242
+x = 277
+
+[sprites."s-hang-wall-3"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-wall-4"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-wall-5"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-wall-6"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-wall-7"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-wall-8"]
+attachment = "line_x"
+x = 277
+
+[sprites."s-hang-wall-9"]
+attachment = "line_x"
+x = 277
 
 [sprites."s-jump"]
 attachment = "line_y"
-y = 458
+x = 328
+y = 495
 
 [sprites."s-lie"]
 attachment = "line_y"
-y = 279
+x = 331
+y = 366
 
 [sprites."s-lie-sleep"]
 attachment = "line_y"
-y = 263
+x = 331
+y = 366
+
+[sprites."s-lower"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-pause"]
+attachment = "line_y"
+x = 331
+y = 366
 
 [sprites."s-peek-down"]
 attachment = "line_y"
-y = 291
+x = 331
+y = 366
+
+[sprites."s-push"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-relax-1"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-relax-2"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-relax-3"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-settle"]
+attachment = "line_y"
+x = 331
+y = 366
 
 [sprites."s-sit"]
 attachment = "line_y"
-y = 257
+x = 331
+y = 366
 
 [sprites."s-stand"]
 attachment = "line_y"
-y = 324
+x = 331
+y = 366
 
 [sprites."s-stand-close"]
 attachment = "line_y"
-y = 319
+x = 331
+y = 366
 
 [sprites."s-stand-up"]
 attachment = "line_y"
-y = 334
+x = 331
+y = 366
 
 [sprites."s-walk-0"]
 attachment = "line_y"
-y = 280
+x = 331
+y = 366
 
 [sprites."s-walk-1"]
 attachment = "line_y"
-y = 257
+x = 331
+y = 366
+
+[sprites."s-walk-10"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-walk-11"]
+attachment = "line_y"
+x = 331
+y = 366
 
 [sprites."s-walk-2"]
 attachment = "line_y"
-y = 259
+x = 331
+y = 366
+
+[sprites."s-walk-3"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-walk-4"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-walk-5"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-walk-6"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-walk-7"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-walk-8"]
+attachment = "line_y"
+x = 331
+y = 366
+
+[sprites."s-walk-9"]
+attachment = "line_y"
+x = 331
+y = 366

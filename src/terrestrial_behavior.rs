@@ -11,7 +11,7 @@ use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
 
 use crate::behavior::{
-    BehaviorContext, BehaviorScript, Dir, LandingMode, Side, State, Surface, Transition,
+    BehaviorContext, BehaviorScript, Dir, LandingMode, Side, State, Surface, Transition, WALL_PAUSE_FRAMES,
 };
 
 // ---- Helpers ----
@@ -635,7 +635,7 @@ impl BehaviorScript for TerrestrialBehavior {
                         });
                     }
                 }
-                if *wall_frames > 0 && wall_frames % 3 == 0 && self.rnd_bool(cfg.wall.pause_prob) {
+                if *wall_frames >= WALL_PAUSE_FRAMES && self.rnd_bool(cfg.wall.pause_prob) {
                     let dur = self.rnd_range(cfg.wall.pause_duration);
                     Transition::To(State::WallPause {
                         elapsed: 0.0,
@@ -657,7 +657,7 @@ impl BehaviorScript for TerrestrialBehavior {
                     };
                     return Transition::To(State::Walking { dir, frame: 0, frame_elapsed: 0.0 });
                 }
-                if *wall_frames > 0 && wall_frames % 3 == 0 && self.rnd_bool(cfg.wall.pause_prob) {
+                if *wall_frames >= WALL_PAUSE_FRAMES && self.rnd_bool(cfg.wall.pause_prob) {
                     let dur = self.rnd_range(cfg.wall.pause_duration);
                     Transition::To(State::WallPause {
                         elapsed: 0.0,

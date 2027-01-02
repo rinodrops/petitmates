@@ -1,0 +1,6 @@
+name = "Climbable sandstone cliff"
+dest_w = 290
+dest_h = 185
+allow_back = true
+allow_front = false
+solid = false
