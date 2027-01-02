@@ -11,6 +11,7 @@ pub(super) fn apply(app: &mut AppState) {
     let Some(changes) = crate::user_config::live::take() else {
         return;
     };
+    apply_profiles(app, &changes);
     if let Some((ac, battery)) = changes.rates {
         app.tick_rate_ac = ac;
         app.tick_rate_battery = battery;
@@ -62,6 +63,99 @@ pub(super) fn apply(app: &mut AppState) {
             &app.lang,
             &app.weather_cfg,
         );
+    }
+}
+
+fn resident(pet: &CharState) -> Option<&crate::vivarium::habitat::Resident> {
+    #[cfg(target_os = "macos")]
+    {
+        (pet.affiliation == Affiliation::Vivarium).then_some(&pet.resident)
+    }
+    #[cfg(windows)]
+    {
+        pet.occupant.as_ref().map(|o| &o.behavior)
+    }
+}
+
+fn invalidate(pet: &mut CharState) {
+    #[cfg(target_os = "macos")]
+    {
+        pet.display_pose = None;
+        pet.last_rendered = None;
+    }
+    #[cfg(windows)]
+    let _ = pet; // Each Free Roam upload uses the current sprite.
+}
+
+fn apply_profiles(app: &mut AppState, changes: &crate::user_config::live::Changes) {
+    if changes.profiles.is_empty() {
+        return;
+    }
+    let mut redraw = false;
+    for pet in &mut app.chars {
+        let Some(key) = pet.pet_profile.as_ref() else {
+            continue;
+        };
+        let Some(update) = changes.profiles.get(key) else {
+            continue;
+        };
+        let Some(profile) = update else {
+            pet.startup_key = None;
+            pet.pet_profile = None;
+            pet.pending_traits = None;
+            continue;
+        };
+        pet.pet_name.clone_from(&profile.name);
+        pet.pending_traits = Some(profile.individual);
+        if pet.assets.cage.coat() != profile.coat.filter(|c| !c.is_original()) {
+            let base = match pet.species {
+                "bearded_dragon" => &app.bd_assets,
+                "pond_turtle" => &app.pt_assets,
+                _ => &app.lg_assets,
+            };
+            pet.assets = base.styled(app.sprite_size, profile.coat);
+            redraw |= resident(pet).is_some();
+            invalidate(pet);
+        }
+    }
+    if redraw {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = &mut app.vivarium {
+            v.resident_dirty = true;
+        }
+        #[cfg(windows)]
+        if let Some(c) = &mut app.cage {
+            c.last_draw = None;
+        }
+    }
+}
+
+pub(super) fn advance(app: &mut AppState) {
+    for pet in &mut app.chars {
+        let Some(traits) = pet.pending_traits else {
+            continue;
+        };
+        let safe = match resident(pet) {
+            Some(r) => r.between_moves(),
+            None => {
+                matches!(
+                    pet.surface,
+                    Surface::Desktop { .. } | Surface::WindowTop { .. }
+                ) && !matches!(
+                    pet.anim_state,
+                    State::Grabbed
+                        | State::JumpRunup { .. }
+                        | State::Walking { frame: 1.., .. }
+                        | State::Running { frame: 1.., .. }
+                )
+            }
+        };
+        if safe {
+            pet.pending_traits = None;
+            if pet.behavior_engine.set_individual(pet.species, traits) {
+                pet.effective_config = compute_effective_config(&pet.config, &pet.behavior_engine);
+            }
+        }
     }
 }
 

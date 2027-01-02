@@ -152,6 +152,7 @@ struct CharState {
     pending_drop: bool,
     /// Water-physics state; `Some` when character is in `Surface::WindowInterior`.
     aquatic: Option<crate::behavior::AquaticState>,
+    pending_traits: Option<crate::vivarium::personality::Traits>,
     pet_name: Option<String>,
     startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
@@ -594,28 +595,12 @@ fn compute_effective_config(
 }
 
 fn windows_coated(
-    species: &str,
+    _species: &str,
     base: &Rc<SpriteAssets>,
     width: f64,
     coat: Option<crate::coat::Coat>,
 ) -> Rc<SpriteAssets> {
-    let Some(coat) = coat.filter(|c| !c.is_original()) else { return Rc::clone(base); };
-    let (sprites, manifest_bytes) = match species {
-        "pond_turtle" => (
-            windows_assets::embedded::pond_turtle::SPRITES,
-            windows_assets::embedded::pond_turtle::MANIFEST_TOML,
-        ),
-        _ => (
-            windows_assets::embedded::bearded_dragon::SPRITES,
-            windows_assets::embedded::bearded_dragon::MANIFEST_TOML,
-        ),
-    };
-    let Some(manifest) = crate::manifest::load_from_bytes(manifest_bytes) else {
-        return Rc::clone(base);
-    };
-    base.variant(width, coat, || {
-        SpriteAssets::load_embedded_coated(sprites, &manifest, width, Some(coat))
-    })
+    base.styled(width, coat)
 }
 
 unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: SharedConfig, spawn: crate::user_config::Spawn) -> CharState {
@@ -688,6 +673,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         pending_drop: false,
         aquatic: None,
         menu_id: crate::vivarium::pet_menu::new_id(),
+        pending_traits: None,
         pet_name: spawn.name,
         startup_key: None,
         pet_profile: spawn.profile_id.map(|id| (char_name, id)),
@@ -1130,6 +1116,7 @@ fn tick_all() {
         }
 
         live_runtime::apply(app);
+        live_runtime::advance(app);
         let Some(_) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
