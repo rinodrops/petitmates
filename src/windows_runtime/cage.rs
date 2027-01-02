@@ -28,7 +28,7 @@ const GLASS_MOVED: isize = 2;
 pub(super) struct Occupant {
     x: f64,
     y: f64,
-    behavior: habitat::Resident,
+    pub(super) behavior: habitat::Resident,
 }
 
 struct Layers {
@@ -47,7 +47,7 @@ mod glass;
 use glass::{GlassGrab, Preview};
 
 pub(super) struct Cage {
-    wallpaper: Mode,
+    pub(super) wallpaper: Mode,
     choices: Vec<String>,
     cycle: vivarium::cycle::Cycle,
     editor: Option<editor::Editor>,
@@ -62,11 +62,11 @@ pub(super) struct Cage {
     hwnd: HWND,
     desktop: Option<desktop::Desktop>,
     next_shell_check: Instant,
-    cfg: VivariumConfig,
+    pub(super) cfg: VivariumConfig,
     layout: LayoutLoader,
     look: LookConfig,
     layers: Option<Layers>,
-    last_draw: Option<Instant>,
+    pub(super) last_draw: Option<Instant>,
     hover: vivarium::hover::HoverFade,
     #[cfg(test)]
     uploads: usize,
@@ -684,15 +684,12 @@ impl Cage {
             return;
         }
         if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
-            && self.editor.is_none()
-            && let Some(zoom) = crate::user_config::take_zoom()
-            && !self.wallpaper.defer_zoom(zoom)
+            && self.editor.is_none() && self.residents.captured().is_none() && self.wallpaper.pending()
         {
-            self.drop_point = None;
-            self.cfg.display_scale = zoom;
-            self.residents.cancel();
-            self.layers = None;
-            self.last_draw = None;
+            let mut rect: RECT = unsafe { mem::zeroed() };
+            if unsafe { GetWindowRect(self.hwnd, &mut rect) } != 0 && self.wallpaper.apply_pending(&mut self.cfg) {
+                self.set_presentation((rect.left as f64, rect.top as f64));
+            }
         }
         // A suspended window has no animation debt on resume.
         let dt = if dt > 0.3 { 0. } else { dt };

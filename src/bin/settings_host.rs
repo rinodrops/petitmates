@@ -41,6 +41,40 @@ fn personality_edits(draft: &settings::RecordDraft) -> Vec<(String, settings::Re
         .collect()
 }
 
+#[path = "../settings_channel.rs"]
+mod settings_channel;
+
+fn save_handler() -> Option<settings::SaveHandler> {
+    use settings_channel::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    let session = std::env::var(SESSION).ok()?;
+    let sequence = AtomicU64::new(1);
+    Some(Arc::new(move |base, draft| {
+        let id = sequence.fetch_add(1, Ordering::Relaxed);
+        let disconnected = || {
+            "Save unconfirmed. Reopen Settings from Petit Mates and check the saved values.\n保存結果を確認できません。Petit Matesから設定を開き直し、保存内容を確認してください。".to_owned()
+        };
+        let request = Request {
+            session: session.clone(),
+            id,
+            base: base.into(),
+            draft: draft.into(),
+        };
+        send(&mut std::io::stdout().lock(), &request).map_err(|_| disconnected())?;
+        let reply: Response = read(&mut std::io::stdin().lock()).map_err(|_| disconnected())?;
+        if reply.session != session || reply.id != id {
+            return Err(disconnected());
+        }
+        reply.result.map(|document| settings::Saved {
+            document,
+            pending: reply.pending,
+        })
+    }))
+}
+
 fn main() {
     settings::set_record_hook(personality_edits);
     settings::set_legacy_color_resolver(coat::legacy_editor_color);
@@ -92,7 +126,9 @@ fn main() {
             height: height as usize,
         })
     });
-    settings::run().expect("settings window failed");
+    if settings::run_with_save_handler(None, save_handler()).is_err() {
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

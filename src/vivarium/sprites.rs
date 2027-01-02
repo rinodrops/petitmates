@@ -23,6 +23,14 @@ impl CageSprites {
         }
     }
 
+    pub(crate) fn coat(&self) -> Option<Coat> {
+        self.coat
+    }
+
+    pub(crate) fn recolored(&self, coat: Option<Coat>) -> Self {
+        Self::new(self.sources.clone(), coat)
+    }
+
     pub fn dimensions(&self, name: &str) -> Option<(u32, u32)> {
         Some(self.sources.get(name)?.size)
     }

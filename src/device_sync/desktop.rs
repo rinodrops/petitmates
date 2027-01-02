@@ -173,8 +173,33 @@ pub(crate) struct Desktop {
     view: serde_json::Value,
     folder: PathBuf,
     settings_was_open: bool,
+    reconfigured: bool,
 }
 impl Desktop {
+    pub(crate) fn reconfigure(&mut self, cfg: &Config, ja: bool) {
+        if let Some(pending) = self.pending.take()
+            && let (Some(host), Some(id)) = (&mut self.host, pending.refresh_id)
+        {
+            host.finish(id, Err(io::Error::other(if ja {
+                "同期先を変更しました。もう一度同期してください。"
+            } else {
+                "Sync settings changed. Try syncing again."
+            })));
+        }
+        self.reconfigured = true;
+        self.view = if !cfg.enabled {
+            json!({"mode":"off"})
+        } else if cfg.folder.as_os_str().is_empty() {
+            json!({"mode":"folder"})
+        } else {
+            serde_json::Value::Null
+        };
+        self.engine = Engine::default();
+        if let Some(host) = &mut self.host {
+            let _ = host.publish(&self.view, ja, true);
+        }
+    }
+
     pub(crate) fn update_blocked(&mut self) -> bool {
         self.pending.is_some() || self.window.running() || user_config::settings_open()
     }
@@ -252,13 +277,14 @@ impl Desktop {
         }
         let root = self.root.as_ref()?;
         let rx = self.events.get_or_insert_with(|| monitor(root.clone()));
-        let change = ready.is_some() || rx.try_recv().is_ok();
+        let reconfigured = std::mem::take(&mut self.reconfigured);
+        let change = reconfigured || ready.is_some() || rx.try_recv().is_ok();
         if !change && request.is_none() && !closed {
             return None;
         }
         let result = (|| {
             let cfg = config(root)?;
-            let switched = self.folder != cfg.folder;
+            let switched = reconfigured || self.folder != cfg.folder;
             if switched {
                 self.engine = Engine::default();
                 self.view = serde_json::Value::Null;
@@ -420,6 +446,21 @@ mod tests {
         fs::remove_file(folder.join(exchange::MARKER)).unwrap();
         assert!(scan.current(&folder).is_err());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn switching_folders_retires_the_previous_scan_and_command() {
+        let (tx, result) = mpsc::channel();
+        let mut app = Desktop {
+            folder: "first".into(),
+            pending: Some(Pending { request: Some("old resolution".into()), refresh_id:None, result }),
+            ..Default::default()
+        };
+        app.reconfigure(&Config { enabled:true, folder:"second".into() },false);
+        assert!(tx.send(Err(io::Error::other("late"))).is_err());
+        assert!(app.pending.is_none() && app.reconfigured && app.view.is_null());
+        app.reconfigure(&Config::default(), false);
+        assert_eq!(app.view["mode"],"off");
     }
 
     #[test]

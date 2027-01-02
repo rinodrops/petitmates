@@ -97,6 +97,22 @@ pub fn foothold(
     )
 }
 
+/// Called by the save worker. Keep placement for every other startup pet.
+pub(crate) fn forget(root: &std::path::Path, keys: &[String]) -> io::Result<()> {
+    let path = root.join("startup-pets.json");
+    if keys.is_empty() || !path.exists() { return Ok(()); }
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut history = History::read(&path)?;
+    let count = history.0.len();
+    history.0.retain(|key, _| !keys.contains(key));
+    if history.0.len() != count {
+        crate::storage::atomic_write(&path, &serde_json::to_vec_pretty(&history.0)?)?;
+    }
+    Ok(())
+}
+
 pub fn remember(key: Option<&str>, placement: Affiliation) {
     record(key, placement, false);
 }

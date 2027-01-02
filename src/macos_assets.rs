@@ -123,7 +123,45 @@ impl SpriteAssets {
         })
     }
 
-    pub fn variant(
+    pub(crate) fn width(&self) -> f64 {
+        (self.scale * self.canonical_width.max(1.)).round()
+    }
+
+    pub(crate) fn resized(self: &Rc<Self>, width: f64) -> Rc<Self> {
+        if width == self.width() { return self.clone(); }
+        Rc::new(self.copy_style(width, self.cage.coat()))
+    }
+
+    /// Share the compressed sources and defer rasterization to the first use.
+    pub(crate) fn styled(self: &Rc<Self>, width: f64, coat: Option<Coat>) -> Rc<Self> {
+        let Some(coat) = coat.filter(|c| !c.is_original()) else { return self.resized(width) };
+        self.variant(width, coat, || Some(self.copy_style(width, Some(coat))))
+    }
+
+    fn copy_style(&self, width: f64, coat: Option<Coat>) -> Self {
+        let scale = width / self.canonical_width.max(1.);
+        let mut anchors = self.anchors.clone();
+        for anchor in anchors.values_mut() {
+            anchor.x *= scale / self.scale;
+            anchor.y *= scale / self.scale;
+        }
+        Self {
+            scale,
+            images: RefCell::default(),
+            variants: Variants::default(),
+            anchors,
+            cage: self.cage.recolored(coat),
+            canonical_width: self.canonical_width,
+            animations: self.animations.clone(),
+            gestures: self.gestures,
+            turtle_motion: self.turtle_motion,
+            dragon_motion: self.dragon_motion,
+            feet: self.feet.clone(),
+            surfaces: self.surfaces.clone(),
+        }
+    }
+
+    fn variant(
         self: &Rc<Self>,
         width: f64,
         coat: Coat,
@@ -287,6 +325,15 @@ mod tests {
         assert!(base.anchor("s-stand").is_some());
         assert_eq!(base.images.borrow().len(), 0);
 
+        let initial = base.anchor("s-stand").unwrap();
+        for width in [80., 150., 300.] {
+            let styled = base.styled(width, Some(Coat::WhiteSand));
+            assert_eq!(styled.width(), width);
+            assert_eq!(styled.cage.native_size("s-stand"), (w,h));
+            assert_eq!(styled.cage.coat(), Some(Coat::WhiteSand));
+            assert_eq!(styled.images.borrow().len(), 0);
+            assert!((styled.anchor("s-stand").unwrap().y - initial.y * width / 150.).abs() < 1e-6);
+        }
         let red = Coat::Dragon { hue: 0. };
         let a = base.variant(150., red, || load(150.));
         let b = base.variant(150., red, || panic!("duplicate load"));

@@ -7,7 +7,7 @@
 //! The speech engine reads `WeatherHandle` each tick; if the cache is empty
 //! (fetch never succeeded) weather triggers are suppressed.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 // ---- Public types ----
@@ -70,16 +70,16 @@ struct WeatherState {
     geo: GeoStatus,
 }
 
-/// Shared, cheaply-cloneable handle to the latest weather snapshot.
-#[derive(Clone)]
-pub struct WeatherHandle(Arc<Mutex<WeatherState>>);
+/// Only the event loop owns the sender. Replacing this handle wakes a
+/// sleeping worker, and a late HTTP response has no route to the new cache.
+pub struct WeatherHandle(Arc<Mutex<WeatherState>>, Option<mpsc::Sender<()>>);
 
 impl WeatherHandle {
     fn new() -> Self {
         Self(Arc::new(Mutex::new(WeatherState {
             weather: None,
             geo: GeoStatus::Resolving,
-        })))
+        })), None)
     }
 
     /// Returns the latest weather, or `None` if not yet fetched.
@@ -115,7 +115,15 @@ impl WeatherHandle {
 /// will have `geo_status() == GeoStatus::Unavailable` and `get()` returns `None`
 /// forever (weather triggers are silently suppressed).
 pub fn spawn(cfg: &crate::user_config::WeatherConfig) -> WeatherHandle {
-    let handle = WeatherHandle::new();
+    spawn_with(cfg, geocode_detailed, fetch_weather)
+}
+
+fn spawn_with(
+    cfg: &crate::user_config::WeatherConfig,
+    lookup: impl FnOnce(&str) -> GeoResult + Send + 'static,
+    fetch: impl Fn(f64, f64) -> Result<WeatherInfo, Box<dyn std::error::Error>> + Send + 'static,
+) -> WeatherHandle {
+    let mut handle = WeatherHandle::new();
 
     if !cfg.enabled {
         handle.set_geo(GeoStatus::Unavailable);
@@ -127,8 +135,8 @@ pub fn spawn(cfg: &crate::user_config::WeatherConfig) -> WeatherHandle {
     // background thread.
     let direct_coords = match (cfg.latitude, cfg.longitude) {
         (Some(lat), Some(lon)) if valid_coords(lat, lon) => Some((lat, lon)),
-        (Some(lat), Some(lon)) => {
-            eprintln!("[weather] ignoring out-of-range coordinates lat={lat} lon={lon}");
+        (Some(_), Some(_)) => {
+            eprintln!("[weather] Ignoring out-of-range coordinates");
             None
         }
         _ => None,
@@ -137,67 +145,45 @@ pub fn spawn(cfg: &crate::user_config::WeatherConfig) -> WeatherHandle {
         handle.set_geo(GeoStatus::Ok);
     }
 
-    // Resolve coordinates and start the fetch loop inside a background thread
-    // so the main thread is not blocked by the geocoding HTTP request.
-    let cfg_bg = cfg.clone();
-    let handle_bg = handle.clone();
-    std::thread::Builder::new()
+    let city = cfg.city.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    if direct_coords.is_none() && city.is_none() {
+        handle.set_geo(GeoStatus::Unavailable);
+        return handle;
+    }
+    let (stop, cancel) = mpsc::channel();
+    let worker = WeatherHandle(handle.0.clone(), None);
+    let started = std::thread::Builder::new()
         .name("weather-fetch".into())
         .spawn(move || {
-            let lat_lon: Option<(f64, f64)> = match direct_coords {
-                Some(coords) => {
-                    // Already validated and marked Ok before the thread started.
-                    Some(coords)
-                }
-                None => match cfg_bg.city.as_deref() {
-                    Some(city) => match geocode_detailed(city) {
-                        GeoResult::Ok(lat, lon) => {
-                            handle_bg.set_geo(GeoStatus::Ok);
-                            Some((lat, lon))
-                        }
-                        GeoResult::NotFound => {
-                            eprintln!("[weather] city '{}' not found", city);
-                            handle_bg.set_geo(GeoStatus::NotFound);
-                            None
-                        }
-                        GeoResult::Unavailable => {
-                            eprintln!("[weather] geocoding unavailable");
-                            handle_bg.set_geo(GeoStatus::Unavailable);
-                            None
-                        }
-                    },
-                    None => {
-                        eprintln!("[weather] no location configured; weather triggers disabled");
-                        handle_bg.set_geo(GeoStatus::Unavailable);
-                        None
+            let (lat, lon) = match direct_coords {
+                Some(coords) => coords,
+                None => match lookup(city.as_deref().unwrap()) {
+                    GeoResult::Ok(lat, lon) => {
+                        worker.set_geo(GeoStatus::Ok);
+                        (lat, lon)
                     }
+                    GeoResult::NotFound => return worker.set_geo(GeoStatus::NotFound),
+                    GeoResult::Unavailable => return worker.set_geo(GeoStatus::Unavailable),
                 },
             };
-            let (lat, lon) = match lat_lon {
-                Some(v) => v,
-                None    => return,
-            };
-            run_loop(handle_bg, lat, lon);
-        })
-        .expect("failed to spawn weather thread");
-
-    handle
-}
-
-/// Refresh loop: fetch immediately, then every hour.
-fn run_loop(handle: WeatherHandle, lat: f64, lon: f64) {
-    const INTERVAL: Duration = Duration::from_secs(3600);
-    loop {
-        let tick_start = Instant::now();
-        match fetch_weather(lat, lon) {
-            Ok(info) => handle.set_weather(info),
-            Err(e)   => eprintln!("[weather] fetch failed: {e}"),
-        }
-        let elapsed = tick_start.elapsed();
-        if elapsed < INTERVAL {
-            std::thread::sleep(INTERVAL - elapsed);
-        }
+            const INTERVAL: Duration = Duration::from_secs(3600);
+            while matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                let start = Instant::now();
+                match fetch(lat,lon) {
+                    Ok(info) => worker.set_weather(info),
+                    Err(_) => eprintln!("[weather] Fetch failed"),
+                }
+                if !matches!(cancel.recv_timeout(INTERVAL.saturating_sub(start.elapsed())),
+                    Err(mpsc::RecvTimeoutError::Timeout)) { break; }
+            }
+        });
+    if started.is_ok() {
+        handle.1 = Some(stop);
+    } else {
+        handle.set_geo(GeoStatus::Unavailable);
+        eprintln!("[weather] Could not start weather worker");
     }
+    handle
 }
 
 // ---- Geocoding ----
@@ -312,4 +298,54 @@ fn urlencoded(s: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::user_config::WeatherConfig;
+
+    fn wait(mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn cancelled_lookup_does_not_fetch_or_publish_in_the_replacement() {
+        let (ready,started)=mpsc::channel();
+        let (resume,gate)=mpsc::channel();
+        let city=WeatherConfig { city:Some("old".into()), ..Default::default() };
+        let old=spawn_with(&city,move |_|{
+            ready.send(()).unwrap();
+            gate.recv().unwrap();
+            GeoResult::Ok(0.,0.)
+        },|_,_| panic!("Stale coordinates"));
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let weak=Arc::downgrade(&old.0);
+        drop(old);
+        let next=spawn_with(&city,|_| GeoResult::NotFound, |_,_|unreachable!());
+        resume.send(()).unwrap();
+        wait(|| weak.upgrade().is_none() && next.geo_status()==GeoStatus::NotFound);
+        assert!(next.get().is_none());
+        let disabled=spawn(&WeatherConfig{enabled:false,..city});
+        assert!(disabled.1.is_none());
+    }
+
+    #[test]
+    fn manual_coordinates_skip_lookup_and_replacing_the_handle_wakes_the_worker() {
+        let empty=WeatherConfig { city:Some("  ".into()), ..Default::default() };
+        assert!(spawn(&empty).1.is_none());
+        let direct=WeatherConfig{latitude:Some(1.),longitude:Some(2.),..empty};
+        let active=spawn_with(&direct, |_|unreachable!(), |x,y| {
+            assert_eq!((x,y),(1.,2.));
+            Ok(WeatherInfo{category:WeatherCategory::Sunny,temp_c:22.})
+        });
+        wait(||active.get().is_some());
+        let weak=Arc::downgrade(&active.0);
+        drop(active);
+        wait(|| weak.upgrade().is_none());
+    }
 }

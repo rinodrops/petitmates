@@ -16,6 +16,8 @@ mod pointer;
 mod bitmap;
 use bitmap::LayeredBitmap;
 mod pet_menu;
+#[path = "live_runtime.rs"]
+mod live_runtime;
 use crate::drag_light::DragLight;
 
 use std::cell::RefCell;
@@ -137,6 +139,7 @@ struct CharState {
     behavior_engine: crate::anim_trigger::BehaviorEngine,
     /// Active speech bubble state; None when no bubble is shown.
     bubble_state: Option<crate::speech::BubbleState>,
+    bubble_font: i32,
     /// HWND for the speech bubble layered window; null when not created yet.
     bubble_hwnd: HWND,
     /// Width of the sprite rendered last tick (scaled display pixels).
@@ -149,6 +152,7 @@ struct CharState {
     pending_drop: bool,
     /// Water-physics state; `Some` when character is in `Surface::WindowInterior`.
     aquatic: Option<crate::behavior::AquaticState>,
+    pending_traits: Option<crate::vivarium::personality::Traits>,
     pet_name: Option<String>,
     startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
@@ -177,14 +181,14 @@ struct AppState {
     debug_menu_char: usize,
     /// Target states stored between menu construction and WM_COMMAND dispatch.
     debug_menu_targets: Vec<State>,
-    /// Global speech lock countdown (seconds). Prevents overlapping speech.
-    speech_lock_remaining: f64,
+    /// Shared by all pets, including while speech is muted.
+    last_speech: Option<Instant>,
     speech_cfg: crate::user_config::SpeechConfig,
     speech_tick: Instant,
     /// Font size for speech bubbles (from user.toml).
     font_size: i32,
     /// Character display size in logical pixels (from user.toml `sprite_size`).
-    /// Single source of truth for physics clamping and collision spacing.
+    /// Target width. Each pet keeps its current width until safely supported.
     sprite_size: f64,
     /// Resolved display language: "ja" or "en".
     lang: String,
@@ -591,28 +595,12 @@ fn compute_effective_config(
 }
 
 fn windows_coated(
-    species: &str,
+    _species: &str,
     base: &Rc<SpriteAssets>,
     width: f64,
     coat: Option<crate::coat::Coat>,
 ) -> Rc<SpriteAssets> {
-    let Some(coat) = coat.filter(|c| !c.is_original()) else { return Rc::clone(base); };
-    let (sprites, manifest_bytes) = match species {
-        "pond_turtle" => (
-            windows_assets::embedded::pond_turtle::SPRITES,
-            windows_assets::embedded::pond_turtle::MANIFEST_TOML,
-        ),
-        _ => (
-            windows_assets::embedded::bearded_dragon::SPRITES,
-            windows_assets::embedded::bearded_dragon::MANIFEST_TOML,
-        ),
-    };
-    let Some(manifest) = crate::manifest::load_from_bytes(manifest_bytes) else {
-        return Rc::clone(base);
-    };
-    base.variant(width, coat, || {
-        SpriteAssets::load_embedded_coated(sprites, &manifest, width, Some(coat))
-    })
+    base.styled(width, coat)
 }
 
 unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: SharedConfig, spawn: crate::user_config::Spawn) -> CharState {
@@ -677,6 +665,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         speech_engine,
         behavior_engine,
         bubble_state: None,
+        bubble_font: 0,
         bubble_hwnd: ptr::null_mut(),
         last_sprite_w: 150.0,
         snap_highlight: false,
@@ -684,6 +673,7 @@ unsafe fn spawn_char_hwnd(si: &ScreenInfo, assets: Rc<SpriteAssets>, config: Sha
         pending_drop: false,
         aquatic: None,
         menu_id: crate::vivarium::pet_menu::new_id(),
+        pending_traits: None,
         pet_name: spawn.name,
         startup_key: None,
         pet_profile: spawn.profile_id.map(|id| (char_name, id)),
@@ -1120,14 +1110,11 @@ fn tick_all() {
         let mut b = cell.borrow_mut();
         let Some(app) = b.as_mut() else { return };
 
-        if crate::user_config::take_restart_request() {
-            unsafe { PostQuitMessage(0); }
-            return;
-        }
-
         let Some(_) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
+        let feedback = live_runtime::apply(app);
+        live_runtime::advance(app);
 
         pointer::reset_if_idle();
         if app.cage.as_mut().is_some_and(|c| c.poll_editor(&mut app.chars)) {
@@ -1139,6 +1126,7 @@ fn tick_all() {
             app.library.reply(result);
         }
         if let Some(cage) = &mut app.cage { cage.tick(&mut app.chars, app.lang == "ja"); }
+        live_runtime::report(app, feedback);
 
         // Tiered window-list refresh.
         // Phase 1 — all mutations to win_cache happen here before we borrow wins.
@@ -1212,7 +1200,7 @@ fn tick_all() {
             // Ignore windows entirely on other monitors when choosing a target.
             app.local_wins.clear();
             app.local_wins.extend(wins.iter().copied().filter(|w| si.overlaps(w)));
-            tick_char(ch, &cfg, &si, &app.local_wins, app.sprite_size, dpi);
+            tick_char(ch, &cfg, &si, &app.local_wins, ch.assets.width(), dpi);
         }
 
         // Post-tick: separate resting characters that are too close on the same surface.
@@ -1247,7 +1235,8 @@ fn tick_all() {
 
                         if is_win_i != is_win_j || id_i != id_j { continue; }
 
-                        let half_sprite = app.sprite_size * (app.chars[i].dpi + app.chars[j].dpi) as f64 / (4. * 96.);
+                        let half_sprite = (app.chars[i].assets.width() * app.chars[i].dpi as f64
+                            + app.chars[j].assets.width() * app.chars[j].dpi as f64) / (4. * 96.);
                         let dist = (pos_i - pos_j).abs();
                         if dist >= half_sprite { continue; }
 
@@ -1284,9 +1273,7 @@ fn tick_all() {
             let now = Instant::now();
             let speech_dt = now.duration_since(app.speech_tick).as_secs_f64().min(0.5);
             app.speech_tick = now;
-            app.speech_lock_remaining = (app.speech_lock_remaining - speech_dt).max(0.0);
-            let lock     = app.speech_lock_remaining;
-            let lock_sec = app.speech_cfg.speech_lock_sec;
+            let lock = live_runtime::speech_lock(app.last_speech, now, app.speech_cfg.speech_lock_sec);
             let font_sz  = app.font_size;
             let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
 
@@ -1302,7 +1289,7 @@ fn tick_all() {
                     } else if !ch.bubble_hwnd.is_null() {
                         // Reposition to track character.
                         let alpha = (bs.alpha() * 255.0) as u8;
-                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, font_sz, alpha, ch.dpi); }
+                        unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, ch.bubble_font, alpha, ch.dpi); }
                     }
                 }
             }
@@ -1313,7 +1300,7 @@ fn tick_all() {
                 let state = app.chars[i].anim_state.clone();
                 let weather_info = app.weather.get();
                 if let Some(line) = app.chars[i].speech_engine.tick(&state, lock, weather_info.as_ref()) {
-                    app.speech_lock_remaining = lock_sec;
+                    app.last_speech = Some(now);
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
                         // Create bubble HWND lazily.
                         if app.chars[i].bubble_hwnd.is_null() {
@@ -1323,6 +1310,7 @@ fn tick_all() {
                         }
                         let ch = &app.chars[i];
                         unsafe { update_bubble_hwnd(ch.bubble_hwnd, ch.hwnd, ch.support_offset, &bs.text, font_sz, 255, ch.dpi); }
+                        app.chars[i].bubble_font = font_sz;
                         app.chars[i].bubble_state = Some(bs);
                     }
                     // Fire OneShot animation alongside speech if specified.
@@ -1993,31 +1981,6 @@ fn remove_tray_icon(hwnd: HWND) {
 
 // ---- Entry point ----
 
-/// Wait until the previous instance releases the single-instance mutex (settings restart).
-unsafe fn wait_for_prior_instance_exit(mutex_name: &[u16]) {
-    use std::thread;
-    use std::time::Duration;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-
-    for _ in 0..200 {
-        // The caller supplies a NUL-terminated name that outlives the call.
-        let h = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
-        if h.is_null() {
-            thread::sleep(Duration::from_millis(50));
-            continue;
-        }
-        // This thread owns one handle for each successful CreateMutexW call.
-        let already = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
-        unsafe { CloseHandle(h) };
-        if !already {
-            return;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    eprintln!("[petitmates] timed out waiting for prior instance to exit");
-}
-
 pub fn run() {
     unsafe {
         use windows_sys::Win32::UI::HiDpi::{
@@ -2027,9 +1990,6 @@ pub fn run() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mutex_name = to_wide("Local\\PetitMatesSingleInstance");
-        if crate::user_config::is_restarting_instance() {
-            wait_for_prior_instance_exit(&mutex_name);
-        }
         // Single-instance guard: create a named mutex. If it already exists
         // (ERROR_ALREADY_EXISTS), another instance is running — exit silently.
         let _mutex = windows_sys::Win32::System::Threading::CreateMutexW(
@@ -2126,7 +2086,7 @@ pub fn run() {
                 lg_config,
                 debug_menu_char:    0,
                 debug_menu_targets: Vec::new(),
-                speech_lock_remaining: 0.0,
+                last_speech: None,
                 speech_cfg: user_cfg.speech,
                 speech_tick: Instant::now(),
                 font_size: user_cfg.display.font_size as i32,

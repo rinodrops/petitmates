@@ -177,7 +177,40 @@ impl SpriteAssets {
         })
     }
 
-    pub fn variant(
+    pub(crate) fn width(&self) -> f64 {
+        (self.source_scale * self.canonical_width.max(1.)).round()
+    }
+
+    pub(crate) fn resized(self: &Rc<Self>, width: f64) -> Rc<Self> {
+        if width == self.width() { return self.clone(); }
+        Rc::new(self.copy_style(width, self.cage.coat()))
+    }
+
+    /// Share the compressed sources and defer rasterization to the first use.
+    pub(crate) fn styled(self: &Rc<Self>, width: f64, coat: Option<Coat>) -> Rc<Self> {
+        let Some(coat) = coat.filter(|c| !c.is_original()) else { return self.resized(width) };
+        self.variant(width, coat, || Some(self.copy_style(width, Some(coat))))
+    }
+
+    fn copy_style(&self, width: f64, coat: Option<Coat>) -> Self {
+        let scale = width / self.canonical_width.max(1.);
+        Self {
+            source_scale: scale,
+            rendered: RefCell::default(),
+            variants: Variants::default(),
+            anchors: self.anchors.clone(),
+            cage: self.cage.recolored(coat),
+            canonical_width: self.canonical_width,
+            animations: self.animations.clone(),
+            gestures: self.gestures,
+            turtle_motion: self.turtle_motion,
+            dragon_motion: self.dragon_motion,
+            feet: self.feet.clone(),
+            surfaces: self.surfaces.clone(),
+        }
+    }
+
+    fn variant(
         self: &Rc<Self>,
         width: f64,
         coat: Coat,
@@ -289,6 +322,17 @@ mod tests {
             image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
             Png::read(bytes.into_inner())
         }).unwrap();
+        let sprites = Rc::new(sprites);
+        for width in [80., 150., 300.] {
+            let styled = sprites.styled(width, Some(Coat::WhiteSand));
+            assert_eq!(styled.width(), width);
+            assert_eq!(styled.cage.native_size("s-stand"), (6., 4.));
+            for dpi in [96,144,192] {
+                let expected = (6. * width / manifest.canonical_width * dpi as f64 / 96.).round().max(1.);
+                assert_eq!(styled.size("s-stand",dpi).0, expected);
+            }
+            assert_eq!(styled.rendered.borrow().len(),0);
+        }
         for dpi in [96, 144, 192] {
             assert!(sprites.anchor("s-stand", dpi).is_some());
             assert_eq!(sprites.size("s-stand", dpi).0, 6. * dpi as f64 / 96.);

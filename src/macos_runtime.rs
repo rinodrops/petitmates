@@ -6,13 +6,14 @@ mod tiles;
 mod wallpaper;
 use vivarium::wallpaper::Scenery;
 mod pet_menu;
+#[path = "live_runtime.rs"]
+mod live_runtime;
 use crate::drag_light::DragLight;
 use crate::vivarium::drag::{Presented, ResidentDrag, ResidentPose};
 use crate::vivarium::habitat::{self, Resident};
 use crate::vivarium::transfer::{Destination, Transfer};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::process::Command;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Instant;
@@ -145,6 +146,7 @@ struct CharState {
     /// Present when the character is in `PhysicsWorld::Water`; `None` on land.
     aquatic: Option<crate::behavior::AquaticState>,
     /// Saved name, when this animal is one of the named pets.
+    pending_traits: Option<crate::vivarium::personality::Traits>,
     pet_name: Option<String>,
     startup_key: Option<String>,
     pet_profile: Option<(&'static str, String)>,
@@ -242,14 +244,14 @@ struct AppState {
     debug_menu_char: usize,
     /// Target states stored between menu construction and item selection.
     debug_menu_targets: Vec<State>,
-    /// Global speech lock countdown (seconds). Prevents overlapping speech.
-    speech_lock_remaining: f64,
+    /// Shared by all pets, including while speech is muted.
+    last_speech: Option<Instant>,
     speech_cfg: crate::user_config::SpeechConfig,
     speech_tick: Instant,
     /// Font size for speech bubbles (from user.toml).
     font_size: f64,
     /// Character display size in logical pixels (from user.toml `sprite_size`).
-    /// Single source of truth for physics clamping and collision spacing.
+    /// Target width. Each pet keeps its current width until safely supported.
     sprite_size: f64,
     /// Resolved display language: "ja" or "en".
     lang: String,
@@ -1424,16 +1426,15 @@ fn present_vivarium(app: &mut AppState) {
         cancel_transfer(app);
     }
     if let Some(v) = app.vivarium.as_mut() {
-        let idle = v.interact.is_none() && v.transfer.is_none() && app.editor.is_none();
+        let idle = v.interact.is_none() && v.transfer.is_none() && app.editor.is_none()
+            && !v.temporary_normal && v.residents.captured().is_none();
         if idle {
             v.refresh_wallpaper();
         }
-        if idle && let Some(zoom) = crate::user_config::take_zoom()
-            && !v.wallpaper.defer_zoom(zoom)
-        {
+        if idle && v.wallpaper.apply_pending(&mut v.cfg) {
             // Keep the saved bottom-left corner fixed as the glass grows.
             let origin = unsafe { v.panel.frame() }.origin;
-            v.cfg.display_scale = zoom;
+            apply_vivarium_z(&v.panel, v.cfg.z_order);
             set_preview_frame(v, (v.cfg.logical_w, v.cfg.logical_h), (origin.x, origin.y));
             v.residents.cancel();
             v.dirty = true;
@@ -2174,7 +2175,6 @@ fn make_status_item(
     lang: &str,
     weather_cfg: &crate::user_config::WeatherConfig,
 ) -> Retained<objc2_app_kit::NSStatusItem> {
-    let ja = lang == "ja";
     unsafe {
         let bar = NSStatusBar::systemStatusBar();
         let item = bar.statusItemWithLength(-2.0); // NSSquareStatusItemLength
@@ -2197,6 +2197,20 @@ fn make_status_item(
                 btn.setImage(Some(&img));
             }
         }
+        refresh_status_menu(&item, handler, mt, lang, weather_cfg);
+        item
+    }
+}
+
+fn refresh_status_menu(
+    item: &objc2_app_kit::NSStatusItem,
+    handler: &MenuDelegate,
+    mt: MainThreadMarker,
+    lang: &str,
+    weather_cfg: &crate::user_config::WeatherConfig,
+) {
+    let ja = lang == "ja";
+    unsafe {
         let menu = NSMenu::init(NSMenu::alloc(mt));
         // Disable auto-enable so menuWillOpen: has full manual control.
         let (): () = unsafe { objc2::msg_send![&*menu, setAutoenablesItems: false] };
@@ -2301,7 +2315,6 @@ fn make_status_item(
         );
         menu.addItem(&quit);
         item.setMenu(Some(&menu));
-        item
     }
 }
 
@@ -2348,17 +2361,12 @@ fn compute_effective_config(
 }
 
 fn assets_for_species(
-    species: &str,
+    _species: &str,
     base: &Rc<SpriteAssets>,
     width: f64,
     coat: Option<crate::coat::Coat>,
 ) -> Rc<SpriteAssets> {
-    let Some(coat) = coat.filter(|c| !c.is_original()) else { return Rc::clone(base) };
-    base.variant(width, coat, || {
-        let dir = char_dir_for(species)?;
-        let manifest = crate::manifest::load(&dir)?;
-        SpriteAssets::load_coated(&dir, &manifest, width, Some(coat))
-    })
+    base.styled(width, coat)
 }
 
 fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, mt: MainThreadMarker, demo: bool, spawn: crate::user_config::Spawn) -> CharState {
@@ -2416,6 +2424,7 @@ fn spawn_char(assets: Rc<SpriteAssets>, config: SharedConfig, si: &ScreenInfo, m
         landing: false,
         aquatic: None,
         menu_id: crate::vivarium::pet_menu::new_id(),
+        pending_traits: None,
         pet_name: spawn.name,
         startup_key: None,
         pet_profile: spawn.profile_id.map(|id| (char_name, id)),
@@ -3634,31 +3643,6 @@ fn update_status_countdown(
     }
 }
 
-/// Relaunch with a new PID after the settings window closes. Must run on the main thread so the
-/// status item is removed before exit (`exec` reuses the PID and breaks the menu bar).
-fn perform_settings_restart(mt: MainThreadMarker) {
-    if let Ok(exe) = std::env::current_exe() {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if let Err(e) = Command::new(&exe).args(&args).spawn() {
-            eprintln!("[petitmates] settings restart spawn failed: {e}");
-        }
-    } else {
-        eprintln!("[petitmates] settings restart: could not resolve current_exe");
-    }
-
-    APP.with(|cell| {
-        if let Some(app) = cell.borrow_mut().as_ref() {
-            unsafe {
-                NSStatusBar::systemStatusBar().removeStatusItem(&app._status_item);
-            }
-        }
-    });
-
-    unsafe {
-        NSApplication::sharedApplication(mt).terminate(None);
-    }
-}
-
 fn update_ja() -> bool {
     APP.with_borrow(|s| s.as_ref().is_some_and(|a| a.lang == "ja"))
 }
@@ -3670,11 +3654,6 @@ fn tick() {
         }));
     }
     let mt = unsafe { MainThreadMarker::new_unchecked() };
-    if crate::user_config::take_restart_request() {
-        perform_settings_restart(mt);
-        return;
-    }
-
     APP.with(|cell| {
         let mut b = cell.borrow_mut();
         let Some(app) = b.as_mut() else { return };
@@ -3682,6 +3661,8 @@ fn tick() {
         let Some(dt) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
+        let feedback = live_runtime::apply(app);
+        live_runtime::advance(app);
 
         // Compute screen info once for all characters.
         let si = macos_wm::screen_info(mt).unwrap_or(ScreenInfo {
@@ -3756,7 +3737,7 @@ fn tick() {
             {
                 continue;
             }
-            tick_char(ch, &cfg, &si, wins, mt, app.sprite_size);
+            tick_char(ch, &cfg, &si, wins, mt, ch.assets.width());
         }
 
         // Post-tick: separate resting characters that are too close on the same surface.
@@ -3793,7 +3774,7 @@ fn tick() {
 
                         if is_win_i != is_win_j || id_i != id_j { continue; }
 
-                        let half_sprite = app.sprite_size * 0.5;
+                        let half_sprite = (app.chars[i].assets.width() + app.chars[j].assets.width()) * 0.25;
                         let dist = (pos_i - pos_j).abs();
                         if dist >= half_sprite { continue; }
 
@@ -3827,9 +3808,7 @@ fn tick() {
             let now = Instant::now();
             let speech_dt = now.duration_since(app.speech_tick).as_secs_f64().min(0.5);
             app.speech_tick = now;
-            app.speech_lock_remaining = (app.speech_lock_remaining - speech_dt).max(0.0);
-            let lock     = app.speech_lock_remaining;
-            let lock_sec = app.speech_cfg.speech_lock_sec;
+            let lock = live_runtime::speech_lock(app.last_speech, now, app.speech_cfg.speech_lock_sec);
             let font_sz  = app.font_size;
 
             // Advance existing bubbles.
@@ -3859,7 +3838,7 @@ fn tick() {
                 }
                 let state = app.chars[i].anim_state.clone();
                 if let Some(line) = app.chars[i].speech_engine.tick(&state, lock, weather_info.as_ref()) {
-                    app.speech_lock_remaining = lock_sec;
+                    app.last_speech = Some(now);
 
                     // Show bubble.
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
@@ -3971,6 +3950,7 @@ fn tick() {
             tick_vivarium_chars(app, dt);
         }
         present_vivarium(app);
+        live_runtime::report(app, feedback);
     });
 }
 
@@ -4121,7 +4101,7 @@ pub fn run() {
             _event_monitors: event_monitors,
             debug_menu_char: 0,
             debug_menu_targets: Vec::new(),
-            speech_lock_remaining: 0.0,
+            last_speech: None,
             speech_cfg: user_cfg.speech,
             speech_tick: Instant::now(),
             font_size: user_cfg.display.font_size as f64,

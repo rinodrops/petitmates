@@ -332,6 +332,15 @@ impl BehaviorEngine {
         }
     }
 
+    pub(crate) fn set_individual(&mut self, species: &str, traits: Traits) -> bool {
+        if self.individual == traits {
+            return false;
+        }
+        self.individual = traits;
+        self.vivarium_effects = self.data.vivarium.effects(species, traits);
+        true
+    }
+
     pub fn vivarium_effects(&self) -> Effects {
         self.vivarium_effects
     }
@@ -531,6 +540,22 @@ mod tests {
                 assert_eq!(cfg.floor.sleep_duration, [20. + 90. * sleepiness, 55. + 275. * sleepiness]);
                 assert_eq!(engine.vivarium_effects(), Traits::reference(species).effects(species, offset));
             }
+        }
+    }
+
+    #[test]
+    fn live_traits_are_absolute_and_zero_restores_the_species() {
+        for species in ["bearded_dragon", "pond_turtle", "leopard_gecko"] {
+            let mut engine = BehaviorEngine::new(species, builtins(species), &HashMap::new(), Traits::default());
+            let base = engine.vivarium_effects();
+            let speed = engine.personality().agility;
+            let change = Traits { agility: -0.16, boldness: 0.1, ..Default::default() };
+            assert!(engine.set_individual(species, change));
+            assert!(!engine.set_individual(species, change));
+            assert!((engine.personality().agility - (speed - 0.16)).abs() < 1e-12);
+            assert!(engine.set_individual(species, Traits::default()));
+            assert_eq!(engine.vivarium_effects(), base);
+            assert_eq!(engine.personality().agility, speed);
         }
     }
 

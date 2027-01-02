@@ -58,6 +58,8 @@ struct Window {
 
 #[derive(Default)]
 pub struct Mode {
+    pending_zoom: Option<f64>,
+    pending_level: Option<ZOrder>,
     selected: Option<String>,
     original: Option<Window>,
     display: Option<Display>,
@@ -134,13 +136,29 @@ impl Mode {
         })
     }
 
-    pub fn defer_zoom(&mut self, zoom: f64) -> bool {
+    pub(crate) fn pending(&self) -> bool {
+        self.pending_zoom.is_some() || self.pending_level.is_some()
+    }
+
+    pub(crate) fn queue(&mut self, zoom: Option<f64>, level: Option<ZOrder>) {
+        self.pending_zoom = zoom.or(self.pending_zoom);
+        self.pending_level = level.or(self.pending_level);
+    }
+
+    /// Only called after a drag, transfer or edit has finished. While in
+    /// wallpaper mode the ordinary frame remains the target of the edit.
+    pub(crate) fn apply_pending(&mut self, cfg: &mut VivariumConfig) -> bool {
+        let zoom = self.pending_zoom.take();
+        let level = self.pending_level.take();
         if let Some(saved) = &mut self.original {
-            saved.zoom = zoom;
-            true
-        } else {
-            false
+            saved.zoom = zoom.unwrap_or(saved.zoom);
+            saved.z = level.unwrap_or(saved.z);
+            return false;
         }
+        let before = (cfg.display_scale, cfg.z_order);
+        cfg.display_scale = zoom.unwrap_or(before.0);
+        cfg.z_order = level.unwrap_or(before.1);
+        before != (cfg.display_scale, cfg.z_order)
     }
 
     // Editing restores the ordinary frame without forgetting the target.

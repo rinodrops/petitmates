@@ -2,43 +2,22 @@
 ///
 /// Located in the OS-standard application support directory:
 /// - macOS:   ~/Library/Application Support/PetitMates/user.toml
-/// - Windows: %APPDATA%\PetitMates\user.toml
+/// - Windows: %LOCALAPPDATA%\PetitMates\user.toml
 ///
 /// The file is auto-generated with defaults on first launch.
 /// Users can edit it manually, or via the settings window (**Settings…** in the menu).
-/// Saved Settings changes take effect when the settings window closes and most require a restart.
+/// Settings sends each explicit save to the running app over private pipes.
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
-/// Environment variable set on a Windows replacement instance while the prior
-/// process is shutting down (single-instance mutex handoff).
-#[cfg(target_os = "windows")]
-pub const RESTART_ENV: &str = "PETITMATES_RESTARTING";
+pub(crate) mod live;
+pub(crate) static WRITER: Mutex<()> = Mutex::new(());
 
-static SETTINGS_WATCHER_ACTIVE: Mutex<bool> = Mutex::new(false);
-// The watcher runs off the UI thread. Coalesce saves until the next idle cage frame.
-static PENDING_ZOOM: Mutex<Option<f64>> = Mutex::new(None);
-
-pub(crate) fn take_zoom() -> Option<f64> {
-    PENDING_ZOOM.lock().unwrap().take()
-}
-
-static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-/// `true` when this process was spawned to replace a settings-session exit (Windows).
-#[cfg(target_os = "windows")]
-pub fn is_restarting_instance() -> bool {
-    std::env::var_os(RESTART_ENV).is_some()
-}
-
-/// Main loop should relaunch and exit (settings window closed). Consumed once per request.
-pub fn take_restart_request() -> bool {
-    RESTART_REQUESTED.swap(false, Ordering::SeqCst)
-}
+mod session;
 
 // ---- Config structs ----
 
@@ -55,7 +34,7 @@ where
     D: serde::Deserializer<'de>,
 {
     match TomlU32::deserialize(deserializer)? {
-        TomlU32::Int(v) if v >= 0 => Ok(v as u32),
+        TomlU32::Int(v) if u32::try_from(v).is_ok() => Ok(v as u32),
         TomlU32::Float(v) if v >= 0.0 => Ok(v.round() as u32),
         _ => Err(serde::de::Error::custom("expected non-negative number")),
     }
@@ -111,7 +90,7 @@ impl Default for SpeechConfig {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct WeatherConfig {
     /// Set to false to disable weather fetching entirely.
@@ -229,7 +208,7 @@ pub struct PetsConfig {
 }
 
 /// An individual to place on the desktop.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Spawn {
     pub species: &'static str,
     pub profile_id: Option<String>,
@@ -329,7 +308,7 @@ impl UserConfig {
             .unwrap_or_else(|| random_spawn(species, &mut rand::rng()))
     }
 
-    fn named_spawns(&self, species: &'static str) -> impl Iterator<Item = Spawn> + '_ {
+    pub(crate) fn named_spawns(&self, species: &'static str) -> impl Iterator<Item = Spawn> + '_ {
         let profiles = self.pets.profiles(species);
         let mut used_ids = std::collections::HashSet::new();
         profiles.iter().enumerate()
@@ -419,6 +398,7 @@ pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
 }
 
 fn patch_vivarium(path: &Path, edit: impl FnOnce(&mut toml_edit::Table)) -> std::io::Result<()> {
+    let _guard = WRITER.lock().unwrap();
     ensure_config(path)?;
     let src = std::fs::read_to_string(path)?;
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(std::io::Error::other)?;
@@ -590,12 +570,20 @@ pub fn load() -> UserConfig {
 
 /// Commit repaired IDs and their missing adjustments together, preserving unrelated edits.
 fn migrate_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::Result<()> {
+    let _guard = WRITER.lock().unwrap();
+    if let Some(prepared) = prepare_profiles(cfg, path, text)? {
+        crate::storage::replace(path, text.as_bytes(), prepared.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn prepare_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::Result<Option<String>> {
     let repairs = cfg.pets.repair_ids();
     let needs_traits = |p: &PetProfile| !p.name.trim().is_empty() && !p.offsets.complete();
     if repairs.is_empty()
         && !cfg.pets.species_mut().into_iter().any(|(_, rows)| rows.iter().any(needs_traits))
     {
-        return Ok(());
+        return Ok(None);
     }
     let root = path.parent().ok_or_else(|| std::io::Error::other("Missing profile directory"))?;
     let bindings = crate::device_sync::profile_bindings(root, &cfg.sync.folder)?;
@@ -612,8 +600,7 @@ fn migrate_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::R
             profile.offsets.initialize(defaults, &mut doc["pets"][species][index]);
         }
     }
-    // Settings may have already migrated or edited the file since this read.
-    crate::storage::replace(path, text.as_bytes(), doc.to_string().as_bytes())
+    Ok(Some(doc.to_string()))
 }
 
 fn apply_legacy_mode(cfg: &mut UserConfig, text: &str) {
@@ -690,129 +677,11 @@ pub fn launch_settings_ui(host_dir: Option<&std::path::Path>) {
         return;
     }
 
-    let start_watcher = {
-        let mut active = SETTINGS_WATCHER_ACTIVE.lock().unwrap();
-        if *active {
-            false
-        } else {
-            *active = true;
-            true
-        }
-    };
-
-    let before = std::fs::read(&path).ok();
-    let mut command = Command::new(&settings);
-    command.arg(&path);
-    if let Some(dir) = host_dir {
-        command.arg("--host-dir").arg(dir);
-    }
-    let mut child = match command.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            if start_watcher {
-                *SETTINGS_WATCHER_ACTIVE.lock().unwrap() = false;
-            }
-            show_settings_error(
-                "Settings Unavailable",
-                &format!("Failed to launch Settings:\n{e}"),
-            );
-            return;
-        }
-    };
-
-    if start_watcher {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            let change = settings_change(before.as_deref(), std::fs::read(&path).ok().as_deref());
-            *SETTINGS_WATCHER_ACTIVE.lock().unwrap() = false;
-            match change {
-                SettingsChange::None => {}
-                SettingsChange::Zoom(scale) => *PENDING_ZOOM.lock().unwrap() = Some(scale),
-                SettingsChange::Restart => restart_after_settings_closed(),
-            }
-        });
-    }
+    session::open(&settings, &path, host_dir);
 }
 
 pub(crate) fn settings_open() -> bool {
-    *SETTINGS_WATCHER_ACTIVE.lock().unwrap()
-}
-
-#[derive(Debug, PartialEq)]
-enum SettingsChange {
-    None,
-    Zoom(f64),
-    Restart,
-}
-
-fn settings_change(before: Option<&[u8]>, after: Option<&[u8]>) -> SettingsChange {
-    if before == after {
-        return SettingsChange::None;
-    }
-    fn settings(bytes: Option<&[u8]>) -> Option<(toml::Table, f64)> {
-        let mut table: toml::Table = toml::from_str(std::str::from_utf8(bytes?).ok()?).ok()?;
-        table.remove("schema_version");
-        table.remove("sync");
-        let mut zoom = crate::vivarium::DEFAULT_ZOOM;
-        if let Some(v) = table.get_mut("vivarium").and_then(toml::Value::as_table_mut) {
-            if let Some(value) = v.remove("display_scale") {
-                zoom = value.try_into::<f64>().ok()?;
-                if !zoom.is_finite() {
-                    return None;
-                }
-                zoom = zoom.clamp(crate::vivarium::MIN_ZOOM, crate::vivarium::MAX_ZOOM);
-            }
-            if v.is_empty() {
-                table.remove("vivarium");
-            }
-        }
-        if let Some(pets) = table.get_mut("pets").and_then(toml::Value::as_table_mut) {
-            for profiles in pets.iter_mut().filter_map(|(_, value)| value.as_array_mut()) {
-                for profile in profiles.iter_mut().filter_map(toml::Value::as_table_mut) {
-                    profile.remove("id");
-                }
-            }
-        }
-        Some((table, zoom))
-    }
-    match (settings(before), settings(after)) {
-        (Some((a, old)), Some((b, new))) if a == b => {
-            if old == new { SettingsChange::None } else { SettingsChange::Zoom(new) }
-        }
-        _ => SettingsChange::Restart,
-    }
-}
-
-/// Relaunch the main app after the settings window exits (reloads `user.toml` at startup).
-fn restart_after_settings_closed() {
-    #[cfg(target_os = "macos")]
-    {
-        // Main thread spawns the replacement and removes the status item before exit.
-        // Do not use exec() here — same PID breaks Control Center menu bar registration.
-        request_main_loop_exit();
-        return;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let Ok(exe) = std::env::current_exe() else {
-            eprintln!("[user_config] restart: could not resolve current_exe");
-            request_main_loop_exit();
-            return;
-        };
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        match Command::new(&exe).env(RESTART_ENV, "1").args(&args).spawn() {
-            Ok(_) => request_main_loop_exit(),
-            Err(e) => {
-                eprintln!("[user_config] restart spawn failed: {e}");
-                request_main_loop_exit();
-            }
-        }
-    }
-}
-
-fn request_main_loop_exit() {
-    RESTART_REQUESTED.store(true, Ordering::SeqCst);
+    session::active()
 }
 
 /// Opens `user.toml` in the system default text editor.
@@ -1032,43 +901,6 @@ bearded_dragon = [{name="A"}, {name="B", id="legacy-0"}, {name="C", id="legacy-0
         let copies = count(schema);
         assert!(copies > 0, "Packaged schema missing");
         assert_eq!(count(b"vivarium.display_scale"), copies);
-    }
-
-    #[test]
-    fn zoom_only_changes_keep_the_live_pets() {
-        let original = Some(b"[vivarium]\ndisplay_scale = 0.625".as_slice());
-        let zoom = Some(b"[vivarium]\ndisplay_scale = 1.25".as_slice());
-        let mixed = Some(b"[vivarium]\ndisplay_scale = 1.25\nenabled = false".as_slice());
-        assert_eq!(settings_change(original, original), SettingsChange::None);
-        assert_eq!(settings_change(original, zoom), SettingsChange::Zoom(1.25));
-        assert_eq!(settings_change(original, Some(b"")), SettingsChange::Zoom(0.5));
-        assert_eq!(settings_change(original, mixed), SettingsChange::Restart);
-    }
-
-    #[test]
-    fn saved_profile_edits_restart_running_pets() {
-        let before = Some(br#"[pets]
-bearded_dragon = [{name = "A", body_color = "original"}]
-"#.as_slice());
-        let migrated = Some(br#"schema_version = 1
-[pets]
-bearded_dragon = [{name = "A", body_color = "original", id = "legacy-0"}]
-"#.as_slice());
-        let edited = Some(br#"schema_version = 1
-[pets]
-bearded_dragon = [{name = "A", body_color = "custom:230:80:90", id = "legacy-0"}]
-"#.as_slice());
-        assert_eq!(settings_change(before, before), SettingsChange::None);
-        assert_eq!(settings_change(before, migrated), SettingsChange::None);
-        assert_eq!(settings_change(migrated, edited), SettingsChange::Restart);
-        let display = Some(b"[display]\nsprite_size = 200\n".as_slice());
-        assert_eq!(settings_change(before, display), SettingsChange::Restart);
-        let with_sync = [
-            before.unwrap(),
-            b"[sync]\nenabled=true\nfolder='/test/library'\n",
-        ]
-        .concat();
-        assert_eq!(settings_change(before, Some(&with_sync)), SettingsChange::None);
     }
 
     #[test]
