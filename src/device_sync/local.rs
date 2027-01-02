@@ -114,6 +114,8 @@ impl Change {
         }
     }
     pub fn apply(&self, root: &Path) -> io::Result<()> {
+        let _guard = (self.path == Path::new("user.toml"))
+            .then(|| crate::user_config::WRITER.lock().unwrap());
         if !self.check(root)? {
             return Ok(());
         }
