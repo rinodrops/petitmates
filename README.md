@@ -123,7 +123,7 @@ Use **Check for Updates…** to check manually. **Automatically Check for Update
 
 ### Menu Bar / System Tray
 
-- **Settings…** — Edit display, characters, individual pets, speech, and weather. Most saved changes restart Petit Mates when Settings closes. Changing only Vivarium Zoom keeps all current pets in place. On both macOS and Windows, **OK** saves and closes the window. **Apply** saves all tabs and keeps the window open. **Cancel** discards changes since the last save.
+- **Settings…** — Edit display, characters, individual pets, speech, and weather. Apply changes while your pets keep moving. Petit Mates stays open. On both macOS and Windows, **OK** saves and closes the window. **Apply** saves all tabs and keeps the window open. **Cancel** discards changes since the last save.
 - **Open Settings File** — Hold **Option** (macOS) or **Alt** (Windows) while opening the menu to edit `user.toml` in your text editor instead (restart the app manually to apply).
 - **Pets** — Add a pet to Free Roam or move pets together.
 - **Vivarium** — Show or hide the vivarium, choose a display for Wallpaper Mode, or open the Vivarium Library.
@@ -201,7 +201,7 @@ The entire vivarium fits at the bottom center of the available space, clear of t
 
 Ordinary clicks pass through to the desktop. Hold **⌘** on macOS or **Ctrl** on Windows over the vivarium to interact with pets or change the light cycle. If there is no room to drag a pet outside, choose **Return to Free Roam** from its menu.
 
-You cannot move or resize the vivarium in Wallpaper Mode. Editing temporarily restores the glass window until you apply or cancel your changes. Choose **Vivarium → Wallpaper Mode → Off** to restore the previous position, zoom, and stacking order. Disconnecting the selected display returns the vivarium to a window on an available screen.
+You cannot move or resize the vivarium in Wallpaper Mode. Editing temporarily restores the glass window until you apply or cancel your changes. Choose **Vivarium → Wallpaper Mode → Off** to restore the previous position and the latest saved zoom and stacking order. Disconnecting the selected display returns the vivarium to a window on an available screen.
 
 ### Editing a vivarium on macOS and Windows 11
 
@@ -280,7 +280,13 @@ Open **Settings…** from the menu bar / system tray. The settings window edits 
 - macOS: `~/Library/Application Support/PetitMates/user.toml`
 - Windows: `%LOCALAPPDATA%\PetitMates\user.toml`
 
-You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. Choose **OK** to save your settings and close the window.
+You can change character size, speech bubble font size, speech language (`os` / `en` / `ja`), how many of each built-in character spawn at startup (0–5 per species), speech on/off and interval, and weather (city name). Frame rate is set separately for AC power and battery (10, 15, 30, or 60 fps; defaults are 30 and 15) and switches when the power source changes. Choose **Apply** to save all tabs and keep adjusting the settings. **OK** saves and closes. **Cancel** or closing the window discards only edits made since the last successful save.
+
+- **Now** — Names, colors, frame rates, speech, menu language, weather, and sync update in the current session. New speech uses the new language and font. Disabling speech clears existing bubbles.
+- **When safe** — Pets finish the current climb or landing before changing Free Roam size. Personality changes guide future choices. The cage waits for an edit, resize, or transfer to finish. Zoom and stacking order in Wallpaper Mode apply when the glass window returns. The latest saved choice wins.
+- **Next launch** — Startup counts, initial cage visibility, and startup placement leave current pets and their locations unchanged. Removing a saved profile leaves the pet on screen until you dismiss it. A new profile with the same name is a different pet.
+
+If a save fails, correct the draft and try again. If another writer changed the same field or the connection was interrupted, reopen Settings from Petit Mates and check the saved values before editing again. Independent changes such as moving the cage are preserved.
 
 The **Characters** tab sets startup counts in `[characters]` (`bearded_dragon`, `pond_turtle`, `leopard_gecko`). At least one count must be greater than zero in the Settings UI. If `user.toml` is edited manually with all three at `0`, exactly one Bearded Dragon still spawns at startup (engine fallback). Adding a pet from **Pets** or choosing **Remove This Character…** leaves startup counts unchanged.
 
@@ -339,7 +345,7 @@ On macOS and Windows 11, choose **Vivarium → Wallpaper Mode** and select a dis
 
 - **Keep the whole habitat in view.** The vivarium fits at the bottom center of the screen without stretching or covering the Dock or taskbar. Scenery fills the space around it. Where there’s room, plants and driftwood mark where pets turn back.
 - **Interact with your pets.** Click desktop icons as usual. Hold ⌘ on macOS or Ctrl on Windows to drag a pet or switch between day and night.
-- **Return to the window.** Choose **Vivarium → Wallpaper Mode → Off** to restore the previous position, zoom, and stacking order.
+- **Return to the window.** Choose **Vivarium → Wallpaper Mode → Off** to restore the previous position and the latest saved zoom and stacking order.
 - **Lower CPU and memory use.** In both windowed and wallpaper modes, Petit Mates reuses drawing buffers and redraws the areas where pets move or water ripples. On macOS, Free Roam images load as needed.
 
 ### v2.0.0

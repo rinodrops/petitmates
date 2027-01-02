@@ -50,7 +50,7 @@ initial   = 0.5
 reset     = true
 suffix    = "×"
 max_width = 120
-hint      = { en = "Drag or type 0.25–2×. Default 0.5× (50%). Only on this device.", ja = "この端末のみ。ドラッグか入力で 0.25〜2 倍に調整。既定は 0.5 倍（50%）。" }
+hint      = { en = "Drag or type 0.25–2×. Default 0.5×. Changes wait for editing to finish or Wallpaper Mode to end.", ja = "この端末のみ。ドラッグか入力で 0.25〜2 倍に調整。既定は 0.5 倍。編集中や壁紙モードでは通常表示に戻ると反映します。" }
 
 [[tabs.fields]]
 key       = "vivarium.z_order"
@@ -77,6 +77,7 @@ min    = 80
 max    = 300
 step   = 10
 suffix = " px"
+hint   = { en = "Free Roam only. Pets in midair or on a wall resize after landing.", ja = "Free Roamのみ。空中や壁にいる子は着地してから大きさが変わります。" }
 
 [[tabs.fields]]
 key       = "display.font_size"

@@ -39,6 +39,7 @@ const DEFERRED: &[&str] = &[
 
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
+    pub feedback: Option<std::sync::mpsc::Sender<bool>>,
     pub language: Option<Option<String>>,
     pub font_size: Option<u32>,
     pub rates: Option<(u32, u32)>,
@@ -350,7 +351,13 @@ fn merge(base: &str, draft: &str, disk: &str) -> Result<String> {
     })
 }
 
-fn commit(path: &Path, base: &str, draft: &str, queue: &Mutex<Option<Changes>>) -> Result<String> {
+fn commit(
+    path: &Path,
+    base: &str,
+    draft: &str,
+    queue: &Mutex<Option<Changes>>,
+    feedback: Option<std::sync::mpsc::Sender<bool>>,
+) -> Result<String> {
     let _writer = super::WRITER.lock().unwrap();
     let disk = std::fs::read_to_string(path).map_err(|_| Error::Read)?;
     let old: UserConfig = toml::from_str(&disk).map_err(|_| Error::Invalid)?;
@@ -365,6 +372,7 @@ fn commit(path: &Path, base: &str, draft: &str, queue: &Mutex<Option<Changes>>) 
         let mut ready = queue.lock().unwrap();
         let changes = ready.get_or_insert_with(Changes::default);
         changes.record(&old, &new);
+        changes.feedback = feedback;
         let removed = changes
             .profiles
             .iter()
@@ -381,8 +389,17 @@ fn commit(path: &Path, base: &str, draft: &str, queue: &Mutex<Option<Changes>>) 
     Ok(accepted)
 }
 
-pub(crate) fn save(path: &Path, base: &str, draft: &str) -> Result<String> {
-    commit(path, base, draft, &QUEUE)
+pub(crate) fn save(path: &Path, base: &str, draft: &str) -> Result<(String, bool)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let accepted = commit(path, base, draft, &QUEUE, Some(tx))?;
+    // This is advisory. Never keep the file lock while the UI is busy, or
+    // treat a delayed frame as a failed save. A no-op drops the sender.
+    let pending = match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+        Ok(waiting) => waiting,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
+    };
+    Ok((accepted, pending))
 }
 
 #[cfg(test)]
@@ -400,7 +417,7 @@ mod tests {
             Self(path, Mutex::new(None))
         }
         fn save(&self, base: &str, draft: &str) -> Result<String> {
-            commit(&self.0, base, draft, &self.1)
+            commit(&self.0, base, draft, &self.1, None)
         }
         fn take(&self) -> Option<Changes> {
             self.1.lock().unwrap().take()
@@ -462,6 +479,42 @@ mod tests {
         keys.sort();
         known.sort();
         assert_eq!(known, keys);
+    }
+
+    #[test]
+    fn inline_profiles_keep_independent_edits_and_explicit_zeroes() {
+        let base =
+            "[pets]\npond_turtle=[{id='a',name='Sam',activity_offset=0,skin_color='gold_brown'}]\n";
+        let disk = base.replace("gold_brown", "original");
+        let f = Fixture::new(&disk);
+        let saved = f.save(base, &base.replace("Sam", "Kai")).unwrap();
+        let cfg = validate(&saved).unwrap();
+        let pet = cfg.named_spawns("pond_turtle").next().unwrap();
+        assert_eq!(pet.individual.activity, 0.);
+        assert_eq!(pet.name.as_deref(), Some("Kai"));
+        assert_eq!(
+            cfg.pets.pond_turtle[0].skin_color.as_deref(),
+            Some("original")
+        );
+        let change = f.take().unwrap();
+        assert!(change.profiles.contains_key(&("pond_turtle", "a".into())));
+    }
+
+    #[test]
+    fn lost_response_and_reopening_do_not_reapply_a_completed_save() {
+        let f = Fixture::new(super::super::DEFAULT_TOML);
+        let base = fs::read_to_string(&f.0).unwrap();
+        let draft = base.replace("sprite_size       = 150", "sprite_size       = 300");
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        let saved = commit(&f.0, &base, &draft, &f.1, Some(tx)).unwrap();
+        let change = f.take().unwrap();
+        assert_eq!(change.size, Some(300));
+        assert!(change.feedback.unwrap().send(false).is_err());
+        assert_eq!(f.save(&base, &draft).unwrap(), saved);
+        assert!(f.take().is_none());
+        assert_eq!(f.save(&saved, &saved).unwrap(), saved);
+        assert!(f.take().is_none());
     }
 
     #[test]

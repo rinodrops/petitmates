@@ -20,6 +20,7 @@ mod pet_traits;
 mod physics;
 mod power;
 mod pose_cache;
+mod settings_channel;
 mod speech;
 mod sprite_map;
 mod storage;

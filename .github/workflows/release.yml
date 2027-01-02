@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: rinodrops/settings
-          ref: e91b42d9a9fe9771c19fccbbcf7ffa91bc00e365
+          ref: 9b6ac1fdb0da31774fbe297cc1b98c3f7cd74d0b
           path: settings
 
       - uses: extractions/setup-just@v2
@@ -147,7 +147,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: rinodrops/settings
-          ref: e91b42d9a9fe9771c19fccbbcf7ffa91bc00e365
+          ref: 9b6ac1fdb0da31774fbe297cc1b98c3f7cd74d0b
           path: settings
 
       - uses: extractions/setup-just@v4

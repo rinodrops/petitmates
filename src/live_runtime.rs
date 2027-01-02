@@ -7,10 +7,14 @@ pub(super) fn speech_lock(last: Option<Instant>, now: Instant, interval: f64) ->
     })
 }
 
-pub(super) fn apply(app: &mut AppState) {
-    let Some(changes) = crate::user_config::live::take() else {
-        return;
-    };
+pub(super) struct Feedback {
+    tx: std::sync::mpsc::Sender<bool>,
+    geometry: bool,
+    pets: bool,
+}
+
+pub(super) fn apply(app: &mut AppState) -> Option<Feedback> {
+    let changes = crate::user_config::live::take()?;
     if let Some(size) = changes.size {
         app.sprite_size = f64::from(size);
         app.bd_assets = app.bd_assets.resized(app.sprite_size);
@@ -84,6 +88,28 @@ pub(super) fn apply(app: &mut AppState) {
             &app.weather_cfg,
         );
     }
+    changes.feedback.map(|tx| Feedback {
+        tx,
+        geometry: changes.level.is_some() || changes.zoom.is_some(),
+        pets: changes.size.is_some() || !changes.profiles.is_empty(),
+    })
+}
+
+pub(super) fn report(app: &AppState, feedback: Option<Feedback>) {
+    let Some(feedback) = feedback else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    let cage = app.vivarium.as_ref();
+    #[cfg(windows)]
+    let cage = app.cage.as_ref();
+    let waiting = feedback.pets
+        && app
+            .chars
+            .iter()
+            .any(|p| p.pending_traits.is_some() || p.assets.width() != app.sprite_size)
+        || feedback.geometry && cage.is_some_and(|v| v.wallpaper.pending() || v.wallpaper.active());
+    let _ = feedback.tx.send(waiting);
 }
 
 fn resident(pet: &CharState) -> Option<&crate::vivarium::habitat::Resident> {
