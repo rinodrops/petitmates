@@ -92,14 +92,20 @@ fn input_excludes_scenery_and_round_trips_through_editor_and_zoom() {
     mode.refresh(&mut cfg, (-1920., -40.), monitors);
     assert_eq!(mode.local((70, 360)), (70, 0));
     assert!(!mode.contains(mode.local((70, 359))));
-    assert!(mode.defer_zoom(0.75));
+    mode.queue(Some(2.), Some(ZOrder::Normal));
+    mode.queue(Some(0.75), None);
+    assert!(!mode.apply_pending(&mut cfg));
+    assert_eq!(cfg.z_order, ZOrder::Desktop);
     mode.selected = None;
     assert_eq!(
         mode.refresh(&mut cfg, (-1920., -40.), monitors),
         Some(ordinary)
     );
     assert_eq!(cfg.display_scale, 0.75);
-    assert_eq!(cfg.z_order, ZOrder::Front);
+    assert_eq!(cfg.z_order, ZOrder::Normal);
+    mode.queue(Some(2.), Some(ZOrder::Front));
+    mode.queue(Some(0.75), Some(ZOrder::Normal));
+    assert!(!mode.apply_pending(&mut cfg));
     assert!(!mode.active());
 }
 

@@ -47,7 +47,7 @@ mod glass;
 use glass::{GlassGrab, Preview};
 
 pub(super) struct Cage {
-    wallpaper: Mode,
+    pub(super) wallpaper: Mode,
     choices: Vec<String>,
     cycle: vivarium::cycle::Cycle,
     editor: Option<editor::Editor>,
@@ -683,16 +683,14 @@ impl Cage {
         {
             return;
         }
+        self.wallpaper.queue(crate::user_config::take_zoom(), None);
         if self.resize.is_none() && self.transfer.is_none() && self.glass_grab.is_none()
-            && self.editor.is_none()
-            && let Some(zoom) = crate::user_config::take_zoom()
-            && !self.wallpaper.defer_zoom(zoom)
+            && self.editor.is_none() && self.residents.captured().is_none() && self.wallpaper.pending()
         {
-            self.drop_point = None;
-            self.cfg.display_scale = zoom;
-            self.residents.cancel();
-            self.layers = None;
-            self.last_draw = None;
+            let mut rect: RECT = unsafe { mem::zeroed() };
+            if unsafe { GetWindowRect(self.hwnd, &mut rect) } != 0 && self.wallpaper.apply_pending(&mut self.cfg) {
+                self.set_presentation((rect.left as f64, rect.top as f64));
+            }
         }
         // A suspended window has no animation debt on resume.
         let dt = if dt > 0.3 { 0. } else { dt };

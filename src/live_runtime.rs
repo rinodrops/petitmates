@@ -11,6 +11,12 @@ pub(super) fn apply(app: &mut AppState) {
     let Some(changes) = crate::user_config::live::take() else {
         return;
     };
+    if let Some(size) = changes.size {
+        app.sprite_size = f64::from(size);
+        app.bd_assets = app.bd_assets.resized(app.sprite_size);
+        app.pt_assets = app.pt_assets.resized(app.sprite_size);
+        app.lg_assets = app.lg_assets.resized(app.sprite_size);
+    }
     apply_profiles(app, &changes);
     if let Some((ac, battery)) = changes.rates {
         app.tick_rate_ac = ac;
@@ -45,6 +51,7 @@ pub(super) fn apply(app: &mut AppState) {
     #[cfg(windows)]
     let cage = app.cage.as_mut();
     if let Some(cage) = cage {
+        cage.wallpaper.queue(changes.zoom, changes.level);
         if let Some(hide) = changes.hide_clock {
             cage.cfg.hide_clock = hide;
         }
@@ -113,7 +120,7 @@ fn apply_profiles(app: &mut AppState, changes: &crate::user_config::live::Change
                 "pond_turtle" => &app.pt_assets,
                 _ => &app.lg_assets,
             };
-            pet.assets = base.styled(app.sprite_size, profile.coat);
+            pet.assets = base.styled(pet.assets.width(), profile.coat);
             redraw |= resident(pet).is_some();
             invalidate(pet);
         }
@@ -130,8 +137,42 @@ fn apply_profiles(app: &mut AppState, changes: &crate::user_config::live::Change
     }
 }
 
+fn can_resize(surface: &Surface, state: &State) -> bool {
+    matches!(surface, Surface::Desktop { .. } | Surface::WindowTop { .. })
+        && matches!(
+            state,
+            State::Observing { .. }
+                | State::Walking { .. }
+                | State::Running { .. }
+                | State::TurningAround { .. }
+                | State::StandIdle { .. }
+                | State::SitIdle { .. }
+                | State::LieIdle { .. }
+                | State::Sleeping { .. }
+        )
+}
+
 pub(super) fn advance(app: &mut AppState) {
     for pet in &mut app.chars {
+        if pet.assets.width() != app.sprite_size {
+            #[cfg(windows)]
+            let carried = app.cage.as_ref().is_some_and(|c| c.carrying(pet.hwnd));
+            #[cfg(target_os = "macos")]
+            let carried = app
+                .vivarium
+                .as_ref()
+                .and_then(|v| v.transfer)
+                .is_some_and(|t| t.id == pet.resident_id());
+            if !carried && (resident(pet).is_some() || can_resize(&pet.surface, &pet.anim_state)) {
+                let base = match pet.species {
+                    "bearded_dragon" => &app.bd_assets,
+                    "pond_turtle" => &app.pt_assets,
+                    _ => &app.lg_assets,
+                };
+                pet.assets = base.styled(app.sprite_size, pet.assets.cage.coat());
+                invalidate(pet);
+            }
+        }
         let Some(traits) = pet.pending_traits else {
             continue;
         };
@@ -162,6 +203,29 @@ pub(super) fn advance(app: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn support_is_required_before_switching_free_roam_size() {
+        let resting = State::Observing {
+            elapsed: 0.2,
+            duration: 1.,
+        };
+        let window = Surface::WindowTop {
+            win_id: 17,
+            x_local: 31.,
+        };
+        assert!(can_resize(&window, &resting));
+        assert!(!can_resize(&window, &State::Grabbed));
+        assert!(!can_resize(&Surface::Airborne, &resting));
+        assert!(!can_resize(
+            &window,
+            &State::ClimbingUp {
+                frame: 0,
+                frame_elapsed: 0.,
+                wall_frames: 2
+            }
+        ));
+    }
+
     #[test]
     fn editing_the_interval_never_restarts_or_forgives_the_shared_lock() {
         let now = Instant::now();

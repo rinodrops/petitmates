@@ -252,7 +252,7 @@ struct AppState {
     /// Font size for speech bubbles (from user.toml).
     font_size: f64,
     /// Character display size in logical pixels (from user.toml `sprite_size`).
-    /// Single source of truth for physics clamping and collision spacing.
+    /// Target width. Each pet keeps its current width until safely supported.
     sprite_size: f64,
     /// Resolved display language: "ja" or "en".
     lang: String,
@@ -1427,16 +1427,16 @@ fn present_vivarium(app: &mut AppState) {
         cancel_transfer(app);
     }
     if let Some(v) = app.vivarium.as_mut() {
-        let idle = v.interact.is_none() && v.transfer.is_none() && app.editor.is_none();
+        let idle = v.interact.is_none() && v.transfer.is_none() && app.editor.is_none()
+            && !v.temporary_normal && v.residents.captured().is_none();
         if idle {
             v.refresh_wallpaper();
         }
-        if idle && let Some(zoom) = crate::user_config::take_zoom()
-            && !v.wallpaper.defer_zoom(zoom)
-        {
+        v.wallpaper.queue(crate::user_config::take_zoom(), None);
+        if idle && v.wallpaper.apply_pending(&mut v.cfg) {
             // Keep the saved bottom-left corner fixed as the glass grows.
             let origin = unsafe { v.panel.frame() }.origin;
-            v.cfg.display_scale = zoom;
+            apply_vivarium_z(&v.panel, v.cfg.z_order);
             set_preview_frame(v, (v.cfg.logical_w, v.cfg.logical_h), (origin.x, origin.y));
             v.residents.cancel();
             v.dirty = true;
@@ -3769,7 +3769,7 @@ fn tick() {
             {
                 continue;
             }
-            tick_char(ch, &cfg, &si, wins, mt, app.sprite_size);
+            tick_char(ch, &cfg, &si, wins, mt, ch.assets.width());
         }
 
         // Post-tick: separate resting characters that are too close on the same surface.
@@ -3806,7 +3806,7 @@ fn tick() {
 
                         if is_win_i != is_win_j || id_i != id_j { continue; }
 
-                        let half_sprite = app.sprite_size * 0.5;
+                        let half_sprite = (app.chars[i].assets.width() + app.chars[j].assets.width()) * 0.25;
                         let dist = (pos_i - pos_j).abs();
                         if dist >= half_sprite { continue; }
 

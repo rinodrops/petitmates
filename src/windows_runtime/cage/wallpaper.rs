@@ -120,7 +120,7 @@ impl Cage {
         }
     }
 
-    fn set_presentation(&mut self, origin: (f64, f64)) {
+    pub(super) fn set_presentation(&mut self, origin: (f64, f64)) {
         self.layers = None;
         self.residents.cancel();
         self.last_draw = None;
