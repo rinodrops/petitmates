@@ -51,7 +51,7 @@ fn burst_time(time: f64) -> f64 {
 }
 
 const MOVING: f64 = 2.20;
-const HOLD: f64 = 0.80;
+const HOLD: f64 = 2.40;
 const PERIOD: f64 = MOVING + HOLD;
 const RAMP: f64 = 0.16;
 const LOWER: f64 = 10. / 60.;

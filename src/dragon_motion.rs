@@ -244,8 +244,8 @@ mod tests {
                     (115., 0, 1.38),
                     (160., 0, 1.90),
                     (190., 0, 2.27), // Finish the short remainder without another pause.
-                    (300., 1, 4.45),
-                    (600., 3, 9.78),
+                    (300., 1, 6.05),
+                    (600., 3, 14.58),
                 ] {
                     let mut gait = Gait::default();
                     gait.dragon = true;
@@ -264,7 +264,7 @@ mod tests {
                         }
                         paused = step == 0.;
                         ticks += 1;
-                        assert!(ticks <= fps * 12);
+                        assert!(ticks <= fps * 18);
                     }
                     assert_eq!(stops, count, "{fps}, {goal}");
                     assert!((ticks as f64 * dt - seconds).abs() < dt + 0.01);
@@ -283,7 +283,7 @@ mod tests {
             g.dragon = true;
             let dt = 1. / fps as f64;
             let mut sum = 0.;
-            for _ in 0..fps * 18 {
+            for _ in 0..fps * 23 {
                 let t = g.ground_step(Dir::Right, dt, "bearded_dragon");
                 assert!(
                     (-1e-10..=2. * dt + 1e-10).contains(&t),
@@ -291,7 +291,7 @@ mod tests {
                 );
                 sum += t;
             }
-            assert!((sum - 6. * 4.08).abs() < 1e-8);
+            assert!((sum - 5. * 4.08).abs() < 1e-8);
         }
     }
 
@@ -316,7 +316,7 @@ mod tests {
                     g.dragon = true;
                     let dt = 1. / fps as f64;
                     let mut held = 0;
-                    for frame in 1..=3 * fps {
+                    for frame in 1..=46 * fps / 10 {
                         let (step, _) =
                             g.desktop_step(&walk, &floor, &animations, "bearded_dragon", dt);
                         let before = g.tick(&animations["walk"]);
@@ -329,7 +329,7 @@ mod tests {
                             held += 1;
                         }
                     }
-                    assert!((held as f64 * dt - 29. / 60.).abs() <= dt);
+                    assert!((held as f64 * dt - 125. / 60.).abs() <= dt);
                     let (step, _) =
                         g.desktop_step(&walk, &floor, &animations, "bearded_dragon", dt);
                     assert!(step > 0. && g.posture(dir).is_none());
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn settling_during_a_pause_never_replays_the_lowering_frames() {
         for dir in [Dir::Left, Dir::Right] {
-            for pause in [0.18, 0.4, 0.64] {
+            for pause in [0.18, 1.20, 2.24] {
                 let mut g = Gait::default();
                 g.dragon = true;
                 g.ground_step(dir, 2.2 + pause, "bearded_dragon");
@@ -364,7 +364,7 @@ mod tests {
         let dir = Dir::Left;
         g.ground_step(dir, 2.2, "bearded_dragon");
         let mut poses = vec![];
-        for _ in 0..47 {
+        for _ in 0..143 {
             assert!(g.ground_step(dir, 1. / 60., "bearded_dragon").abs() < 1e-8);
             poses.push(g.posture(dir).unwrap().name);
         }
