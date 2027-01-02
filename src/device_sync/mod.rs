@@ -13,7 +13,7 @@ mod tests;
 pub(crate) use desktop::Desktop;
 pub(crate) use reconcile::profile_bindings;
 
-#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub(crate) struct Config {
     pub enabled: bool,

@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
+pub(crate) mod live;
+pub(crate) static WRITER: Mutex<()> = Mutex::new(());
+
 /// Environment variable set on a Windows replacement instance while the prior
 /// process is shutting down (single-instance mutex handoff).
 #[cfg(target_os = "windows")]
@@ -55,7 +58,7 @@ where
     D: serde::Deserializer<'de>,
 {
     match TomlU32::deserialize(deserializer)? {
-        TomlU32::Int(v) if v >= 0 => Ok(v as u32),
+        TomlU32::Int(v) if u32::try_from(v).is_ok() => Ok(v as u32),
         TomlU32::Float(v) if v >= 0.0 => Ok(v.round() as u32),
         _ => Err(serde::de::Error::custom("expected non-negative number")),
     }
@@ -111,7 +114,7 @@ impl Default for SpeechConfig {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct WeatherConfig {
     /// Set to false to disable weather fetching entirely.
@@ -229,7 +232,7 @@ pub struct PetsConfig {
 }
 
 /// An individual to place on the desktop.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Spawn {
     pub species: &'static str,
     pub profile_id: Option<String>,
@@ -329,7 +332,7 @@ impl UserConfig {
             .unwrap_or_else(|| random_spawn(species, &mut rand::rng()))
     }
 
-    fn named_spawns(&self, species: &'static str) -> impl Iterator<Item = Spawn> + '_ {
+    pub(crate) fn named_spawns(&self, species: &'static str) -> impl Iterator<Item = Spawn> + '_ {
         let profiles = self.pets.profiles(species);
         let mut used_ids = std::collections::HashSet::new();
         profiles.iter().enumerate()
@@ -419,6 +422,7 @@ pub fn write_vivarium_origin(origin_x: f64, origin_y: f64) {
 }
 
 fn patch_vivarium(path: &Path, edit: impl FnOnce(&mut toml_edit::Table)) -> std::io::Result<()> {
+    let _guard = WRITER.lock().unwrap();
     ensure_config(path)?;
     let src = std::fs::read_to_string(path)?;
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(std::io::Error::other)?;
@@ -590,12 +594,20 @@ pub fn load() -> UserConfig {
 
 /// Commit repaired IDs and their missing adjustments together, preserving unrelated edits.
 fn migrate_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::Result<()> {
+    let _guard = WRITER.lock().unwrap();
+    if let Some(prepared) = prepare_profiles(cfg, path, text)? {
+        crate::storage::replace(path, text.as_bytes(), prepared.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn prepare_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::Result<Option<String>> {
     let repairs = cfg.pets.repair_ids();
     let needs_traits = |p: &PetProfile| !p.name.trim().is_empty() && !p.offsets.complete();
     if repairs.is_empty()
         && !cfg.pets.species_mut().into_iter().any(|(_, rows)| rows.iter().any(needs_traits))
     {
-        return Ok(());
+        return Ok(None);
     }
     let root = path.parent().ok_or_else(|| std::io::Error::other("Missing profile directory"))?;
     let bindings = crate::device_sync::profile_bindings(root, &cfg.sync.folder)?;
@@ -612,8 +624,7 @@ fn migrate_profiles(cfg: &mut UserConfig, path: &Path, text: &str) -> std::io::R
             profile.offsets.initialize(defaults, &mut doc["pets"][species][index]);
         }
     }
-    // Settings may have already migrated or edited the file since this read.
-    crate::storage::replace(path, text.as_bytes(), doc.to_string().as_bytes())
+    Ok(Some(doc.to_string()))
 }
 
 fn apply_legacy_mode(cfg: &mut UserConfig, text: &str) {

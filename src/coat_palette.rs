@@ -71,6 +71,11 @@ fn custom(value: &str) -> Option<[u16; 3]> {
 }
 
 impl Region {
+    #[allow(dead_code)] // Only the desktop app validates saved colors.
+    pub(crate) fn accepts(self, value: &str) -> bool {
+        custom(value).is_some() || catalog(self).iter().any(|color| color.id == value)
+    }
+
     fn color(self, value: Option<&str>, hue: Option<f64>) -> RegionColor {
         let palette = catalog(self);
         let base = palette[0].hsv;
