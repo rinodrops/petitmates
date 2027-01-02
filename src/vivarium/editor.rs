@@ -105,6 +105,8 @@ pub const GROUPS: &[Category] = &[
         ja: "石・足場",
         en: "Rocks and ledges",
         items: &[
+            ("sandstone_cliff", "登れる砂岩の崖"),
+            ("slate_outcrop", "登れる層状の岩"),
             ("slate_steps", "段々岩"),
             ("ochre_ledge", "黄土の岩棚"),
             ("river_rest", "川石"),

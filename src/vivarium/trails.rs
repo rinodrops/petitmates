@@ -8,8 +8,14 @@ pub(super) const PARTS: &[(&str, &str, &str)] = &[
     ("climbing_trunk", "cholla", "Climbing trunk"),
 ];
 
+pub(super) const ROCK_PADDING: f64 = 6.;
+
+pub(super) fn is_rock(id: &str) -> bool {
+    matches!(id, "sandstone_cliff" | "slate_outcrop")
+}
+
 pub(super) fn is_part(id: &str) -> bool {
-    PARTS.iter().any(|(key, _, _)| *key == id)
+    is_rock(id) || PARTS.iter().any(|(key, _, _)| *key == id)
 }
 
 const SNAP: f64 = 14.;
@@ -44,6 +50,8 @@ pub(super) struct Perch {
     pub center: usize,
     pub ends: [usize; 2],
     pub covered: bool,
+    // On a rock, ends[1] is the lip directly above this floor socket.
+    rock_foot: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -121,6 +129,16 @@ pub(super) fn fits(cage: &CageLayout, species: &str, p: Point, min_height: f64) 
         })
 }
 
+fn clear_path(cage: &CageLayout, species: &str, start: Point, end: Point, height: f64) -> bool {
+    let n = start.distance(end).ceil().max(1.) as usize;
+    (0..=n).all(|j| {
+        let p = start.between(end, j as f64 / n as f64);
+        fits(cage, species, p, height)
+            && (species != "leopard_gecko"
+                || floor_at(cage, p.0).is_some_and(|ground| ground - p.1 <= 105.))
+    })
+}
+
 fn covered(cage: &CageLayout, p: Point) -> bool {
     cage.placed.iter().any(|part| {
         if !matches!(
@@ -142,10 +160,12 @@ impl Network {
 
     pub fn build(cage: &CageLayout) -> Self {
         let mut graph = Self::default();
+        // Snap wood to the painted shelf, never the other way around.
+        for part in cage.placed.iter().filter(|p| is_rock(&p.part_id)) {
+            graph.add_rock(cage, part);
+        }
         for part in &cage.placed {
-            if is_part(&part.part_id) {
-                graph.add(cage, part);
-            }
+            graph.add(cage, part);
         }
         if graph.points.is_empty() {
             return graph;
@@ -176,13 +196,77 @@ impl Network {
         {
             return i;
         }
-        let index = self.points.len();
-        self.points.push(point);
-        self.links.push(vec![]);
+        let index = self.node(point);
         if root.is_some() {
             self.roots.push(index);
         }
         index
+    }
+
+    fn node(&mut self, point: Point) -> usize {
+        let index = self.points.len();
+        self.points.push(point);
+        self.links.push(vec![]);
+        index
+    }
+
+    fn link(&mut self, ends: [usize; 2], wall: bool, allowed: u8) {
+        let index = self.edges.len();
+        for id in ends {
+            self.links[id].push(index);
+        }
+        self.edges.push(Edge {
+            ends,
+            wall,
+            allowed,
+        });
+    }
+
+    fn add_rock(&mut self, cage: &CageLayout, part: &PlacedInstance) {
+        let pose = part.pose;
+        let point = |x, y| {
+            let (u, v) = pose.part_to_cage(x, y);
+            Point(u, v)
+        };
+        // Both 290 x 185 paintings share a shelf and a broad face. The grip
+        // is inset from the edge to support the outer claws in either facing.
+        let tip = point(17., 15.);
+        let rest = point(108., 15.);
+        let lip = point(191., 15.);
+        let mut base = point(191., 185. - ROCK_PADDING);
+        let ground = floor_at(cage, base.0).filter(|y| (base.1 - y).abs() <= 10.);
+        if let Some(y) = ground {
+            base.1 = y;
+        }
+        let mut allowed = 0;
+        if ground.is_some() && pose.angle_deg.abs() <= 3. {
+            // The face and shelf are a single round trip. An attached branch
+            // must not make a flooded, undersized or obstructed rock usable.
+            // Only the part of the rim pose above the shelf needs headroom.
+            for (species, headroom) in [("bearded_dragon", 0.), ("pond_turtle", 149.)] {
+                let (margin, _) = habitat::clearance(species, cage.inner.w);
+                // The narrowest solid band of the face is 238 pixels wide.
+                if 119. * pose.scale >= margin
+                    && clear_path(cage, species, base, lip, headroom)
+                    && clear_path(cage, species, lip, tip, 0.)
+                {
+                    allowed |= mask(species);
+                }
+            }
+        }
+        let [foot, top, center, end] = [base, lip, rest, tip].map(|p| self.node(p));
+        self.link([foot, top], true, allowed);
+        self.link([top, center], false, allowed);
+        self.link([center, end], false, allowed);
+        if allowed != 0 {
+            self.roots.push(foot);
+            self.perches.push(Perch {
+                center,
+                ends: [end, top],
+                covered: covered(cage, rest),
+                rock_foot: Some(foot),
+            });
+        }
     }
 
     fn add(&mut self, cage: &CageLayout, part: &PlacedInstance) {
@@ -223,33 +307,37 @@ impl Network {
                     ("pond_turtle", true) => 149.,
                     _ => 0.,
                 };
-                let n = start.distance(end).ceil().max(1.) as usize;
-                if (0..=n).all(|j| {
-                    let p = start.between(end, j as f64 / n as f64);
-                    fits(cage, species, p, height)
-                        && (species != "leopard_gecko"
-                            || floor_at(cage, p.0).is_some_and(|ground| ground - p.1 <= 105.))
-                }) {
+                if clear_path(cage, species, start, end, height) {
                     allowed |= mask(species);
                 }
             }
-            let index = self.edges.len();
-            for id in ends {
-                self.links[id].push(index);
-            }
-            self.edges.push(Edge {
-                ends,
-                wall,
-                allowed,
-            });
+            self.link(ends, wall, allowed);
         }
         if perch && valid && !self.roots.contains(&ids[1]) {
             self.perches.push(Perch {
                 center: ids[1],
                 ends: [ids[0], ids[2]],
                 covered: covered(cage, self.point(ids[1])),
+                rock_foot: None,
             });
         }
+    }
+
+    /// Face into the shelf on ascent and turn before backing down the same face.
+    pub fn rock_facing(&self, from: Point, to: Point) -> Option<crate::behavior::Dir> {
+        use crate::behavior::Dir;
+        self.perches.iter().find_map(|p| {
+            let foot = self.point(p.rock_foot?);
+            let lip = self.point(p.ends[1]);
+            if (from, to) != (foot, lip) && (from, to) != (lip, foot) {
+                return None;
+            }
+            Some(if self.point(p.center).0 < lip.0 {
+                Dir::Left
+            } else {
+                Dir::Right
+            })
+        })
     }
 
     fn search(&self, species: &str, roots: impl Iterator<Item = usize>) -> Paths {
@@ -310,7 +398,7 @@ impl Network {
 
     pub fn can_rest(&self, perch: Perch, species: &str) -> bool {
         // A connection into the middle is not enough if the animal cannot
-        // stand on the wood on both sides of that contact.
+        // stand on the perch on both sides of that contact.
         let bit = mask(species);
         self.connected[perch.center] & bit != 0
             && perch.ends.iter().all(|end| {

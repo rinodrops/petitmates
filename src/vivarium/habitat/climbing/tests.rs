@@ -1,3 +1,5 @@
+mod rocks;
+
 use super::*;
 use crate::vivarium::{
     LayoutLoader, habitat::Habitat, inner_rect, personality::Traits, resolve_layout,

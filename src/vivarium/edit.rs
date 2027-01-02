@@ -164,6 +164,7 @@ pub fn add(cfg: &mut AssemblyConfig, id: &str, parts: &PartCatalog) -> Option<us
         },
         x: 0.,
         y: match id {
+            id if super::trails::is_rock(id) => 17.,
             "climbing_log" => 46.,
             "climbing_trunk" => 169.,
             "climbing_perch" => 165.,
@@ -252,6 +253,15 @@ pub fn transform(
         (t + suspension(old, inner) * PX_PER_CM).min(b)
     } else if n.mount == Mount::Ceiling {
         t
+    } else if super::trails::is_rock(&n.part) {
+        // The pointer is at the bottom of the PNG, just below the visible base.
+        let floor = (inner.y + inner.h) as f64 - ground(cfg, inner, parts, x - inner.x as f64);
+        let base = floor + super::trails::ROCK_PADDING * n.scale;
+        if (base - y.clamp(t, b)).abs() <= 18. {
+            base.clamp(t, b)
+        } else {
+            y.clamp(t, b)
+        }
     } else {
         y.clamp(t, b)
     };
