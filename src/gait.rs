@@ -50,10 +50,12 @@ fn burst_time(time: f64) -> f64 {
     (time / period).floor() * period + 2. * amount
 }
 
-const MOVING: f64 = 1.40;
-const HOLD: f64 = 0.40;
+const MOVING: f64 = 2.20;
+const HOLD: f64 = 0.80;
 const PERIOD: f64 = MOVING + HOLD;
 const RAMP: f64 = 0.16;
+const LOWER: f64 = 10. / 60.;
+const RISE: f64 = 9. / 60.;
 const BRAKE: [&str; 5] = ["s-brake-1", "s-brake-2", "s-push", "s-lower", "s-pause"];
 
 // Integrate the same acceleration and cruising speed over a longer bout.
@@ -146,7 +148,14 @@ impl Gait {
     // Never replay the lowering pose if a burst has already come to rest.
     fn initial_stop(&self) -> f64 {
         if self.dragon && self.burst {
-            ((bout_phase(self.elapsed)) - MOVING - self.extension).clamp(0., 0.28)
+            // Match the 20 fps lowering frames to the 15 fps full stop.
+            // Once the hips are down, start directly on the held pose.
+            let pause = bout_phase(self.elapsed) - MOVING - self.extension;
+            if pause >= LOWER {
+                0.28
+            } else {
+                pause.max(0.) * 20. / 15.
+            }
         } else if self.burst {
             ((self.elapsed % 1.4) - 0.86).clamp(0., 0.12)
         } else {
@@ -266,9 +275,9 @@ impl Gait {
                 return None;
             }
             let remaining = PERIOD - bout_phase(self.elapsed);
-            if pause < 10. / 60. {
+            if pause < LOWER {
                 BRAKE[(pause * 20.) as usize]
-            } else if remaining < 9. / 60. {
+            } else if remaining < RISE {
                 BRAKE[((remaining * 30.) as usize).min(3)]
             } else {
                 "s-pause"

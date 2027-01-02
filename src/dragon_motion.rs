@@ -239,7 +239,14 @@ mod tests {
     fn the_last_step_absorbs_short_remainders_at_every_rate() {
         for fps in [10, 15, 30, 60, 120] {
             for dir in [Dir::Right, Dir::Left] {
-                for (goal, count, seconds) in [(50., 0, 0.65), (115., 0, 1.42), (300., 2, 4.60)] {
+                for (goal, count, seconds) in [
+                    (50., 0, 0.65),
+                    (115., 0, 1.38),
+                    (160., 0, 1.90),
+                    (190., 0, 2.27), // Finish the short remainder without another pause.
+                    (300., 1, 4.45),
+                    (600., 3, 9.78),
+                ] {
                     let mut gait = Gait::default();
                     gait.dragon = true;
                     let mut x = 0.;
@@ -253,10 +260,11 @@ mod tests {
                         x += step;
                         if step == 0. && !paused {
                             stops += 1;
+                            assert!((x - 179.52 * stops as f64).abs() < 1e-8);
                         }
                         paused = step == 0.;
                         ticks += 1;
-                        assert!(ticks <= fps * 8);
+                        assert!(ticks <= fps * 12);
                     }
                     assert_eq!(stops, count, "{fps}, {goal}");
                     assert!((ticks as f64 * dt - seconds).abs() < dt + 0.01);
@@ -283,7 +291,69 @@ mod tests {
                 );
                 sum += t;
             }
-            assert!((sum - 24.8).abs() < 1e-8);
+            assert!((sum - 6. * 4.08).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn desktop_walks_hold_the_hips_down_without_advancing_the_stride() {
+        let animations = pack().animations;
+        for floor in [
+            Surface::Desktop { x: 200. },
+            Surface::WindowTop {
+                win_id: 1,
+                x_local: 200.,
+            },
+        ] {
+            for dir in [Dir::Left, Dir::Right] {
+                let walk = State::Walking {
+                    dir,
+                    frame: 0,
+                    frame_elapsed: 0.,
+                };
+                for fps in [10, 15, 30, 60, 120] {
+                    let mut g = Gait::default();
+                    g.dragon = true;
+                    let dt = 1. / fps as f64;
+                    let mut held = 0;
+                    for frame in 1..=3 * fps {
+                        let (step, _) =
+                            g.desktop_step(&walk, &floor, &animations, "bearded_dragon", dt);
+                        let before = g.tick(&animations["walk"]);
+                        g.travel(step * 44., 152.);
+                        if frame > 22 * fps / 10 {
+                            assert!(step.abs() < 1e-8);
+                            assert_eq!(g.tick(&animations["walk"]), before);
+                        }
+                        if g.posture(dir).is_some_and(|p| p.name == "s-pause") {
+                            held += 1;
+                        }
+                    }
+                    assert!((held as f64 * dt - 29. / 60.).abs() <= dt);
+                    let (step, _) =
+                        g.desktop_step(&walk, &floor, &animations, "bearded_dragon", dt);
+                    assert!(step > 0. && g.posture(dir).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settling_during_a_pause_never_replays_the_lowering_frames() {
+        for dir in [Dir::Left, Dir::Right] {
+            for pause in [0.18, 0.4, 0.64] {
+                let mut g = Gait::default();
+                g.dragon = true;
+                g.ground_step(dir, 2.2 + pause, "bearded_dragon");
+                assert_eq!(g.posture(dir).unwrap().name, "s-pause");
+                assert_eq!(g.stop_pose(dir).unwrap().name, "s-pause");
+                for _ in 0..20 {
+                    g.settle(1. / 60.);
+                    assert_eq!(g.rest_pose(dir, true, 0.).unwrap().name, "s-pause");
+                }
+                g.settle(0.1);
+                assert_eq!(g.rest_pose(dir, true, 0.).unwrap().name, "s-sit");
+            }
         }
     }
 
@@ -292,9 +362,9 @@ mod tests {
         let mut g = Gait::default();
         g.dragon = true;
         let dir = Dir::Left;
-        g.ground_step(dir, 1.4, "bearded_dragon");
+        g.ground_step(dir, 2.2, "bearded_dragon");
         let mut poses = vec![];
-        for _ in 0..23 {
+        for _ in 0..47 {
             assert!(g.ground_step(dir, 1. / 60., "bearded_dragon").abs() < 1e-8);
             poses.push(g.posture(dir).unwrap().name);
         }
