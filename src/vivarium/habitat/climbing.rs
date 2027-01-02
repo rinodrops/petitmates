@@ -460,6 +460,12 @@ impl Resident {
             trip.origin = leg.end;
             trip.time = 0.;
             trip.legs.pop_front();
+            if let Some(next) = trip.legs.front()
+                && next.motion == Motion::Grip
+                && let Some(dir) = cage.trails.rock_facing(trip.origin, next.end)
+            {
+                *facing = dir;
+            }
             self.walking = trip.legs.front().is_some_and(|next| {
                 matches!(
                     next.motion,

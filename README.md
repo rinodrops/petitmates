@@ -187,6 +187,7 @@ By day, a bearded dragon may climb the trunk to bask under the lamp. An active p
 
 **Watch for a pet peeking over the edge.** When there’s a clear landing, a bearded dragon may jump down to a lower branch or the ground. Once in a while, a pond turtle hesitates, slips, lands upside down, and rights itself. Most of the time, pets retrace their steps.
 
+- **Add a basking rock.** In **Edit Vivarium… → Add prop → Rocks and ledges**, choose **Climbable sandstone cliff** or **Climbable slate outcrop**. Place it upright on dry ground at its original size. Dragons and turtles can climb the face, rest on the shelf, and climb back down. Other pets can walk in front. Aim a basking lamp at the shelf for a sunny spot, or connect a branch to a white dot on the shelf.
 - **Connect the branches.** In **Edit Vivarium… → Add prop → Wood and branches**, place one end of a **Climbing log** or **Climbing trunk** on the ground. Line up a white dot with one on a **Canopy perch**. Existing wood props keep their original behavior.
 - **Check the route.** Select a climbing prop to see its connections. A solid line marks a route that at least one species can use. Dashed segments are blocked or disconnected. Leave room for the pet between the branch and the lights or glass.
 - **Place a pet on a branch.** Hold ⌘ on macOS or Ctrl on Windows, drag the pet near the middle of a perch it can reach, and release.
