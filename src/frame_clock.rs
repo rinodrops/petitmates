@@ -22,11 +22,14 @@ impl FrameClock {
         let rate = rate.clamp(1, 60);
         let period = 1. / f64::from(rate);
         let elapsed = now.duration_since(self.last).as_secs_f64();
-        if elapsed > 0.3 || (self.rate != 0 && rate != self.rate) {
+        if elapsed > 0.3 {
             self.last = now;
             self.remainder = 0.;
             self.rate = rate;
             return Some(period);
+        }
+        if rate != self.rate {
+            self.remainder = 0.;
         }
         self.rate = rate;
         let balance = elapsed + self.remainder - period;
@@ -66,6 +69,20 @@ mod tests {
     }
 
     #[test]
+    fn live_rate_switches_only_charge_real_elapsed_time() {
+        let mut clock = FrameClock::new();
+        let start = clock.last;
+        let mut sum = 0.0;
+        for (i, rate) in [60, 10, 30, 15, 60].into_iter().enumerate() {
+            for n in 1..=60 {
+                let now = start + Duration::from_secs_f64(i as f64 + n as f64 / 60.);
+                sum += clock.advance(now, rate).unwrap_or_default();
+            }
+        }
+        assert!((sum - 5.).abs() < 1e-6);
+    }
+
+    #[test]
     fn sleep_and_power_changes_reset_the_budget() {
         let mut clock = FrameClock::new();
         let mut now = clock.last;
@@ -73,8 +90,9 @@ mod tests {
             now += Duration::from_secs(10);
             assert_eq!(clock.advance(now, rate), Some(1. / rate as f64));
             now += Duration::from_millis(16);
-            assert_eq!(clock.advance(now, 30), Some(1. / 30.));
-            assert_eq!(clock.advance(now + Duration::from_millis(16), 30), None);
+            assert_eq!(clock.advance(now, 30), None);
+            let dt = clock.advance(now + Duration::from_millis(18), 30).unwrap();
+            assert!((dt - 0.034).abs() < 1e-6);
         }
     }
 }

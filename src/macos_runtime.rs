@@ -6,6 +6,8 @@ mod tiles;
 mod wallpaper;
 use vivarium::wallpaper::Scenery;
 mod pet_menu;
+#[path = "live_runtime.rs"]
+mod live_runtime;
 use crate::drag_light::DragLight;
 use crate::vivarium::drag::{Presented, ResidentDrag, ResidentPose};
 use crate::vivarium::habitat::{self, Resident};
@@ -242,8 +244,8 @@ struct AppState {
     debug_menu_char: usize,
     /// Target states stored between menu construction and item selection.
     debug_menu_targets: Vec<State>,
-    /// Global speech lock countdown (seconds). Prevents overlapping speech.
-    speech_lock_remaining: f64,
+    /// Shared by all pets, including while speech is muted.
+    last_speech: Option<Instant>,
     speech_cfg: crate::user_config::SpeechConfig,
     speech_tick: Instant,
     /// Font size for speech bubbles (from user.toml).
@@ -2174,7 +2176,6 @@ fn make_status_item(
     lang: &str,
     weather_cfg: &crate::user_config::WeatherConfig,
 ) -> Retained<objc2_app_kit::NSStatusItem> {
-    let ja = lang == "ja";
     unsafe {
         let bar = NSStatusBar::systemStatusBar();
         let item = bar.statusItemWithLength(-2.0); // NSSquareStatusItemLength
@@ -2197,6 +2198,20 @@ fn make_status_item(
                 btn.setImage(Some(&img));
             }
         }
+        refresh_status_menu(&item, handler, mt, lang, weather_cfg);
+        item
+    }
+}
+
+fn refresh_status_menu(
+    item: &objc2_app_kit::NSStatusItem,
+    handler: &MenuDelegate,
+    mt: MainThreadMarker,
+    lang: &str,
+    weather_cfg: &crate::user_config::WeatherConfig,
+) {
+    let ja = lang == "ja";
+    unsafe {
         let menu = NSMenu::init(NSMenu::alloc(mt));
         // Disable auto-enable so menuWillOpen: has full manual control.
         let (): () = unsafe { objc2::msg_send![&*menu, setAutoenablesItems: false] };
@@ -2301,7 +2316,6 @@ fn make_status_item(
         );
         menu.addItem(&quit);
         item.setMenu(Some(&menu));
-        item
     }
 }
 
@@ -3679,6 +3693,7 @@ fn tick() {
         let mut b = cell.borrow_mut();
         let Some(app) = b.as_mut() else { return };
 
+        live_runtime::apply(app);
         let Some(dt) = app.frame_clock.advance(Instant::now(), app.tick_rate) else {
             return;
         };
@@ -3827,9 +3842,7 @@ fn tick() {
             let now = Instant::now();
             let speech_dt = now.duration_since(app.speech_tick).as_secs_f64().min(0.5);
             app.speech_tick = now;
-            app.speech_lock_remaining = (app.speech_lock_remaining - speech_dt).max(0.0);
-            let lock     = app.speech_lock_remaining;
-            let lock_sec = app.speech_cfg.speech_lock_sec;
+            let lock = live_runtime::speech_lock(app.last_speech, now, app.speech_cfg.speech_lock_sec);
             let font_sz  = app.font_size;
 
             // Advance existing bubbles.
@@ -3859,7 +3872,7 @@ fn tick() {
                 }
                 let state = app.chars[i].anim_state.clone();
                 if let Some(line) = app.chars[i].speech_engine.tick(&state, lock, weather_info.as_ref()) {
-                    app.speech_lock_remaining = lock_sec;
+                    app.last_speech = Some(now);
 
                     // Show bubble.
                     if let Some(bs) = crate::speech::BubbleState::new(&line, &app.lang) {
@@ -4121,7 +4134,7 @@ pub fn run() {
             _event_monitors: event_monitors,
             debug_menu_char: 0,
             debug_menu_targets: Vec::new(),
-            speech_lock_remaining: 0.0,
+            last_speech: None,
             speech_cfg: user_cfg.speech,
             speech_tick: Instant::now(),
             font_size: user_cfg.display.font_size as f64,

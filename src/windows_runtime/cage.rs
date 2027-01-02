@@ -62,7 +62,7 @@ pub(super) struct Cage {
     hwnd: HWND,
     desktop: Option<desktop::Desktop>,
     next_shell_check: Instant,
-    cfg: VivariumConfig,
+    pub(super) cfg: VivariumConfig,
     layout: LayoutLoader,
     look: LookConfig,
     layers: Option<Layers>,
