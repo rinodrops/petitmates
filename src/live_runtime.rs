@@ -60,9 +60,22 @@ pub(super) fn apply(app: &mut AppState) {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    let refresh = changes.weather.is_some() || changes.language.is_some();
     if let Some(lang) = changes.language {
         app.lang = crate::user_config::resolve_display_language(&lang);
-        #[cfg(target_os = "macos")]
+    }
+    if let Some(cfg) = changes.weather
+        && cfg != app.weather_cfg
+    {
+        app.weather = crate::weather::spawn(&cfg);
+        app.weather_cfg = cfg;
+    }
+    if let Some(cfg) = changes.sync {
+        app.sync.reconfigure(&cfg, app.lang == "ja");
+    }
+    #[cfg(target_os = "macos")]
+    if refresh {
         refresh_status_menu(
             &app._status_item,
             &app._menu_handler,
