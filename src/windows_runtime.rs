@@ -188,7 +188,7 @@ struct AppState {
     /// Font size for speech bubbles (from user.toml).
     font_size: i32,
     /// Character display size in logical pixels (from user.toml `sprite_size`).
-    /// Single source of truth for physics clamping and collision spacing.
+    /// Target width. Each pet keeps its current width until safely supported.
     sprite_size: f64,
     /// Resolved display language: "ja" or "en".
     lang: String,
@@ -1204,7 +1204,7 @@ fn tick_all() {
             // Ignore windows entirely on other monitors when choosing a target.
             app.local_wins.clear();
             app.local_wins.extend(wins.iter().copied().filter(|w| si.overlaps(w)));
-            tick_char(ch, &cfg, &si, &app.local_wins, app.sprite_size, dpi);
+            tick_char(ch, &cfg, &si, &app.local_wins, ch.assets.width(), dpi);
         }
 
         // Post-tick: separate resting characters that are too close on the same surface.
@@ -1239,7 +1239,8 @@ fn tick_all() {
 
                         if is_win_i != is_win_j || id_i != id_j { continue; }
 
-                        let half_sprite = app.sprite_size * (app.chars[i].dpi + app.chars[j].dpi) as f64 / (4. * 96.);
+                        let half_sprite = (app.chars[i].assets.width() * app.chars[i].dpi as f64
+                            + app.chars[j].assets.width() * app.chars[j].dpi as f64) / (4. * 96.);
                         let dist = (pos_i - pos_j).abs();
                         if dist >= half_sprite { continue; }
 
